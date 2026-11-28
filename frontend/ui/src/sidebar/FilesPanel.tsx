@@ -17,7 +17,9 @@ import {
 import { textWidth } from "./files-fonts"
 import {
   behindStanding,
-  hidesNews,
+  asksLook,
+  hidesLook,
+  lookKey,
   rootRepo,
   type DependencyRun,
   type SyncFeed,
@@ -70,11 +72,11 @@ const rowOf = (path: string): HTMLElement | null =>
 
 // Where focus goes back to from a repository's card: its row's button in the tree, or, for the
 // project's own repository, the mark on the line over the tree that opened it.
-const returnOf = (row: HTMLElement, path: string, kind: SyncCardKind): HTMLElement | null => {
+const returnOf = (row: HTMLElement, path: string): HTMLElement | null => {
   const at = row.isConnected ? row : rowOf(path)
   return (
     at?.querySelector<HTMLElement>(".files-row-select") ??
-    at?.querySelector<HTMLElement>(`[data-sync-mark="${CSS.escape(`${kind}:${path}`)}"]`) ??
+    at?.querySelector<HTMLElement>(`[data-sync-mark="${CSS.escape(path)}"]`) ??
     at?.querySelector<HTMLElement>("button") ??
     // The line went with what it said (a push that landed): the tree's Tab stop.
     document.querySelector<HTMLElement>(".files-row-select[tabindex='0']") ??
@@ -244,6 +246,11 @@ const FilesPanelView = ({
   // again now. The backend moved a checkout to main, or the person's own pull or commit moved it:
   // the files on disk changed, so what is on screen is read again, added and removed files with it.
   const repos = useRepoSync(sync)
+  // The dots whose ring has flared, by path and what they were about: a row the tree draws again
+  // (scrolled back into view, unfolded) doesn't flare its dot once more.
+  // The feed keeps which have flared, so switching projects and back flares none again.
+  const rings = (repo: RepoSync): boolean => sync?.rang(repo.path) !== lookKey(repo)
+  const rang = (repo: RepoSync) => (): void => sync?.ring(repo.path, lookKey(repo))
   // Shown, the repositories are asked of faster than when only the rail and the notices follow them.
   useEffect(() => (showing ? sync?.retain(true) : undefined), [showing, sync])
   useEffect(() => {
@@ -261,6 +268,18 @@ const FilesPanelView = ({
     () => new Map(repos.flatMap((repo) => (repo.path === "" ? [] : [[repo.path, repo] as const]))),
     [repos],
   )
+  // A folder row's dot: its repository's, or, closed, that of one it hides (`hidden`: its icon
+  // then folds the row as any folder's does, as the card it would open isn't what the dot is about).
+  const dotOf = (
+    line: FilesRow,
+  ): { dot: boolean; hidden: boolean; ring: boolean; onRang?: () => void } => {
+    if (!line.node.folder) return { dot: false, hidden: false, ring: false }
+    const repo = repoAt.get(line.node.path)
+    if (repo && asksLook(repo))
+      return { dot: true, hidden: false, ring: rings(repo), onRang: rang(repo) }
+    const hides = !line.open && hidesLook(line.node.path, repos)
+    return { dot: hides, hidden: hides, ring: false }
+  }
   // The card a mark opened: what landed as it was when the person opened it, or what is behind as
   // it stands. `row` is the row it points at: the repository's in the tree, or the line over a
   // tree that starts inside one.
@@ -510,7 +529,7 @@ const FilesPanelView = ({
   // Closing the card from inside it (Escape, close, Tab past its end) gives focus back to where it
   // was opened from.
   const leaveCard = (): void => {
-    const back = card && returnOf(card.row, card.repo.path, card.kind)
+    const back = card && returnOf(card.row, card.repo.path)
     closeCard()
     back?.focus()
   }
@@ -519,7 +538,13 @@ const FilesPanelView = ({
   const closeCard = (): void => {
     // What landed is seen once the card closes, unless its install is still running: the card
     // stays to be opened on it, and the mark until it is.
-    if (card?.kind === "new" && card.repo.landing && !installing(card.repo))
+    // A card about main behind, or commits to push, shows a catch-up's install as its last step:
+    // it sees that catch-up too.
+    if (
+      card?.repo.landing &&
+      (card.kind === "new" || card.repo.landing.dependencies) &&
+      !installing(card.repo)
+    )
       sync?.seen(card.repo.path, card.repo.landing.to)
     if (moved) setRun(card.repo.path, undefined)
     setCard(undefined)
@@ -675,11 +700,6 @@ const FilesPanelView = ({
         </Tooltip>
       }
     >
-      <SyncLine
-        repo={rootRepo(repos)}
-        open={cardOpen && card.repo.path === "" ? card.kind : undefined}
-        onOpen={openCard}
-      />
       {card && (
         <Sheet
           label={cardLabel(card.kind, card.repo)}
@@ -712,7 +732,7 @@ const FilesPanelView = ({
             const inStops = stops.includes(focused as HTMLElement)
             if (event.shiftKey && (focused === first || !inStops)) {
               event.preventDefault()
-              returnOf(card.row, card.repo.path, card.kind)?.focus()
+              returnOf(card.row, card.repo.path)?.focus()
             } else if (!event.shiftKey && focused === stops.at(-1)) {
               event.preventDefault()
               leaveCard()
@@ -755,6 +775,19 @@ const FilesPanelView = ({
           onKeyDown={onEscape}
         />
       )}
+      {(() => {
+        const root = rootRepo(repos)
+        return (
+          <SyncLine
+            repo={root}
+            open={cardOpen && card.repo.path === ""}
+            dot={root !== undefined && asksLook(root)}
+            ring={root !== undefined && rings(root)}
+            onRang={root ? rang(root) : () => undefined}
+            onOpen={openCard}
+          />
+        )
+      })()}
       {rootRead === "failed" ? (
         <p className="files-empty text-control">Can't read this project's files.</p>
       ) : rootRead === undefined ? null : rootEmpty ? (
@@ -818,7 +851,7 @@ const FilesPanelView = ({
                       syncOpen={
                         cardOpen && card.repo.path === line.node.path ? card.kind : undefined
                       }
-                      hidesNews={line.node.folder && !line.open && hidesNews(line.node.path, repos)}
+                      {...dotOf(line)}
                       onSync={openCard}
                     />
                   )}
