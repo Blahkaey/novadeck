@@ -1,98 +1,107 @@
 import type { IpcMainEvent } from "electron"
 
-import { keepAwakeChannel } from "../../bridge.js"
-import { context, describe, expect, it } from "../../test"
-import { createKeepAwake, registerKeepAwakeIpc } from "./keep-awake"
-
-// A keep-awake whose holds are counted: taken, and released.
-const counted = () => {
-  const holds = { taken: 0, released: 0 }
-  const keepAwake = createKeepAwake(() => {
-    holds.taken += 1
-    return { release: () => void (holds.released += 1) }
-  })
-  return { keepAwake, holds }
-}
-
-describe("keeping the computer awake", () => {
-  context("while the person wants it", () => {
-    it("holds once an agent works, and lets go once none does", () => {
-      const { keepAwake, holds } = counted()
-      keepAwake.wanted(true)
-      expect(keepAwake.holding()).toBe(false)
-      keepAwake.working(true)
-      expect(keepAwake.holding()).toBe(true)
-      keepAwake.working(false)
-      expect(keepAwake.holding()).toBe(false)
-      expect(holds).toEqual({ taken: 1, released: 1 })
-    })
-
-    it("takes one hold however often it is told", () => {
-      const { keepAwake, holds } = counted()
-      keepAwake.working(true)
-      keepAwake.wanted(true)
-      keepAwake.wanted(true)
-      keepAwake.working(true)
-      expect(holds).toEqual({ taken: 1, released: 0 })
-    })
-  })
-
-  context("while the person doesn't want it", () => {
-    it("never holds, however agents work", () => {
-      const { keepAwake, holds } = counted()
-      keepAwake.working(true)
-      keepAwake.wanted(false)
-      expect(holds).toEqual({ taken: 0, released: 0 })
-    })
-
-    it("lets go as soon as they turn it off mid-turn", () => {
-      const { keepAwake, holds } = counted()
-      keepAwake.wanted(true)
-      keepAwake.working(true)
-      keepAwake.wanted(false)
-      expect(keepAwake.holding()).toBe(false)
-      expect(holds).toEqual({ taken: 1, released: 1 })
-    })
-  })
-
-  it("lets go as the app quits, and takes no hold after", () => {
-    const { keepAwake, holds } = counted()
-    keepAwake.wanted(true)
-    keepAwake.working(true)
-    keepAwake.end()
-    keepAwake.working(true)
-    expect(holds).toEqual({ taken: 1, released: 1 })
-  })
-})
+import {
+  keepAwakeChannel,
+  keepAwakeHoldingChannel,
+  keepAwakeHoldingRequestChannel,
+} from "../../bridge.js"
+import { describe, expect, it } from "../../test"
+import { registerKeepAwakeHoldingIpc, registerKeepAwakeIpc, tellKeepAwake } from "./keep-awake"
 
 describe("the page's word on keeping the computer awake", () => {
   const registered = (own: boolean) => {
     const listeners = new Map<string, (event: IpcMainEvent, value: unknown) => void>()
-    const wanted: boolean[] = []
+    const wished: unknown[] = []
     registerKeepAwakeIpc(
       { on: (channel, listener) => void listeners.set(channel, listener) },
       () => own,
-      (value) => void wanted.push(value),
+      (wish) => void wished.push(wish),
     )
     return {
       report: (value: unknown) => listeners.get(keepAwakeChannel)?.({} as IpcMainEvent, value),
-      wanted,
+      wished,
     }
   }
 
-  it("is followed from the app's own page", () => {
-    const { report, wanted } = registered(true)
+  it("is followed from the app's own page, a boolean as while agents work", () => {
+    const { report, wished } = registered(true)
     report(true)
     report(false)
-    expect(wanted).toEqual([true, false])
+    report({ on: true, always: true, until: 5 })
+    expect(wished).toEqual([
+      { on: true, always: false, until: null },
+      { on: false, always: false, until: null },
+      { on: true, always: true, until: 5 },
+    ])
   })
 
-  it("is dropped from any other page, or when it isn't a boolean", () => {
+  it("is dropped from any other page", () => {
     const other = registered(false)
     other.report(true)
-    expect(other.wanted).toEqual([])
+    other.report({ on: true, always: true, until: null })
+    expect(other.wished).toEqual([])
+  })
+
+  it("is dropped when it is malformed", () => {
     const own = registered(true)
-    for (const bad of [undefined, null, 1, "true", {}]) own.report(bad)
-    expect(own.wanted).toEqual([])
+    const bad = [
+      undefined,
+      null,
+      1,
+      "true",
+      {},
+      [],
+      { on: true },
+      { on: "yes", always: false, until: null },
+      { on: true, always: 1, until: null },
+      { on: true, always: true, until: "5" },
+      { on: true, always: true, until: -1 },
+      { on: true, always: true, until: 1.5 },
+      { on: true, always: true, until: Number.NaN },
+      { on: true, always: true, until: Infinity },
+      { on: true, always: true },
+    ]
+    for (const value of bad) own.report(value)
+    expect(own.wished).toEqual([])
+  })
+
+  it("keeps only the wish's own fields", () => {
+    const own = registered(true)
+    own.report({ on: true, always: false, until: null, extra: "x" })
+    expect(own.wished).toEqual([{ on: true, always: false, until: null }])
+  })
+})
+
+describe("telling the pages whether the computer is kept awake", () => {
+  it("reaches every page of the app on each change", () => {
+    const sent: string[] = []
+    const page = (name: string) => ({
+      send: (channel: string, holding: unknown) => void sent.push(`${name}:${channel}:${holding}`),
+    })
+    tellKeepAwake(() => [page("a"), page("b")])(true)
+    expect(sent).toEqual([`a:${keepAwakeHoldingChannel}:true`, `b:${keepAwakeHoldingChannel}:true`])
+  })
+
+  const requested = (own: boolean, holding: boolean) => {
+    const listeners = new Map<string, (event: IpcMainEvent) => void>()
+    const sent: unknown[][] = []
+    registerKeepAwakeHoldingIpc(
+      { on: (channel, listener) => void listeners.set(channel, listener) },
+      () => own,
+      () => holding,
+    )
+    listeners.get(keepAwakeHoldingRequestChannel)?.({
+      sender: { send: (...args: unknown[]) => void sent.push(args) },
+    } as unknown as IpcMainEvent)
+    return sent
+  }
+
+  it("answers a request from the app's own page with the current state", () => {
+    expect(requested(true, true)).toEqual([[keepAwakeHoldingChannel, true]])
+    expect(requested(true, false)).toEqual([[keepAwakeHoldingChannel, false]])
+  })
+
+  it("drops a request from any other page", () => {
+    expect(requested(false, true)).toEqual([])
   })
 })

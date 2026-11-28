@@ -1,63 +1,55 @@
+import { parseKeepAwakeWish, type KeepAwakeWish } from "@novadeck/protocol/bridge"
 import type { IpcMainEvent } from "electron"
 
-import { keepAwakeChannel } from "../../bridge.js"
-
-/** A hold that keeps the computer from sleeping on its own until it is released. */
-export type Hold = { release(): void }
-
-/**
- * Keeps the computer awake while the person wants it (Preferences, which the page reports)
- * and an agent is at work (which the runner reports): `hold` takes a hold once both are
- * true, and it is released as soon as either isn't, or at `end`. The screen still dims, turns
- * off and locks as it would; only the computer's own sleep waits.
- */
-export const createKeepAwake = (hold: () => Hold) => {
-  let wanted = false
-  let working = false
-  let held: Hold | undefined
-  const settle = (): void => {
-    if (wanted && working) held ??= hold()
-    else {
-      held?.release()
-      held = undefined
-    }
-  }
-  return {
-    /** Whether the person wants it, as the page last said. */
-    wanted(value: boolean): void {
-      wanted = value
-      settle()
-    },
-    /** Whether an agent is at work, as the runner last said. */
-    working(value: boolean): void {
-      working = value
-      settle()
-    },
-    /** Whether a hold is taken now. */
-    holding: (): boolean => held !== undefined,
-    /** Releases any hold, as the app quits. */
-    end(): void {
-      wanted = false
-      settle()
-    },
-  }
-}
+import {
+  keepAwakeChannel,
+  keepAwakeHoldingChannel,
+  keepAwakeHoldingRequestChannel,
+} from "../../bridge.js"
 
 type KeepAwakeIpc = {
   on(channel: string, listener: (event: IpcMainEvent, value: unknown) => void): unknown
 }
 
 /**
- * Follows the page's word on whether the person wants the computer kept awake. `fromApp`
- * tells a report of the app's own page from any other's, which is dropped, as is anything
- * but a boolean.
+ * Follows the page's word on what the person wishes. `fromApp` tells a report of the app's own
+ * page from any other's, which is dropped, as is anything but a `KeepAwakeWish` or a boolean,
+ * which an older page sends for "while agents work".
  */
 export const registerKeepAwakeIpc = (
   ipc: KeepAwakeIpc,
   fromApp: (event: IpcMainEvent) => boolean,
-  wanted: (value: boolean) => void,
+  wish: (wish: KeepAwakeWish) => void,
 ): void => {
   ipc.on(keepAwakeChannel, (event, value) => {
-    if (fromApp(event) && typeof value === "boolean") wanted(value)
+    if (!fromApp(event)) return
+    if (typeof value === "boolean") return wish({ on: value, always: false, until: null })
+    const parsed = parseKeepAwakeWish(value)
+    if (parsed) wish(parsed)
+  })
+}
+
+/** Something that takes a message from the main process: a window's page. */
+export type Page = { send(channel: string, ...args: unknown[]): void }
+
+/** Tells each of these pages whether the computer is being kept awake, on each change. */
+export const tellKeepAwake =
+  (pages: () => readonly Page[]) =>
+  (holding: boolean): void => {
+    for (const page of pages()) page.send(keepAwakeHoldingChannel, holding)
+  }
+
+/**
+ * Answers the page's request to be told whether the computer is kept awake, as it asks each time
+ * it starts listening, so a page that loaded again learns the current state. Requests from any
+ * page but the app's own are dropped.
+ */
+export const registerKeepAwakeHoldingIpc = (
+  ipc: { on(channel: string, listener: (event: IpcMainEvent) => void): unknown },
+  fromApp: (event: IpcMainEvent) => boolean,
+  holding: () => boolean,
+): void => {
+  ipc.on(keepAwakeHoldingRequestChannel, (event) => {
+    if (fromApp(event)) event.sender.send(keepAwakeHoldingChannel, holding())
   })
 }
