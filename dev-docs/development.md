@@ -1589,10 +1589,11 @@ browser's own zoom does it; the previews demo scales by CSS `zoom` instead.
 
 ### Keeping the computer awake
 
-Preferences > Experimental > Keep awake adds Agents > Running > "Keep awake while agents work"
-(`keepAwakeOffered` and `keepAwake` in the preferences, this device's own; the switch is on by
-default). While both are on and IS_EXPERIMENTAL is, the desktop app keeps the computer from
-sleeping on its own as long as an agent is at work. The runner decides what counts
+Preferences > Agents > Running > "Keep awake while agents work" (`stayAwake` in the
+preferences, this device's own; off by default) has the desktop app keep the computer from
+sleeping on its own as long as an agent is at work. It was `keepAwake` behind an Experimental
+row (`keepAwakeOffered`); since that switch defaulted on, a page saved before reads as on only
+where the row was on too. The runner decides what counts
 (`agentAtWork` in `backend/runner/src/terminals/working.ts`: a turn not held on the person's
 answer, subagents running on after a turn, or jobs or a wake-up the agent waits on) and tells
 the main process over the runner's parent port (`RunnerOptions.working`, the `working` report);

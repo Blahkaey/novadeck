@@ -71,11 +71,9 @@ export type PreferencesValue = {
   // Whether a terminal's tab and window header show its handle's critter, the avatar the
   // Messages pane draws, in its program's place.
   agentAvatars: boolean
-  // Whether General offers the switch below, Keep awake, one of the Experimental features.
-  keepAwakeOffered: boolean
-  // Whether the desktop app keeps this computer from sleeping on its own while an agent works,
-  // where General offers it. On by default, so turning on the Experimental row turns it on.
-  keepAwake: boolean
+  // Whether the desktop app keeps this computer from sleeping on its own while an agent works.
+  // Off by default. Saved before as `keepAwake`, which defaulted on (preferences-storage.ts).
+  stayAwake: boolean
   // How large the whole app is drawn, as a percent of its normal size: its text, terminals and
   // dialogs together. The desktop app scales its windows by it; a browser has its own zoom.
   appScale: AppScale

@@ -120,19 +120,41 @@ describe("readPreferences", () => {
     expect(readPreferences().agentAvatars).toBe(true)
   })
 
-  it("offers Keep awake only once switched on, and keeps General's switch on unless turned off", () => {
-    localStorage.setItem(preferencesStorageKey, JSON.stringify({ agentAvatars: true }))
-    expect(readPreferences()).toMatchObject({ keepAwakeOffered: false, keepAwake: true })
+  it("keeps Keep awake off unless it was turned on", () => {
+    expect(readPreferences().stayAwake).toBe(false)
+    localStorage.setItem(preferencesStorageKey, JSON.stringify({ stayAwake: "yes" }))
+    expect(readPreferences().stayAwake).toBe(false)
+    localStorage.setItem(preferencesStorageKey, JSON.stringify({ stayAwake: true }))
+    expect(readPreferences().stayAwake).toBe(true)
+  })
+
+  it("carries Keep awake forward from its Experimental days only where it was turned on there", () => {
+    // Its old switch defaulted on, so nearly every page saved it on: alone, that's no choice.
+    localStorage.setItem(preferencesStorageKey, JSON.stringify({ keepAwake: true }))
+    expect(readPreferences().stayAwake).toBe(false)
     localStorage.setItem(
       preferencesStorageKey,
-      JSON.stringify({ keepAwakeOffered: "yes", keepAwake: "no" }),
+      JSON.stringify({ keepAwakeOffered: false, keepAwake: true }),
     )
-    expect(readPreferences()).toMatchObject({ keepAwakeOffered: false, keepAwake: true })
+    expect(readPreferences().stayAwake).toBe(false)
     localStorage.setItem(
       preferencesStorageKey,
       JSON.stringify({ keepAwakeOffered: true, keepAwake: false }),
     )
-    expect(readPreferences()).toMatchObject({ keepAwakeOffered: true, keepAwake: false })
+    expect(readPreferences().stayAwake).toBe(false)
+    localStorage.setItem(
+      preferencesStorageKey,
+      JSON.stringify({ keepAwakeOffered: true, keepAwake: true }),
+    )
+    expect(readPreferences().stayAwake).toBe(true)
+    // Once saved under its own name, that's what counts.
+    localStorage.setItem(
+      preferencesStorageKey,
+      JSON.stringify({ keepAwakeOffered: true, keepAwake: true, stayAwake: false }),
+    )
+    expect(readPreferences().stayAwake).toBe(false)
+    expect(readPreferences()).not.toHaveProperty("keepAwakeOffered")
+    expect(readPreferences()).not.toHaveProperty("keepAwake")
   })
 
   it("reads screen reader support, Automatic where it was never saved or is unknown", () => {
