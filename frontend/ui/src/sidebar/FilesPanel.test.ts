@@ -1782,10 +1782,12 @@ describe("The Files panel", () => {
     const button = (card: Element, label: string): HTMLButtonElement =>
       card.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
     const closeCard = async (panel: Awaited<ReturnType<typeof mountWith>>): Promise<void> => {
+      // Pressed where focus is, as a browser does: the card takes focus as it opens.
+      const at = document.activeElement ?? document.querySelector(".files-card")!
       act(() => {
-        document
-          .querySelector(".files-card")!
-          .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+        at.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        )
       })
       await panel.settle()
       await vi.waitFor(() => expect(document.querySelector(".files-card")).toBeNull())
@@ -1800,7 +1802,15 @@ describe("The Files panel", () => {
       ])
       const panel = await mountWith(held.feed, [...tree, "packages/api/pnpm-lock.yaml"])
       const card = await openMark(panel, "new")
-      expect(card.querySelector(".files-readout-head")?.textContent).toContain("api")
+      // The Inbox's sheet: an arrow at its row, a tag, the repository, and close.
+      expect(card.querySelector(".sheet-arrow")).not.toBeNull()
+      expect(card.querySelector(".sheet-tag")?.textContent).toBe("Caught up")
+      expect(card.querySelector(".files-sheet")?.getAttribute("data-tint")).toBe("success")
+      expect(card.querySelector(".sheet-title")?.textContent).toBe("api")
+      // A nested repository says where it is, as the Inbox's sheet says a message's project.
+      expect(card.querySelector(".sheet-crumb")?.textContent).toBe("packages/api")
+      expect(panel.row("api").getAttribute("data-pointed")).toBe("true")
+      expect(document.activeElement).toBe(card.querySelector(".sheet-title"))
       expect(card.querySelector(".files-route")?.textContent).toBe("main ‹ origin")
       const merges = Array.from(card.querySelectorAll(".files-merge")).map((el) => el.textContent)
       // The short commit, dimmed, the number and the subject; a merge with no pull request still shows.
@@ -1822,6 +1832,103 @@ describe("The Files panel", () => {
       await closeCard(panel)
       expect(held.asked).toEqual(["seen packages/api b2"])
       expect(marks(panel, "api")).toEqual([])
+      await nextFrame()
+      panel.view.unmount()
+    })
+
+    it("points the card at its repository's row, closes it from its mark again or its close button, and gives focus back to the row", async () => {
+      const held = stand([repo({ behind })])
+      const panel = await mountWith(held.feed)
+      const card = await openMark(panel, "behind")
+      expect(card.querySelector(".sheet-tag")?.textContent).toBe("Behind")
+      expect(card.querySelector(".files-sheet")?.getAttribute("data-tint")).toBe("warning")
+      // Its mark again closes it.
+      act(() => panel.row("api").querySelector<HTMLElement>("[data-kind=behind]")!.click())
+      await panel.settle()
+      await vi.waitFor(() => expect(document.querySelector(".files-card")).toBeNull())
+      // So does its close button, which hands focus back to the row it pointed at.
+      const again = await openMark(panel, "behind")
+      act(() => button(again, "Close").click())
+      await panel.settle()
+      await vi.waitFor(() => expect(document.querySelector(".files-card")).toBeNull())
+      expect(document.activeElement).toBe(panel.row("api").querySelector(".files-row-select"))
+      await nextFrame()
+      panel.view.unmount()
+    })
+
+    it("closes on Escape from anywhere in it, its own surface too, and gives focus back to the row", async () => {
+      const held = stand([repo({ behind })])
+      const panel = await mountWith(held.feed)
+      const card = await openMark(panel, "behind")
+      // A click on the card's text leaves focus on the card itself.
+      act(() => (card as HTMLElement).focus())
+      expect(document.activeElement).toBe(card)
+      act(() => {
+        card.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        )
+      })
+      await panel.settle()
+      await vi.waitFor(() => expect(document.querySelector(".files-card")).toBeNull())
+      expect(document.activeElement).toBe(panel.row("api").querySelector(".files-row-select"))
+      await nextFrame()
+      panel.view.unmount()
+    })
+
+    it("leaves the card by Tab past its end, to its row, and by Shift+Tab before its start, leaving it open", async () => {
+      const held = stand([repo({ behind })])
+      const panel = await mountWith(held.feed)
+      const card = await openMark(panel, "behind")
+      const tab = (at: Element, shiftKey: boolean): void =>
+        act(() => {
+          at.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true }),
+          )
+        })
+      const select = panel.row("api").querySelector(".files-row-select")
+      // Shift+Tab from the title goes back to the row; the card stays.
+      tab(document.activeElement!, true)
+      expect(document.activeElement).toBe(select)
+      expect(document.querySelector(".files-card")).not.toBeNull()
+      // Tab from its last control closes it, back on the row.
+      const stops = Array.from(card.querySelectorAll<HTMLElement>("button"))
+      act(() => stops.at(-1)!.focus())
+      tab(stops.at(-1)!, false)
+      await panel.settle()
+      await vi.waitFor(() => expect(document.querySelector(".files-card")).toBeNull())
+      expect(document.activeElement).toBe(select)
+      await nextFrame()
+      panel.view.unmount()
+    })
+
+    it("gives focus back to the line's mark for the project's own repository", async () => {
+      const held = stand([repo({ path: "", name: "storefront", behind })])
+      const panel = await mountWith(held.feed)
+      const mark = panel.view.container.querySelector<HTMLElement>(
+        ".files-sync-line [data-kind=behind]",
+      )!
+      act(() => mark.click())
+      await panel.settle()
+      const card = document.querySelector(".files-card")!
+      act(() => button(card, "Close").click())
+      await panel.settle()
+      await vi.waitFor(() => expect(document.querySelector(".files-card")).toBeNull())
+      expect(document.activeElement).toBe(mark)
+      await nextFrame()
+      panel.view.unmount()
+    })
+
+    it("lets go of the row's highlight once its card has nothing left to show", async () => {
+      const held = stand([repo({ behind })])
+      const panel = await mountWith(held.feed)
+      await openMark(panel, "behind")
+      expect(panel.row("api").getAttribute("data-pointed")).toBe("true")
+      // An agent pulled: main is behind no more, so the card goes, and the highlight with it.
+      act(() => held.set([repo()]))
+      act(() => held.feed.refresh())
+      await panel.settle()
+      await vi.waitFor(() => expect(document.querySelector(".files-card")).toBeNull())
+      expect(panel.row("api").getAttribute("data-pointed")).toBeNull()
       await nextFrame()
       panel.view.unmount()
     })
@@ -1966,7 +2073,8 @@ describe("The Files panel", () => {
       await panel.settle()
       expect(held.update).toHaveBeenCalledWith("p", "packages/api")
       const done = document.querySelector(".files-card")!
-      expect(done.querySelector(".files-readout-head [data-phase=done]")).not.toBeNull()
+      expect(done.querySelector(".files-sheet")?.getAttribute("data-tint")).toBe("success")
+      expect(done.querySelector(".sheet-tag")?.textContent).toBe("Caught up")
       expect(done.querySelector(".files-route")?.textContent).toBe("main ‹ origin")
       const last = done.querySelector(".files-command")!
       expect(last.querySelector("[data-phase=done]")).not.toBeNull()
@@ -1999,7 +2107,8 @@ describe("The Files panel", () => {
         "files would be overwritten by merge:",
         "    functions/api.ts",
       ])
-      expect(refused.querySelector(".files-readout-head [data-failed]")).not.toBeNull()
+      expect(refused.querySelector(".files-sheet")?.getAttribute("data-tint")).toBe("danger")
+      expect(refused.querySelector(".sheet-tag")?.textContent).toBe("Refused")
       expect(refused.querySelector(".files-comment")?.textContent).toBe(
         "# main stays at 4f0e2aa, your files as they are",
       )
