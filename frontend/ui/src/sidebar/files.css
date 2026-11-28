@@ -38,12 +38,13 @@
    `.files-chips`, a `.files-mark` button for what just landed (data-kind="new", the strong colour
    on its 16% tint), one for what main was left behind by (data-kind="behind", the warning
    colour on its tint) and a plain one for the commits not on origin (data-kind="ahead", muted,
-   no fill); data-open while its card shows. A closed folder that hides news wears a `.files-dot`.
+   no fill: a button where its card can push them, a span saying so in a tooltip where the backend
+   doesn't tell the commits); data-open while its card shows. A closed folder that hides news wears a `.files-dot`.
    A tree that starts inside a repository has a `.files-sync-line` over it instead
-   (data-state="new" | "behind", data-open), its `.files-sync-branch`, `.files-sync-said` and
+   (data-state="new" | "behind" | "ahead", data-open), its `.files-sync-branch`, `.files-sync-said` and
    `.files-sync-marks`. A mark's card is a `.files-card`, the sheet recipe's card pointing at its
    repository's row (or that line), holding a `.files-sheet` (data-tint="success" | "warning" |
-   "danger", the tag's) that reads as a terminal's readout: a `.files-readout-head`, the sheet's
+   "danger" | "ink", the tag's) that reads as a terminal's readout: a `.files-readout-head`, the sheet's
    head (the tag; the crumb, a nested repository's `.files-crumb-folder` and its `.sheet-title`;
    `.files-route`; close), a
    `.files-readout-log` on the terminal's ground with `.files-line`s (a `.files-merge` with its
@@ -394,16 +395,26 @@ button.files-mark {
 .files-sheet[data-tint="warning"] {
   --sheet-tone: var(--color-warning-fg);
 }
+/* To push: nothing is wrong, so the tag is plain ink, as the Inbox's quiet kinds are. */
+.files-sheet[data-tint="ink"] {
+  --sheet-tone: var(--color-ink);
+}
 .files-sheet[data-tint="danger"] {
   --sheet-tone: var(--color-danger-fg);
 }
+/* Where the head runs short, the route gives way first, then the folder, the name last. */
 .files-crumb-folder {
+  flex: 0 100 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .files-route {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
   margin-left: auto;
+  text-overflow: ellipsis;
   color: var(--color-muted);
   font-family: var(--window-metadata-font, var(--font-mono));
   font-size: var(--text-caption);
@@ -519,6 +530,9 @@ button.files-mark {
 }
 .files-command[data-prompt="true"] {
   margin-top: 2px;
+}
+.files-command[data-gap="true"] {
+  margin-top: 6px;
 }
 .files-p {
   flex: none;
