@@ -877,8 +877,10 @@ when it closed where a tab shows its @handle, the time for today and the date fo
 earlier day. Under that is the start of its summary, on one line. A click selects a row
 and does nothing more. Under the pointer, with the keyboard on it, or while it's
 selected, the time slides out and its action fades in, as a tab's Hide and Rename do:
-Restore, or an arrow to the terminal it's open in. A right-click opens the same as a
-menu. The tooltip has the full date, the summary, and who closed it where an agent did.
+Restore, or an arrow to the terminal it's open in, and after it a trash button to remove
+the row (see "Removing rows"). A right-click opens the same as a menu, with Remove from
+History at its end. The tooltip has the full date, the summary, and who closed it where an
+agent did.
 The search box matches a title, a handle, the folder it ran in (an agent's row doesn't
 show it) or a summary, and the count beside the title reads matches over total. A summary's match is lit, and the summary starts
 a little before a match its line wouldn't show. With nothing closed there is no search box.
@@ -905,17 +907,18 @@ tooltip, and to assistive technology. Three other states show on its detail line
 
 ### Removing rows
 
-A row can go before its 7 days are up. Under the pointer, or with the keyboard on it, a
-row shows a trash button at the end of its line, after the restore icon: it removes that
-one row at once, without asking. **Clear**, beside the panel's Hide button while there is
-a row to remove, removes every row of the project, those a search leaves out too, once
-you confirm a question that says how many go.
+A row can go before its 7 days are up. Under the pointer, with the keyboard on it, or
+while it's selected, a row shows a trash button at the end of its line, after its action;
+it removes that one row at once, without asking, as **Remove from History** in its
+right-click menu does. Either way the keyboard moves on to the next row. **Clear**, beside
+the panel's Hide button while there is a row to remove, removes every row of the project,
+those a search leaves out too, once you confirm a question that says how many go.
 
 Either way the row is gone for good and can't be restored after. A plain terminal's saved
 output goes with it. An agent's conversation stays with the agent, as Novadeck never held
-it, but History no longer offers it. A row that is being restored has no trash button, and
-Clear leaves it. If a row couldn't be removed, a line above the list says so and the row
-stays.
+it, but History no longer offers it. A row that is being restored has no trash button or
+Remove in its menu, and Clear leaves it. If a row couldn't be removed, a line above the list
+says so and the row stays.
 
 ### Closing asks first
 

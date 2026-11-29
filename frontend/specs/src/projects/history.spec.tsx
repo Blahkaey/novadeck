@@ -327,6 +327,19 @@ describe("The History panel", () => {
       await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument()
     })
 
+    it("moves the keyboard on to the next row when its menu's Remove is chosen by key", async () => {
+      await openHistory()
+      await userEvent.click(row("Product filters, unavailable"), { button: "right" })
+      const remove = page.getByRole("menuitem", { name: "Remove from History" })
+      await expect.element(remove).toBeVisible()
+      // Remove is the menu's last item.
+      await userEvent.keyboard("{End}")
+      await expect.element(remove).toHaveAttribute("data-highlighted")
+      await userEvent.keyboard("{Enter}")
+      await expect.element(row("Product filters, unavailable")).not.toBeInTheDocument()
+      await expect.element(row("Image CDN, unavailable")).toHaveFocus()
+    })
+
     it("keeps a press where Remove shows the row's own, until the pointer is on the row", async () => {
       await openHistory()
       const remove = page.getByRole("button", { name: "Remove Tax rounding from History" })

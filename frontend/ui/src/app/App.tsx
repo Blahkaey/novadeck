@@ -312,6 +312,7 @@ const RailWithBadge = (
     | "detached"
     | "ownWindows"
     | "historyInWindow"
+    | "filesInWindow"
   >,
 ): React.JSX.Element => {
   const { backend } = useWorkspaceServices()
@@ -328,6 +329,7 @@ const RailWithBadge = (
   const detached = usePanelsAway()
   const ownWindows = useUiState((state) => state.ownWindows)
   const historyShowing = usePanelShowing("history")
+  const filesShowing = usePanelShowing("files")
   return (
     <SidebarRail
       {...props}
@@ -342,6 +344,7 @@ const RailWithBadge = (
       detached={detached}
       ownWindows={ownWindows}
       historyInWindow={historyShowing && detached.includes("history")}
+      filesInWindow={filesShowing && detached.includes("files")}
     />
   )
 }

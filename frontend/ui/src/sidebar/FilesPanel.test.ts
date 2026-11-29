@@ -4294,6 +4294,27 @@ describe("The Files panel", () => {
       panel.view.unmount()
     })
 
+    it("puts no dot anywhere for a repository the patterns hide, which has no row to open its card from", async () => {
+      const held = stand([repo({ behind })])
+      const panel = await mount(
+        undefined,
+        undefined,
+        undefined,
+        backend(undefined, tree),
+        undefined,
+        undefined,
+        { exclude: { "packages/api": true } },
+        undefined,
+        held.feed,
+      )
+      expect(dotted(panel, "packages")).toBe(false)
+      await panel.click("packages")
+      expect(panel.rows()).not.toContain("api")
+      expect(panel.view.container.querySelector(".files-sync-dot, [data-sync-mark]")).toBeNull()
+      await nextFrame()
+      panel.view.unmount()
+    })
+
     it("offers the repository's card in the row's one menu, beside its file actions, and opens it", async () => {
       const held = stand([repo({ behind })])
       const panel = await mount(

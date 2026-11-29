@@ -7,6 +7,8 @@ import type {
 } from "@novadeck/core/files"
 import { createStore, type Store } from "@novadeck/core/store"
 
+import { hiddenUnder, type Hides } from "./files-exclude"
+
 // What the Files panel tells of each git repository's sync with its origin (see `RepoSync`): the
 // feed that follows the backend's word, and the words the marks, the cards and the line say it in.
 
@@ -188,6 +190,11 @@ export const lookWords = (repo: RepoSync): string =>
   ]
     .filter(Boolean)
     .join(", ")
+
+// The repositories the Files tree shows: one the patterns hide, or that is in a hidden folder, has
+// no row to open its card from, so it asks nothing of the person there, nor on the rail.
+export const shownRepos = (repos: readonly RepoSync[], hides: Hides): readonly RepoSync[] =>
+  repos.filter((repo) => !hiddenUnder(hides, repo.path))
 
 // Whether a closed folder hides a repository whose dot shows.
 export const hidesLook = (folder: string, repos: readonly RepoSync[]): boolean =>

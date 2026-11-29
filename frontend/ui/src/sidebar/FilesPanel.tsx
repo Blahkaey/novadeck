@@ -58,6 +58,7 @@ import {
   hidesLook,
   lookKey,
   rootRepo,
+  shownRepos,
   type DependencyRun,
   type SyncFeed,
   type SyncTerminals,
@@ -427,9 +428,11 @@ const FilesPanelView = ({
     lastStanding.current = standing
     if (showing && before !== "" && before !== standing) wantedNow.current.forEach(read)
   }, [standing, showing, read])
+  const treeRepos = useMemo(() => shownRepos(repos, hides), [repos, hides])
   const repoAt = useMemo(
-    () => new Map(repos.flatMap((repo) => (repo.path === "" ? [] : [[repo.path, repo] as const]))),
-    [repos],
+    () =>
+      new Map(treeRepos.flatMap((repo) => (repo.path === "" ? [] : [[repo.path, repo] as const]))),
+    [treeRepos],
   )
   // A folder row's dot: its repository's, or, closed, that of one it hides (`hidden`: its icon
   // then folds the row as any folder's does, as the card it would open isn't what the dot is about).
@@ -440,7 +443,7 @@ const FilesPanelView = ({
     const repo = repoAt.get(line.node.path)
     if (repo && asksLook(repo))
       return { dot: true, hidden: false, ring: rings(repo), onRang: rang(repo) }
-    const hidesOne = !line.open && hidesLook(line.node.path, repos)
+    const hidesOne = !line.open && hidesLook(line.node.path, treeRepos)
     return { dot: hidesOne, hidden: hidesOne, ring: false }
   }
   // The card a mark opened: what landed as it was when the person opened it, or what is behind as

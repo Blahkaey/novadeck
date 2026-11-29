@@ -86,6 +86,33 @@ describe("the rail's Files dot", () => {
     rerender(filesRail(true, "main moved"))
     expect(toggle().querySelector(".bell-dot")).toBeNull()
   })
+
+  it("doesn't show while the Files panel's window is in sight, on the stage or of its own", () => {
+    const away = (inSight: boolean, own: boolean) =>
+      createElement(SidebarRail, {
+        sidebarVisible: false,
+        sidebarPanel: "terminals",
+        zen: false,
+        badge: undefined,
+        bellRings: 0,
+        hasFiles: true,
+        filesNews: "main moved",
+        detached: ["files"],
+        ...(own ? { ownWindows: ["files" as const] } : {}),
+        filesInWindow: inSight,
+        toggleRail: () => {},
+      })
+    const { container, rerender, unmount } = render(away(true, false))
+    unmounts.push(unmount)
+    const toggle = () => container.querySelector("#files-toggle")!
+    expect(toggle().querySelector(".bell-dot")).toBeNull()
+    rerender(away(true, true))
+    expect(toggle().querySelector(".bell-dot")).toBeNull()
+    // Its window panned or scrolled out of sight, the dot says the news again.
+    rerender(away(false, false))
+    expect(toggle().querySelector(".bell-dot")).not.toBeNull()
+    expect(toggle().getAttribute("aria-description")).toContain("main moved")
+  })
 })
 
 describe("the rail's tooltips", () => {

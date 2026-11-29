@@ -2,6 +2,7 @@ import type { ProjectFiles, RepoSync, SyncLanding } from "@novadeck/core/files"
 import { vi } from "vitest"
 
 import { describe, expect, it } from "../test"
+import { hidesOf } from "./files-exclude"
 import {
   agoOf,
   createSyncFeed,
@@ -14,6 +15,7 @@ import {
   landingNotice,
   landingFoot,
   lookKey,
+  shownRepos,
   lookWords,
   syncFeedOf,
   syncPollMs,
@@ -174,6 +176,19 @@ describe("what a landing is told of again", () => {
       title: "Mine again landed in main",
       body: "api caught up with origin",
     })
+  })
+})
+
+describe("the repositories the tree shows", () => {
+  it("leaves out one the patterns hide, or that is in a hidden folder, and keeps the project's own", () => {
+    const hides = hidesOf({ "**/legacy": true }, { vendor: true })
+    const repos = [
+      repo({ path: "" }),
+      repo({ path: "packages/legacy" }),
+      repo({ path: "vendor/lib" }),
+      repo({ path: "packages/api" }),
+    ]
+    expect(shownRepos(repos, hides).map(({ path }) => path)).toEqual(["", "packages/api"])
   })
 })
 

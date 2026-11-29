@@ -133,6 +133,7 @@ export const SidebarRail = ({
   detached = noneDetached,
   ownWindows = noneDetached,
   historyInWindow = false,
+  filesInWindow = false,
   hasFiles = false,
   hasHistory = false,
   hasWorktrees = false,
@@ -174,6 +175,9 @@ export const SidebarRail = ({
   ownWindows?: readonly RailPanel[]
   // History's window is in sight on the stage, where a landing shows as in the open panel.
   historyInWindow?: boolean
+  // The Files panel's window is in sight, on the stage or of its own, where its own dots say the
+  // repositories' news as the open panel's do.
+  filesInWindow?: boolean
   // Whether the backend has a Files panel to toggle.
   hasFiles?: boolean
   // Whether the backend keeps closed terminals, which the History panel lists.
@@ -255,7 +259,7 @@ export const SidebarRail = ({
             }
             flares={id === "worktrees" ? (worksMade ?? noneMadeIn) : undefined}
             sessionsAsk={id === "terminals" ? sessionsAsk : undefined}
-            filesNews={id === "files" ? filesNews : undefined}
+            filesNews={id === "files" ? { text: filesNews, inSight: filesInWindow } : undefined}
             todosLeft={id === "todo" ? todosLeft : 0}
             dragging={dragging}
             focusRequest={focusRequest}
@@ -316,8 +320,9 @@ const RailToggle = ({
   flares: WorksMadeIn | undefined
   // What the other sessions ask of the person, on the Terminals toggle.
   sessionsAsk: string | undefined
-  // What the repositories hold that is news, on the Files toggle.
-  filesNews: string | undefined
+  // On the Files toggle, what the repositories hold that is news, in words, and whether the
+  // Files panel's window shows it.
+  filesNews: { text: string | undefined; inSight: boolean } | undefined
   // On the Todo toggle, how many of the open project's todos are still to do.
   todosLeft: number
   // Some toggle is being dragged, which leaves no tooltip open.
@@ -349,6 +354,9 @@ const RailToggle = ({
   // window, the row says it.
   const dropsShown = open || drops?.inSight === true
   const recentDrop = useRecentDrop(drops?.count ?? 0, recentDropMs) && !dropsShown
+  // The repositories' news, while the Files panel isn't in sight to say it, in the sidebar or a
+  // window.
+  const news = open || filesNews?.inSight === true ? undefined : filesNews?.text
   return (
     <ToggleGroupItem
       ref={(node) => {
@@ -363,7 +371,7 @@ const RailToggle = ({
             ? drops.last
             : todosLeft > 0
               ? `${todosLeft} to do`
-              : (sessionsAsk ?? (open ? undefined : filesNews)),
+              : (sessionsAsk ?? news),
         open,
         view,
         back,
@@ -377,7 +385,7 @@ const RailToggle = ({
       // The Terminals toggle keeps its name, so it is found by it; what the other sessions ask,
       // or the repositories' news, is its description, as is a panel's being in a window.
       aria-description={
-        [away && capitalized(awayWords[away]), sessionsAsk ?? filesNews]
+        [away && capitalized(awayWords[away]), sessionsAsk ?? filesNews?.text]
           .filter(Boolean)
           .join(". ") || undefined
       }
@@ -403,7 +411,7 @@ const RailToggle = ({
       {away && <span aria-hidden="true" className="rail-detached-mark" />}
       {badge && <BellDot rings={bellRings} />}
       {sessionsAsk && <BellDot rings={0} />}
-      {filesNews && !open && <BellDot rings={0} />}
+      {news && <BellDot rings={0} />}
       {drops && !dropsShown && <FlareDot drops={drops.count} />}
       {/* A dot of its own for each project, so the count it finds at a switch is old news. */}
       {flares !== undefined && !open && <FlareDot key={flares.projectId} drops={flares.count} />}

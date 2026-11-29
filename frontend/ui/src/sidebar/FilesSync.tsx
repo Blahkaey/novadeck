@@ -1,6 +1,7 @@
 import { keepMainOffWhy, type RepoSync, type SyncLanding } from "@novadeck/core/files"
 import { HandleChip } from "@novadeck/toolkit/HandleChip"
 import { PhaseGlyph, type GlyphPhase } from "@novadeck/toolkit/PhaseGlyph"
+import { clipboardOf } from "@novadeck/toolkit/realm"
 import { Tooltip } from "@novadeck/toolkit/Tooltip"
 import { Check, Copy, ExternalLink, GitBranch, SquareTerminal, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
@@ -216,9 +217,12 @@ const MergeLog = ({
   )
 }
 
-// Puts a command on the clipboard where the app can; one it can't write goes nowhere.
-const copyText = (text: string): void => {
-  void navigator.clipboard?.writeText(text).catch(() => undefined)
+// Puts a command on the clipboard of the window `from` is drawn in, the panel's own where it is in
+// a window of its own, where the app can; one it can't write goes nowhere.
+const copyText = (text: string, from: Element): void => {
+  void clipboardOf(from)
+    ?.writeText(text)
+    .catch(() => undefined)
 }
 
 // A phase glyph that says in words what it shows, for a screen reader.
@@ -291,8 +295,8 @@ const CommandLine = ({
               type="button"
               className="files-ib"
               aria-label={copied ? `Copied ${command}` : `Copy ${command}`}
-              onClick={() => {
-                copyText(command)
+              onClick={(event) => {
+                copyText(command, event.currentTarget)
                 setCopied(true)
               }}
             >

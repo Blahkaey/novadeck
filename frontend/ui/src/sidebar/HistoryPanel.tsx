@@ -90,9 +90,9 @@ const clearBar = ({ rows }: Clearing): React.JSX.Element => (
 
 const panel = "#history-panel"
 
-// Where the keyboard goes from a row's Remove button, as its row leaves: the row after it,
-// else the one before, else the panel's Hide button, or in a window of its own its button back
-// to the sidebar. `page` is the document the panel is in.
+// Where the keyboard goes from a row's Remove, its button or its menu's, as its row leaves: the
+// row after it, else the one before, else the panel's Hide button, or in a window of its own its
+// button back to the sidebar. `page` is the document the panel is in.
 const focusBeside = (page: Document, id: string): void => {
   const rows = Array.from(page.querySelectorAll<HTMLElement>(`${panel} [data-history-row]`))
   const at = rows.findIndex((row) => row.dataset.historyRow === id)
@@ -138,8 +138,9 @@ const HistoryRow = ({
   onRestore: (row: ClosedTerminal) => void
   onReveal: (terminalId: string) => void
   onConnect: (agent: AgentName) => void
-  // `keyboard` when the button was pressed with a key, so the focus it held moves on.
-  onRemove: (row: ClosedTerminal, keyboard: boolean) => void
+  // `moveFocus` when the focus is on the row and would leave with it, so it moves on: Remove
+  // pressed with a key, or chosen from the row's menu, which hands focus back to the row.
+  onRemove: (row: ClosedTerminal, moveFocus: boolean) => void
 }): React.JSX.Element => {
   const folder = rowFolder(row)
   const { availability } = row
@@ -195,7 +196,7 @@ const HistoryRow = ({
           label: "Remove from History",
           icon: <Trash2 {...iconProps} />,
           separated: true,
-          onSelect: () => onRemove(row, false),
+          onSelect: () => onRemove(row, true),
         },
       ]
     : menu
@@ -460,8 +461,8 @@ const HistoryPanelView = ({
             onRestore={onRestore}
             onReveal={onReveal}
             onConnect={onConnect}
-            onRemove={(taken, keyboard) => {
-              if (keyboard) focusBeside(view.document, taken.id)
+            onRemove={(taken, moveFocus) => {
+              if (moveFocus) focusBeside(view.document, taken.id)
               remove([taken], { kind: "row", id: taken.id, title: taken.title })
             }}
           />
