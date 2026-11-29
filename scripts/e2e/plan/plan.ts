@@ -287,10 +287,11 @@ const shardsOn: ReadonlyMap<string, ReadonlyMap<string, number>> = new Map([
     // Its suite runs about twice Antigravity's: 46 minutes on Linux and 58 on Windows, the
     // median of three runs of 2026-11-23, where three Linux shards ran one past its 20 minutes.
     // Its macOS times are Linux's half a tenth slower, as Antigravity's are, until a night
-    // records them.
+    // records them. The fork's notes.e2e.ts, not yet recorded and so weighed as the median file,
+    // put a fourth of its Linux suite a few seconds past a quarter under the limit: five shards.
     "opencode",
     new Map([
-      [systems.linux, 4],
+      [systems.linux, 5],
       [systems.windows, 3],
       [systems.macos, 3],
     ]),
@@ -298,10 +299,11 @@ const shardsOn: ReadonlyMap<string, ReadonlyMap<string, number>> = new Map([
   [
     // pi's suite is opencode's less the scenarios it lacks (no approvals, questions, plans,
     // background work or images), so its shards start as opencode's, and its recorded times
-    // (`durations.json`) start as opencode's, until a night records its own.
+    // (`durations.json`) start as opencode's, until a night records its own; five Linux shards,
+    // as opencode's.
     "pi",
     new Map([
-      [systems.linux, 4],
+      [systems.linux, 5],
       [systems.windows, 3],
       [systems.macos, 3],
     ]),
