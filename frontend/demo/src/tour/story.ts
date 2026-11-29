@@ -9,23 +9,28 @@ import { demoRun } from "../tour-runs"
 import { planFile, worktreeRoot } from "../works"
 import { terminalOf } from "../workspace"
 import {
-  branches,
-  builderChanges,
-  builderDiffs,
-  gameFile,
+  changesOf,
+  diffsOf,
   heroOf,
   modelFile,
   modelOf,
   pageContent,
+  teamParts,
+  pitches,
   serverCommand,
+  written,
   type Hero,
+  type Written,
 } from "./content"
 
 // The story of the tour, as a runner would report it once the lead described itself: the lead
-// asks the person what game to make, on one sheet of two questions; with the answers it asks to
-// run the game's server, and once the person has answered that, shows its page and opens a
-// modeller and a builder; the modeller shows the hero's model, the builder shows its changes to
-// the game, and the lead shows the page again.
+// asks the person which game to make, three pitches to pick from; with the answer it asks to run
+// the game's server, and once the person has allowed that, opens three teammates (Core, World and
+// Feel) and shows its page. The teammates tell each other what they export, one of them asks the
+// person a question of its own, and each shows its work, tells the lead its first version is in,
+// ends its turn; once all three first versions are in, the lead asks the person where the game
+// goes next, and with the answer sends each teammate its part. Each builds it, tells the lead it
+// is polished, and the lead shows the page again as each lands.
 // Every step reaches the UI as the real thing does: terminals the lead leads, messages between
 // them, an Inbox ask, works that change files, items on the agents' bars, writes in the Files
 // panel.
@@ -38,25 +43,55 @@ export const tourStoryMs = {
   work: 300,
   talk: 300,
   show: 400,
-  // How long after its page shows the lead opens its team: the page step's line has its moment
-  // first (shown a second after the page, then held 5 s), as a real lead takes about as long to
-  // write its teammates' tasks.
-  hire: 6_000,
 } as const
 
-export const modellerName = "Modeller"
-export const builderName = "Builder"
 export const serverName = "Game server"
 
-export const sheetSubject = "Which game shall we build?"
-export const worldOptions = ["Fantasy", "Sci-fi", "Modern"] as const
-export const kindOptions = ["RPG", "Shooter", "Strategy"] as const
+export const pitchSubject = "Which game shall we build?"
 
-export const modelled = "Hero modelled."
-export const gameBuilt = "Game built."
-
+// The teammate that asks the person a question of its own, where the story is told to: World,
+// about the hero's colour.
 export const heroColourSubject = "What colour should the hero be?"
 export const heroColours = ["Red", "Blue", "Green"] as const
+
+// The lead's second question, once the first versions are in: where the game goes next, three
+// directions that each grow it into something bigger, and what each teammate is told its part is.
+export const steerSubject = "Where should it go next?"
+export const directions = [
+  {
+    label: "A boss at the end",
+    summary: "One big enemy guards the finish, with its own moves.",
+    parts: {
+      Core: "Core: add the boss at the end, its health and its moves.",
+      World: "World: build the boss's arena and model the boss.",
+      Feel: "Feel: give the boss a health bar and a big hit sound.",
+    },
+  },
+  {
+    label: "Power-ups on the way",
+    summary: "Pick-ups that change how you play for a few seconds.",
+    parts: {
+      Core: "Core: add power-ups that last a few seconds, and their rules.",
+      World: "World: place the power-ups along the track, each with a model.",
+      Feel: "Feel: show the active power-up in the HUD, with a sound for each.",
+    },
+  },
+  {
+    label: "A race against a rival",
+    summary: "A rival runs the same course, and only one of you wins.",
+    parts: {
+      Core: "Core: add a rival that runs the course, and the win rule.",
+      World: "World: model the rival and mark the finish line.",
+      Feel: "Feel: show positions in the HUD, and cheer for the winner.",
+    },
+  },
+] as const
+
+type Direction = (typeof directions)[number]
+
+// What a teammate tells the lead as its work comes along, as its task words it.
+export const firstVersion = (role: string): string => `${role}: first version in`
+export const polishedNote = (role: string): string => `${role}: polished`
 
 const target = ({ projectId, workspaceSessionId }: TerminalKey) => ({
   projectId,
@@ -123,11 +158,9 @@ const sourceOf = (
   projectName,
 })
 
-const options = (labels: readonly string[]) => labels.map((label) => ({ label, summary: null }))
-
-// The lead's sheet, as the runner's `ask` makes its entry for several questions: the world and
-// the kind of the game, three options each, from the lead's own terminal, the agent waiting.
-export const sheetAsk = (
+// The lead's pitch, as the runner's `ask` makes its entry for options: three games it invented,
+// each a title and a line, from the lead's own terminal, the agent waiting.
+export const pitchAsk = (
   key: TerminalKey,
   terminal: TerminalMetadata,
   harness: AgentName,
@@ -141,28 +174,19 @@ export const sheetAsk = (
   stopped: false,
   seen: false,
   ask: {
-    subject: sheetSubject,
-    body: "Pick a world and a kind of game, or type anything you like.",
+    subject: pitchSubject,
+    body: "Pick one, or write your own: a team of agents builds it.",
     details: null,
     hardToUndo: null,
     shape: {
-      type: "questions",
-      questions: [
-        {
-          header: "The world",
-          question: "The world",
-          options: options(worldOptions),
-          multiSelect: false,
-          recommend: null,
-        },
-        {
-          header: "The kind",
-          question: "The kind",
-          options: options(kindOptions),
-          multiSelect: false,
-          recommend: null,
-        },
-      ],
+      type: "options",
+      options: pitches.map(({ title, line }) => ({
+        label: title,
+        summary: line,
+        details: null,
+        code: null,
+      })),
+      recommend: null,
     },
   },
 })
@@ -195,19 +219,41 @@ export const heroColourAsk = (
   },
 })
 
-// What the person gives a question: the option's index, or their own words.
-export type Given = number | string
-
-// The sheet's answer picking `world` and `kind`, as the Inbox sends it.
-export const pickSheet = (world: Given, kind: Given): InboxAnswer => ({
+// The lead's second question, as the runner's `ask` makes its entry for options: three
+// directions, each a label and a line, from the lead's own terminal.
+export const steerAsk = (
+  key: TerminalKey,
+  terminal: TerminalMetadata,
+  harness: AgentName,
+  projectName: string,
+  at: number,
+): InboxEntry => ({
+  id: `tour-steer-${key.terminalId}`,
   kind: "ask",
-  answer: {
-    type: "questions",
-    answers: [world, kind].map((pick) =>
-      typeof pick === "number" ? { options: [pick], text: "" } : { options: [], text: pick },
-    ),
+  source: sourceOf(key, terminal, harness, projectName),
+  at,
+  stopped: false,
+  seen: false,
+  ask: {
+    subject: steerSubject,
+    body: "Play it, then pick: the team builds it.",
+    details: null,
+    hardToUndo: null,
+    shape: {
+      type: "options",
+      options: directions.map(({ label, summary }) => ({
+        label,
+        summary,
+        details: null,
+        code: null,
+      })),
+      recommend: null,
+    },
   },
 })
+
+// What the person gives a question: the option's index, or their own words.
+export type Given = number | string
 
 // The answer picking option `option` of an options ask, or giving the person's own words.
 export const pickOption = (answer: Given): InboxAnswer => ({
@@ -229,19 +275,21 @@ export const chosenOption = (
   return picked ?? (reply?.text.trim() || labels[0]!)
 }
 
-// The game a sheet's answer names: for each question the option picked or the person's own
-// words. An ask that ended unanswered (dismissed, withdrawn) leaves the first options.
+// The game an answer to the pitch names: the pitch picked, or the person's own words. An ask that
+// ended unanswered (dismissed, withdrawn) leaves the first pitch.
 export const chosenHero = (answer: InboxAnswer | undefined): Hero => {
-  const given =
-    answer?.kind === "ask" && answer.answer.type === "questions" ? answer.answer.answers : []
-  const word = (at: number, labels: readonly string[]) => {
-    const one = given[at]
-    const own = one?.text.trim()
-    return (
-      (one?.options[0] !== undefined ? labels[one.options[0]] : undefined) ?? (own || labels[0]!)
-    )
-  }
-  return heroOf(word(0, worldOptions), word(1, kindOptions))
+  const reply = answer?.kind === "ask" && answer.answer.type === "reply" ? answer.answer : undefined
+  if (reply?.option !== null && reply?.option !== undefined) return heroOf(reply.option)
+  return heroOf(reply?.text.trim() || 0)
+}
+
+// The direction an answer to the second question names: the option picked, else the person's own
+// words (which the lead hands out as they are), else the first.
+export const chosenDirection = (answer: InboxAnswer | undefined): Direction | string => {
+  const reply = answer?.kind === "ask" && answer.answer.type === "reply" ? answer.answer : undefined
+  if (reply?.option !== null && reply?.option !== undefined)
+    return directions[reply.option] ?? directions[0]
+  return reply?.text.trim() || directions[0]
 }
 
 type Story = {
@@ -255,13 +303,14 @@ type Story = {
   readonly terminal: () => TerminalMetadata | undefined
   // The lead opens its team only once nudged again.
   readonly quietTeam: boolean
-  // The modeller does nothing, once it is there, until nudged.
-  readonly quietModeller: boolean
-  // The modeller asks the person a question of its own, and waits for it, before it reports.
+  // The first teammate does nothing, once it is there, until nudged.
+  readonly quietMate: boolean
+  // World asks the person a question of its own, and keeps working until it is answered; it
+  // doesn't polish its work before.
   readonly mateAsks: boolean
   // There is no page: this computer has neither Node nor Python.
   readonly noPage: boolean
-  // Ends the lead's turn once both teammates have reported.
+  // Ends the lead's turn once all the teammates have said they are polished.
   readonly finish: () => void
 }
 
@@ -272,7 +321,16 @@ export type Teammate = {
   readonly key: TerminalKey
   readonly handle: string
   readonly harness: AgentName
+  // Its part: the role it names itself by, and the branch its worktree is on.
+  readonly role: string
+  readonly branch: string
 }
+
+// What the teammates tell each other, as their tasks ask: each what it exports or needs.
+export const teammateLines = {
+  world: "World: src/world.js exports buildWorld(scene). Call it from your loop.",
+  feel: "Feel: src/feel.js exports hud(state). Call it each frame, and tell me what score is.",
+} as const
 
 // Plays the story after the lead described itself, answering a function that stops it.
 export const playTourStory = ({
@@ -284,7 +342,7 @@ export const playTourStory = ({
   stage,
   terminal,
   quietTeam,
-  quietModeller,
+  quietMate,
   mateAsks,
   noPage,
   finish,
@@ -307,74 +365,90 @@ export const playTourStory = ({
     return found
   }
 
-  const say = (from: Teammate | "lead", text: string, then?: () => void) => {
+  // A message from a teammate to the lead (or another teammate), then `then`.
+  const say = (from: Teammate | "lead", text: string, then?: () => void, to?: Teammate) => {
     const found = lead()
     if (!found) return
     const handle = (who: Teammate | "lead") =>
       who === "lead" ? handleOf(found, harness) : who.handle
-    const sent = stage.messages?.send(sessionTarget, handle(from), handle("lead"), text, then, then)
+    const sent = stage.messages?.send(
+      sessionTarget,
+      handle(from),
+      handle(to ?? "lead"),
+      text,
+      then,
+      then,
+    )
     // A refused send, or no messages here, goes on as if it landed.
     if (!sent && then) later(tourStoryMs.talk, then)
   }
 
-  // The game the person's sheet named, once they answered; and whether the team has built it.
+  // The game the person's pick named, once they answered; how many first versions and polished
+  // parts the lead has heard of; and whether the lead showed its page, which it shows again as
+  // each lands.
   let hero: Hero | undefined
-  let built = false
-  // Whether the lead showed its page, which it shows again once the game is built.
   let paged = false
+  let landed = 0
+  let polished = 0
+  // Whether the lead asks where the game goes next (a page is served), and, per teammate, what
+  // releases its polishing: the lead's line with its part.
+  let steering = false
+  let asking = false
+  const told = new Map<string, () => void>()
+  const roster: Teammate[] = []
   const showPage = () => {
     paged = true
-    stage.page(key, built && hero ? pageContent(hero, 2) : pageContent(undefined, 1))
+    stage.page(
+      key,
+      hero && landed > 0 ? pageContent(hero, 1 + landed + polished) : pageContent(undefined, 1),
+    )
   }
 
-  // Each teammate's report the lead heard: once both are in, the lead shows the built game and
-  // ends its turn.
-  const reported = new Set<string>()
-  const reports = (mate: Teammate) => {
-    reported.add(mate.key.terminalId)
-    if (reported.size < 2) return
-    built = true
+  // A teammate's first version is in: the lead looks at the page, which now shows it.
+  const firstIn = () => {
+    landed += 1
     later(tourStoryMs.show, () => {
       if (paged) showPage()
-      finish()
+      if (steering && landed >= teamParts.length) steer()
+    })
+  }
+
+  // A teammate is polished: once all are, the lead shows the finished game and ends its turn.
+  const polishedIn = () => {
+    polished += 1
+    later(tourStoryMs.show, () => {
+      if (paged) showPage()
+      if (polished >= teamParts.length) finish()
     })
   }
 
   // A teammate binds, works and names itself, then goes on with `named`.
-  const settle = (mate: Teammate, name: string, named: () => void) => {
+  const settle = (mate: Teammate, named: () => void) => {
     stage.messages?.join(sessionTarget, { terminalId: mate.key.terminalId, handle: mate.handle })
     later(tourStoryMs.bind, () => {
       if (!current(mate.key)) return
       turns.as(mate.harness).work(mate.key, current(mate.key))
       later(tourStoryMs.work, () => {
         if (!current(mate.key)) return
-        dispatch([namedAs(mate.key, name, mate.handle)])
+        dispatch([namedAs(mate.key, mate.role, mate.handle)])
         named()
       })
     })
   }
 
-  // The teammate opens its worktree (`open_worktree`) on `branch`.
-  const worktree = (mate: Teammate, branch: string) =>
+  // The teammate opens its worktree (`open_worktree`) on its branch.
+  const worktree = (mate: Teammate) =>
     stage.works?.openBranch(
       {
         projectId: key.projectId,
         terminalId: mate.key.terminalId,
-        root: worktreeRoot("tour", branch),
+        root: worktreeRoot("tour", mate.branch),
       },
-      branch,
+      mate.branch,
     )
   // It writes `files` there: the work changes exactly these, and the Files panel shows each as
   // the agent writes it, its cursor on the last.
-  const write = (
-    mate: Teammate,
-    files: readonly {
-      readonly path: string
-      readonly added: number
-      readonly removed: number
-      readonly status?: "added"
-    }[],
-  ) => {
+  const write = (mate: Teammate, files: readonly Written[]) => {
     stage.works?.setFiles(
       mate.key.terminalId,
       files.map(({ path, added, removed, status }) =>
@@ -384,19 +458,17 @@ export const playTourStory = ({
     )
     for (const file of files) stage.files?.write(mate.handle, file.path, file.status ?? "modified")
   }
-  // It tells the lead, and its turn ends.
-  const report = (mate: Teammate, text: string) => {
-    say(mate, text)
+  // Its turn ends.
+  const rest = (mate: Teammate) => {
     stage.files?.end(mate.handle)
     turns.as(mate.harness).finish(mate.key, current(mate.key), "completed", {
       after: tourStoryMs.talk,
-      reply: text,
+      reply: `${mate.role} is polished.`,
     })
-    later(tourStoryMs.talk, () => reports(mate))
   }
 
   // The lead opens a teammate: a terminal it leads, with a handle at once.
-  const hire = (fallback: string): Teammate | undefined => {
+  const hire = (part: (typeof teamParts)[number]): Teammate | undefined => {
     const found = lead()
     if (!found) return undefined
     const base = stage.newTerminal({
@@ -406,8 +478,10 @@ export const playTourStory = ({
     })
     const mate: Teammate = {
       key: { ...sessionTarget, terminalId: base.id },
-      handle: handleOf(base, fallback),
+      handle: handleOf(base, part.branch),
       harness,
+      role: part.role,
+      branch: part.branch,
     }
     dispatch([openedTeammate(mate.key, base, found.id)])
     return mate
@@ -454,118 +528,211 @@ export const playTourStory = ({
   const projectName = () =>
     stage.workspace()?.projects.find(({ id }) => id === key.projectId)?.name ?? ""
 
-  // The modeller writes its model in its worktree, shows it, and, where asked to, asks the
-  // person what colour the hero is and waits; then it tells the lead.
-  const model = (mate: Teammate, chosen: Hero) => {
-    const root = worktreeRoot("tour", branches.modeller)
-    write(mate, [{ path: modelFile, added: 38, removed: 0, status: "added" }])
-    later(tourStoryMs.show, () => {
-      const sculpted = modelOf(chosen, "1")
-      stage.show(mate.key, {
-        kind: "model",
-        name: "hero.gltf",
-        detail: "glTF, 2 kB",
-        path: `${root}/${modelFile}`,
-        url: null,
-        content: sculpted.content,
-        bytes: sculpted.bytes,
-      })
-      const writer = current(mate.key)
-      if (!mateAsks || !writer) return report(mate, modelled)
-      asked(
-        heroColourAsk(mate.key, writer, mate.harness, projectName(), Date.now()),
-        (on) => tour.mate((given) => on(pickOption(given))),
-        (given) => report(mate, `${modelled} Its colour is ${chosenOption(given, heroColours)}.`),
-      )
-    })
+  // The lead asks the person where the game goes next, and waits as long as they take; then it
+  // sends each teammate one line, its part of the direction, which sets it polishing.
+  const steer = () => {
+    if (asking) return
+    asking = true
+    const found = lead()
+    if (!found) return
+    const mates = [...told.keys()]
+    asked(
+      steerAsk(key, found, harness, projectName(), Date.now()),
+      () => () => {},
+      (given) => {
+        const direction = chosenDirection(given)
+        for (const [index, id] of mates.entries())
+          later(tourStoryMs.talk * index, () => {
+            const mate = roster.find((each) => each.key.terminalId === id)
+            if (!mate) return
+            const line =
+              typeof direction === "string"
+                ? `${mate.role}: ${direction}`
+                : direction.parts[mate.role as keyof Direction["parts"]]
+            say("lead", line, told.get(id), mate)
+          })
+      },
+    )
   }
 
-  // The modeller binds, names itself, opens its worktree and models the hero.
-  const modeller = (mate: Teammate, chosen: Hero) =>
-    settle(mate, modellerName, () => {
-      worktree(mate, branches.modeller)
-      later(tourStoryMs.work, () => model(mate, chosen))
-    })
-
-  // The builder binds, names itself, opens its worktree, builds the game, shows its changes and
-  // reports.
-  const builder = (mate: Teammate, chosen: Hero) =>
-    settle(mate, builderName, () => {
-      worktree(mate, branches.builder)
-      later(tourStoryMs.work, () => {
-        write(mate, [{ path: gameFile, added: 3, removed: 3 }])
-        later(tourStoryMs.show, () => {
-          const root = worktreeRoot("tour", branches.builder)
-          stage.show(mate.key, {
-            kind: "changes",
-            name: "build-game",
-            detail: "1 file · +3 −3",
-            path: root,
-            url: null,
-            content: { state: "ready", stamp: "1", content: builderChanges(root) },
-            diffs: builderDiffs(chosen),
+  // A teammate's part, once it is named: its worktree, its files written, its first version shown
+  // and told to the lead; then, where its question to the person (if it asks one) has been
+  // answered, and the lead has sent it its part of the direction the person gave (where a page is
+  // served), one polishing change and its word that it is polished. `shown` shows what it made.
+  const work = (
+    mate: Teammate,
+    files: readonly Written[],
+    shown: () => void,
+    question: Promise<void>,
+  ) => {
+    worktree(mate)
+    later(tourStoryMs.work, () => {
+      write(mate, files)
+      later(tourStoryMs.show, () => {
+        shown()
+        // Released by the lead's line with its part where the lead asks the person; at once
+        // where it doesn't.
+        const line = new Promise<void>((release) => {
+          if (steering) told.set(mate.key.terminalId, release)
+          else release()
+        })
+        say(mate, firstVersion(mate.role), () => {
+          firstIn()
+          void Promise.all([question, line]).then(() => {
+            if (over) return
+            // The polishing change: a few more lines in its files.
+            write(
+              mate,
+              files.map((file) => ({ ...file, added: file.added + 4 })),
+            )
+            later(tourStoryMs.show, () =>
+              say(mate, polishedNote(mate.role), () => {
+                polishedIn()
+                rest(mate)
+              }),
+            )
           })
-          report(mate, gameBuilt)
         })
       })
     })
+  }
+
+  // What a teammate shows of its changes: its changes item, with the diffs of its code.
+  const showChanges = (mate: Teammate, chosen: Hero, files: readonly Written[]) => () => {
+    const root = worktreeRoot("tour", mate.branch)
+    const lines = files.reduce((sum, file) => sum + file.added, 0)
+    stage.show(mate.key, {
+      kind: "changes",
+      name: mate.branch,
+      detail: `${files.length} file${files.length === 1 ? "" : "s"} · +${lines}`,
+      path: root,
+      url: null,
+      content: { state: "ready", stamp: "1", content: changesOf(root, files) },
+      diffs: diffsOf(files, chosen),
+    })
+  }
+
+  // Core writes the game's rules and loop.
+  const core = (mate: Teammate, chosen: Hero) =>
+    settle(mate, () => {
+      const files = [written.core]
+      work(mate, files, showChanges(mate, chosen, files), Promise.resolve())
+    })
+
+  // World builds the scene and models the hero, shows its model and, where asked to, asks the
+  // person what colour the hero is, working on meanwhile.
+  const world = (mate: Teammate, chosen: Hero) =>
+    settle(mate, () => {
+      const files = written.world
+      // Resolved once the person has dealt with its question, or at once where it asks none.
+      const question = new Promise<void>((answered) =>
+        later(tourStoryMs.work, () => {
+          const found = current(mate.key)
+          if (!mateAsks || !found) return answered()
+          asked(
+            heroColourAsk(mate.key, found, mate.harness, projectName(), Date.now()),
+            (on) => tour.mate((given) => on(pickOption(given))),
+            () => answered(),
+          )
+        }),
+      )
+      work(
+        mate,
+        files,
+        () => {
+          const root = worktreeRoot("tour", mate.branch)
+          const sculpted = modelOf(chosen, "1")
+          stage.show(mate.key, {
+            kind: "model",
+            name: "hero.gltf",
+            detail: "glTF, 2 kB",
+            path: `${root}/${modelFile}`,
+            url: null,
+            content: sculpted.content,
+            bytes: sculpted.bytes,
+          })
+        },
+        question,
+      )
+    })
+
+  // Feel adds the title, the HUD and the juice.
+  const feel = (mate: Teammate, chosen: Hero) =>
+    settle(mate, () => {
+      const files = [written.feel]
+      work(mate, files, showChanges(mate, chosen, files), Promise.resolve())
+    })
 
   // The lead asks to run the game's server in a new terminal, which waits on the person's yes,
-  // and opens nobody before they answer; allowed, a terminal of its own opens and the lead shows
-  // the game's page, then opens its team; declined, it opens its team at once.
+  // and opens nobody before they answer; allowed, a terminal of its own opens and the lead opens
+  // its team, then shows the game's page; declined, it opens its team and shows no page.
   const serve = (chosen: Hero) => {
     const found = lead()
     if (!found) return
     void stage.approve(key, serverCommand, demoTourFolder).then((approved) => {
       if (over || !lead()) return
-      if (!approved) return team(chosen)
+      if (!approved) return team(chosen, false)
       const base = stage.newTerminal({
         target: sessionTarget,
         directory: demoTourFolder,
         title: serverName,
       })
       dispatch([openedShell(key, base, found.id, handleOf(found, harness))])
-      later(tourStoryMs.show, showPage)
-      later(tourStoryMs.show + tourStoryMs.hire, () => team(chosen))
+      later(tourStoryMs.show, () => team(chosen, true))
     })
   }
 
-  // The lead opens its team.
-  const team = (chosen: Hero) => {
-    const first = hire("modeller")
-    if (first && quietModeller) {
-      // Held at its prompt, no turn begun, until the tour nudges (the lead, which the tour
-      // can't tell from it, or the teammate itself).
-      const before = nudged(first.key.terminalId)
-      const wake = () => {
-        if (nudged(first.key.terminalId) <= before) return
-        stop()
-        stops.delete(stop)
-        modeller(first, chosen)
-      }
-      const stop = tour.nudged.subscribe(wake)
-      stops.add(stop)
-      turns.as(first.harness).rest(first.key, current(first.key))
-      stage.messages?.join(sessionTarget, {
-        terminalId: first.key.terminalId,
-        handle: first.handle,
+  // The lead opens its team, one teammate after the other, then shows the page (where the server
+  // runs) and ends its turn: its team is at work, and each message that comes back wakes it. A
+  // lead at rest is what the tour's wait on it counts. The teammates tell each other what they
+  // export, once all are there.
+  const team = (chosen: Hero, page: boolean) => {
+    const mates: Teammate[] = []
+    steering = page
+    const runs = [core, world, feel] as const
+    const open = (at: number) => {
+      const part = teamParts[at]
+      const mate = part && hire(part)
+      if (!mate) return
+      mates.push(mate)
+      roster.push(mate)
+      if (at === 0 && quietMate) {
+        // Held at its prompt, no turn begun, until the tour nudges (the lead, which the tour
+        // can't tell from it, or the teammate itself).
+        const before = nudged(mate.key.terminalId)
+        const wake = () => {
+          if (nudged(mate.key.terminalId) <= before) return
+          stop()
+          stops.delete(stop)
+          runs[at]?.(mate, chosen)
+        }
+        const stop = tour.nudged.subscribe(wake)
+        stops.add(stop)
+        turns.as(mate.harness).rest(mate.key, current(mate.key))
+        stage.messages?.join(sessionTarget, {
+          terminalId: mate.key.terminalId,
+          handle: mate.handle,
+        })
+      } else runs[at]?.(mate, chosen)
+      if (at < teamParts.length - 1) return later(tourStoryMs.open, () => open(at + 1))
+      // All three are there.
+      const [first, second, third] = mates
+      later(tourStoryMs.talk, () => {
+        if (second && first) say(second, teammateLines.world, undefined, first)
+        if (third && second) say(third, teammateLines.feel, undefined, second)
       })
-    } else if (first) modeller(first, chosen)
-    later(tourStoryMs.open, () => {
-      const second = hire("builder")
-      if (second) builder(second, chosen)
-      // Its steps so far done, the lead ends its turn: its team is at work, and each message
-      // that comes back wakes it. A lead at rest is what the tour's wait on it counts.
-      later(tourStoryMs.show, () =>
+      later(tourStoryMs.show, () => {
+        if (page) showPage()
         turns.as(harness).finish(key, terminal(), "completed", {
           after: tourStoryMs.talk,
           reply: "My team is at work.",
-        }),
-      )
-    })
+        })
+      })
+    }
+    open(0)
   }
 
-  // The lead asks the person what game to make, and waits as long as they take; then it asks to
+  // The lead asks the person which game to make, and waits as long as they take; then it asks to
   // run the game's server, or, where there is none, opens its team for the game they named.
   const begin = () => {
     const found = lead()
@@ -575,14 +742,14 @@ export const playTourStory = ({
       handle: handleOf(found, harness),
     })
     later(tourStoryMs.open, () => {
-      const entry = sheetAsk(key, found, harness, projectName(), Date.now())
+      const entry = pitchAsk(key, found, harness, projectName(), Date.now())
       asked(
         entry,
-        (on) => tour.sheet(({ world, kind }) => on(pickSheet(world, kind))),
+        (on) => tour.sheet((pick) => on(pickOption(pick))),
         (given) => {
           hero = chosenHero(given)
           stage.chose(hero)
-          if (noPage) team(hero)
+          if (noPage) team(hero, false)
           else serve(hero)
         },
       )

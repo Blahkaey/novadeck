@@ -1,8 +1,9 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
+import type { PullRequest } from "@novadeck/forges"
 import type { ActivityEvent } from "@novadeck/harness-core/events"
-import type { AgentName, PullRequest, TerminalSummary } from "@novadeck/protocol"
+import type { AgentName, TerminalSummary } from "@novadeck/protocol"
 
 import { apply, started, summary as activitySummary, type Request } from "../harnesses/activity.js"
 import type { Messaging } from "../messaging/messaging.js"
@@ -244,10 +245,10 @@ describe("what peers read of a terminal", () => {
 
   describe("the background shells of each harness's agent, as agents lists them", () => {
     const minute = 60_000
-    // What each harness's decoder gives for a shell, in the shape of its own ids. opencode runs
-    // no shell past its call (its bash has no background), so it has none to list.
+    // What each harness's decoder gives for a shell, in the shape of its own ids. opencode and pi run
+    // no shell past their call (their bash has no background), so they have none to list.
     const shells: Record<
-      Exclude<AgentName, "opencode">,
+      Exclude<AgentName, "opencode" | "pi">,
       { ids: readonly [string, string, string]; secret: string }
     > = {
       claude: { ids: ["bk1x2y3z4", "bq9w8e7r6", "bt5y4u3i2"], secret: "sk-live-9f8e7d6c5b4a3210" },

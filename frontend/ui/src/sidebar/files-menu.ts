@@ -1,14 +1,32 @@
-import { absolutePath, relativePath } from "@novadeck/core/files"
+import { absolutePath, relativePath, type RepoSync } from "@novadeck/core/files"
 import { Chord } from "@novadeck/toolkit/Chord"
 import type { ContextMenuAction } from "@novadeck/toolkit/ContextMenu"
-import { PanelRight } from "lucide-react"
+import { ArrowUpFromLine, GitMerge, PanelRight } from "lucide-react"
 import { createElement } from "react"
 
 import { filesShortcutBindings, type Platform, type Shortcut } from "../interaction/shortcuts"
 import { changeable } from "./files-edit"
+import { cardKindOf, type SyncCardKind } from "./files-sync"
 import type { FilesRow } from "./files-tree"
 
 const keys = (shortcut: Shortcut) => createElement(Chord, { keys: shortcut.display })
+
+const icon = (kind: SyncCardKind) =>
+  createElement(kind === "ahead" ? ArrowUpFromLine : GitMerge, {
+    size: 14,
+    strokeWidth: 1.75,
+    "aria-hidden": true,
+  })
+
+// What a repository's card is about, as its menu entry names it.
+const syncLabel = (kind: SyncCardKind, repo: RepoSync): string =>
+  kind === "new"
+    ? "See what came in"
+    : kind === "behind"
+      ? "See what is behind"
+      : repo.behind
+        ? "See what is behind and to push"
+        : "See what isn't on origin"
 
 // The groups as one list, a hairline above each group that follows another; empty groups go.
 const grouped = (groups: readonly (readonly ContextMenuAction[])[]): ContextMenuAction[] =>
@@ -23,7 +41,8 @@ const grouped = (groups: readonly (readonly ContextMenuAction[])[]): ContextMenu
 // file or folder (inside a folder, beside a file); where it moves and copies them, to cut it, copy
 // it, and paste what was cut or copied (inside a folder, beside a file), Paste shown but not
 // chosen while there is nothing to paste; and to rename or delete it, each with its shortcut. Then its path on the backend's
-// machine, which its shortcut copies too, and its path from the project's root. A row only an
+// machine, which its shortcut copies too, and its path from the project's root. A folder that is a
+// git repository with a card to show (`repo`) offers that card first, beside the pane. A row only an
 // agent's work has, or one an agent deleted, isn't in the project's folder to change: it offers
 // the copies of its paths alone. Where the backend keeps the project's own patterns for hiding
 // files, a row also offers to hide itself in the project. Off a row it offers a new file or folder
@@ -36,6 +55,8 @@ export const filesMenu = ({
   onCopy,
   onRefresh,
   onOpenFolder,
+  repo,
+  onSync,
   onHide,
   onNew,
   clipboard,
@@ -51,6 +72,9 @@ export const filesMenu = ({
   onCopy: (text: string) => void
   onRefresh: () => void
   onOpenFolder?: ((row: FilesRow) => void) | undefined
+  // The git repository the row's folder is, where the backend tells of it, and what opens its card.
+  repo?: RepoSync | undefined
+  onSync?: ((repo: RepoSync, kind: SyncCardKind) => void) | undefined
   // Hides the row in the project; absent where the backend keeps no patterns of the project's.
   onHide?: ((row: FilesRow) => void) | undefined
   // Starts naming a new file, or a folder, where the menu was asked; absent where the backend
@@ -93,6 +117,7 @@ export const filesMenu = ({
           },
         ]
       : []
+  const kind = repo && cardKindOf(repo)
   if (!row)
     return grouped([
       making,
@@ -103,16 +128,28 @@ export const filesMenu = ({
       ],
     ])
   return grouped([
-    row.node.folder && onOpenFolder
-      ? [
-          {
-            value: "open-in-pane",
-            label: "Open in the pane",
-            icon: createElement(PanelRight, { size: 14, strokeWidth: 1.75, "aria-hidden": true }),
-            onSelect: () => onOpenFolder(row),
-          },
-        ]
-      : [],
+    [
+      ...(row.node.folder && onOpenFolder
+        ? [
+            {
+              value: "open-in-pane",
+              label: "Open in the pane",
+              icon: createElement(PanelRight, { size: 14, strokeWidth: 1.75, "aria-hidden": true }),
+              onSelect: () => onOpenFolder(row),
+            },
+          ]
+        : []),
+      ...(row.node.folder && repo && onSync && kind !== undefined
+        ? [
+            {
+              value: `sync-${kind}`,
+              label: syncLabel(kind, repo),
+              icon: icon(kind),
+              onSelect: () => onSync(repo, kind),
+            },
+          ]
+        : []),
+    ],
     making,
     [
       ...(clipboard && ours

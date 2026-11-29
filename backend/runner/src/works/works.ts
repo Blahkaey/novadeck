@@ -1,11 +1,12 @@
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
+import type { PullRequest as FoundPullRequest } from "@novadeck/forges"
 import {
-  forgeLimits,
   previewLimits,
   pullRequest as pullRequestSchema,
   workLimits,
+  type OriginFailing,
   type PullRequest,
   type Work,
   type WorkChange,
@@ -16,7 +17,7 @@ import {
 import { KeyedChanges } from "@novadeck/wire/server"
 
 import { waitAfter } from "../checkouts/git.js"
-import { commonOf, targetOf, type Target } from "../checkouts/home.js"
+import { commonOf, keysOfBranch, targetOf, type Target } from "../checkouts/home.js"
 import { listChanges, type Listed } from "../checkouts/listing.js"
 import {
   branchOf,
@@ -33,6 +34,7 @@ import {
 import type { Held } from "../checkouts/repository.js"
 import type { Snapshot, Snapshots } from "../checkouts/snapshots.js"
 import { DomainError } from "../errors.js"
+import { wirePullRequest } from "../forges/wire.js"
 import { logs } from "../log.js"
 import { folderOf, projectPathOf, repoPath } from "./folder.js"
 import { landedByReflog } from "./landed.js"
@@ -40,7 +42,7 @@ import { conflictsOf, listFiles, mayConflict, type Detail, type Lines } from "./
 import { loadRemembered, RememberedSaves, type Remembered } from "./memory.js"
 import { mergedWork } from "./merged.js"
 import { carry, oversized, textAt } from "./preview.js"
-import { safeOf, uncommittedOf, unpushedOf } from "./standing.js"
+import { changedAtOf, pendingOf, safeOf, uncommittedOf, unpushedOf } from "./standing.js"
 
 const log = logs.for("works")
 
@@ -59,6 +61,8 @@ export type Tracked = {
   readonly terminalId: string | null
   /** When it was recorded, in epoch milliseconds: the time of a work that differs from nothing. */
   readonly createdAt: number
+  /** Made elsewhere and taken in (take_worktree), rather than made by Novadeck. */
+  readonly adopted?: boolean | undefined
   /** The commit it started from; undefined where that is not known. */
   readonly base?: string | undefined
   /** When its repository's origin was last fetched; undefined if never. */
@@ -106,6 +110,14 @@ export type WorksOptions = {
   readonly remove: (root: string, force: boolean, safe?: boolean) => Promise<Removal>
   /** Fetches the origins of these repositories (git common dirs) now; resolves once each has ended. */
   readonly fetch?: (commonDirs: readonly string[]) => Promise<void>
+  /**
+   * Why a repository's (git common dir's) last fetch failed and since when its fetches have been
+   * failing; neither while its last fetch succeeded.
+   */
+  readonly origin?: (commonDir: string) => {
+    readonly failed?: string | undefined
+    readonly failingSince?: number | undefined
+  }
   /** Calls the listener each time a worktree starts being tracked; returns what stops it. */
   readonly onMade?: (listener: (made: WorkMade) => void) => () => void
   /** What takes the checkouts' working trees as trees, shared with the changes items. */
@@ -126,7 +138,7 @@ export type WorksOptions = {
    * The pull request of a branch in the repository at `commonDir`, where one is known; the
    * works carry it and know nothing else of where it comes from.
    */
-  readonly pullRequest?: (commonDir: string, branch: string) => PullRequest | undefined
+  readonly pullRequest?: (commonDir: string, branch: string) => FoundPullRequest | undefined
   /** How often each checkout is read, in milliseconds. */
   readonly everyMs?: number
   /**
@@ -169,6 +181,8 @@ type Read = {
   readonly uncommitted: number | undefined
   /** HEAD's commits no remote holds, as of when it was read; undefined likewise. */
   readonly unpushed: number | undefined
+  /** When the checkout last changed, as of the snapshot (see `changedAtOf`); undefined likewise. */
+  readonly changedAt: number | undefined
   /** Untracked files over the size limit were left out of the snapshot. */
   readonly skipped: boolean
   readonly common: string | undefined
@@ -181,6 +195,27 @@ type Kind = {
   readonly status: Detail["status"]
   readonly from?: string
   readonly blob: string
+}
+
+// A repository by its folder's name, from its git common dir: `.git` inside the folder, or a bare
+// repository's own folder (`name.git`).
+export const repositoryName = (gitDir: string): string => {
+  const own = basename(gitDir)
+  const name = own === ".git" ? basename(dirname(gitDir)) : own.replace(/\.git$/, "")
+  return name || gitDir
+}
+
+/**
+ * A title as a work tells it: one line, its spaces collapsed, at most `workLimits.title`
+ * characters; none where nothing is left. Novadeck writes it clean, but anyone may set the key.
+ */
+export const shownTitle = (title: string | undefined): string | undefined => {
+  if (title === undefined) return undefined
+  const line = title
+    .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+  return [...line].slice(0, workLimits.title).join("").trim() || undefined
 }
 
 /** When a file was first seen as the object it is now. */
@@ -397,15 +432,12 @@ export class Works {
   }
 
   /**
-   * A pull request as the wire takes it (a long title cut), or undefined where it still isn't
-   * one: a forge's odd answer must not fail every work's stream.
+   * A pull request as the wire takes it (wire.ts: its fields, a long title cut), or undefined
+   * where it still isn't one: a forge's odd answer must not fail every work's stream.
    */
-  private validPullRequest(found: PullRequest | undefined): PullRequest | undefined {
+  private validPullRequest(found: FoundPullRequest | undefined): PullRequest | undefined {
     if (found === undefined) return undefined
-    const parsed = pullRequestSchema.safeParse({
-      ...found,
-      title: found.title.slice(0, forgeLimits.title),
-    })
+    const parsed = pullRequestSchema.safeParse(wirePullRequest(found))
     if (parsed.success) return parsed.data
     log.warn("works.pull-request-invalid", "A forge's pull request does not fit the contract")
     return undefined
@@ -584,7 +616,7 @@ export class Works {
     if (work.working)
       throw new DomainError(
         "CONFLICT",
-        "Its agent is working in that worktree right now: wait for its turn to end.",
+        "Its agent is working in that worktree. Wait for its turn to end.",
       )
     // Not what was told a moment ago: read again, as a worktree safe then may not be now.
     const safe = force ? false : await this.safeNow(work)
@@ -667,6 +699,36 @@ export class Works {
     await this.options.fetch(repositories)
     if (this.stopped) return
     await this.exclusive(() => this.pass(new Set(mine.map(({ root }) => root)))).catch(() => {})
+  }
+
+  /**
+   * The repositories of the project's works whose fetches fail now, oldest failure first, each by
+   * its folder's name. Reads only what the fetches left behind: no git runs.
+   */
+  origins(projectId: string): OriginFailing[] {
+    const origin = this.options.origin
+    if (origin === undefined) return []
+    const repositories = new Set(
+      this.options
+        .tracked()
+        .filter((row) => row.projectId === projectId)
+        .flatMap((row) => row.commonDir ?? []),
+    )
+    return [...repositories]
+      .flatMap((gitDir) => {
+        const { failed, failingSince } = origin(gitDir)
+        return failed === undefined || failingSince === undefined
+          ? []
+          : [
+              {
+                repository: repositoryName(gitDir),
+                said: failed.slice(0, 1024),
+                since: failingSince,
+              },
+            ]
+      })
+      .toSorted((a, b) => a.since - b.since)
+      .slice(0, workLimits.origins)
   }
 
   /** The work at `root`, read now if nobody is watching to keep them current. */
@@ -870,7 +932,9 @@ export class Works {
     const { main } = target
     const others = target.holders.filter((each) => each.commit !== main.commit)
     const home = target.home
-    const uncommitted = await uncommittedOf(root, snapshot)
+    const pending = await pendingOf(root, snapshot)
+    const uncommitted = await uncommittedOf(root, snapshot, pending)
+    const changedAt = await changedAtOf(root, snapshot, pending)
     const commit = await snapshotCommit(root, snapshot.tree, snapshot.head, snapshot.env)
     if (!commit) return "keep"
     // Differs from nothing: merged, squashed in or just made.
@@ -889,6 +953,7 @@ export class Works {
       conflicts: [],
       uncommitted,
       unpushed,
+      changedAt,
       skipped: snapshot.skipped,
       common: await commonDir(root),
       env: snapshot.env,
@@ -971,6 +1036,7 @@ export class Works {
         merge.state === "conflict" ? merge.files : merge.state === "clean" ? [] : undefined,
       uncommitted,
       unpushed,
+      changedAt,
       skipped: snapshot.skipped,
       common: await commonDir(root),
       env: snapshot.env,
@@ -1000,6 +1066,20 @@ export class Works {
         ),
       ),
     )
+    // Read each pass, from the config git reads only once it changed: a title given since shows.
+    const titles = new Map(
+      await Promise.all(
+        reads.map(
+          async ({ root, read }) =>
+            [
+              root,
+              read.branch === null
+                ? undefined
+                : shownTitle((await keysOfBranch(root, read.branch)).title),
+            ] as const,
+        ),
+      ),
+    )
     this.onBranches = reads.flatMap((each) =>
       each.commonDir !== undefined && each.read.branch !== null
         ? [{ commonDir: each.commonDir, branch: each.read.branch }]
@@ -1011,6 +1091,7 @@ export class Works {
       terminalId,
       projectId,
       createdAt,
+      adopted,
       fetchedAt,
       commonDir: repository,
       read,
@@ -1039,6 +1120,7 @@ export class Works {
           ? this.validPullRequest(this.options.pullRequest?.(repository, read.branch))
           : undefined
       const safe = safeOf({ ...read, pullRequest: request })
+      const title = titles.get(root)
       found.set(root, {
         root,
         terminalId,
@@ -1051,6 +1133,13 @@ export class Works {
         branch: read.branch,
         base: read.base,
         ...(read.home !== undefined && { home: read.home }),
+        ...(title !== undefined && { title }),
+        // One Novadeck made changed no earlier than then: made from older commits, it is new work.
+        // One taken in was there before, untouched as long as its files say.
+        changedAt:
+          adopted === true
+            ? (read.changedAt ?? createdAt)
+            : Math.max(read.changedAt ?? 0, createdAt),
         merged: read.merged,
         // Only a main that a fetch moves (a remote-tracking ref) is as old as the fetch.
         ...(fetchedAt !== undefined && read.base.startsWith("origin/") && { fetchedAt }),

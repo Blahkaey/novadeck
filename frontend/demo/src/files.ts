@@ -1,9 +1,10 @@
 import {
   ChangeUnanswered,
   filesExcludeLimits,
-  type CheckoutState,
   type CheckoutUpdate,
   type ProjectFiles,
+  type ProjectSync,
+  type RepoSync,
   type FilesExclude,
   type FolderEntry,
   type TouchedFile,
@@ -38,28 +39,28 @@ import { terminalOf, windowFileOf } from "./workspace"
 // window shows is edited and saved in memory as well (see ./file-edits.ts), its text following
 // those changes. Both load with the first of them, out of the visitor build's demo load.
 
-const projectId = "storefront"
-const session = { projectId, workspaceSessionId: "initial" }
+const storefrontId = "storefront"
+const storefrontSession = { projectId: storefrontId, workspaceSessionId: "initial" }
 
 // The agents in the storefront project that change files, by the handle of their slot.
 const moth = demoHandle(1)
 const crow = demoHandle(4)
 // The agents that write by themselves, by the terminal of their slot.
-const slots = [
-  { handle: moth, terminalId: demoTerminalId(session, 1) },
-  { handle: crow, terminalId: demoTerminalId(session, 4) },
+const storefrontSlots = [
+  { handle: moth, terminalId: demoTerminalId(storefrontSession, 1) },
+  { handle: crow, terminalId: demoTerminalId(storefrontSession, 4) },
 ]
 
 // The storefront terminal of the agent with the handle, if it is one that changes files.
 export const terminalOfHandle = (handle: string): string | undefined =>
-  slots.find((slot) => slot.handle === handle)?.terminalId ??
-  (handle === filesThird ? demoTerminalId(session, 3) : undefined)
+  storefrontSlots.find((slot) => slot.handle === handle)?.terminalId ??
+  (handle === filesThird ? demoTerminalId(storefrontSession, 3) : undefined)
 
 // The handles of the storefront agents that work, asking nothing of the person, as the seed
 // opens them: the ones that write by themselves (Moth and Crow).
 export const workingInSeed = (seed: WorkspaceSeed): readonly string[] =>
   seed.projects
-    .filter((project) => project.id === projectId)
+    .filter((project) => project.id === storefrontId)
     .flatMap((project) => project.sessions.flatMap((each) => each.terminals))
     .flatMap((terminal) =>
       terminal.state === "running" &&
@@ -198,8 +199,6 @@ export const endTurnIn = (project: FilesProject, handle: string): FilesProject =
   return { ...project, writing }
 }
 
-const storefront: Tree = { entries, ignored }
-
 // The other sample projects' trees, small and generic to their names; a project the visitor adds
 // has the plain one.
 const trees: Readonly<Record<string, Tree>> = {
@@ -305,8 +304,6 @@ export const listEntries = (
   return { entries: listFixture(tree, folder), truncated: false }
 }
 
-const treeOf = (id: string): Tree => (id === projectId ? storefront : (trees[id] ?? plain))
-
 // What `folder` of a tree lists: its files, and the folders that hold the paths below. Ignored
 // folders hold only ignored files, which the panel carries down.
 const listFixture = (tree: Tree, folder: string): readonly FolderEntry[] => {
@@ -333,7 +330,7 @@ const truncatedTo = 2
 
 // What an agent writes: the files it keeps coming back to, and ones it creates, each the
 // first time only.
-type Pool = { readonly files: readonly string[]; readonly fresh: readonly string[] }
+export type Pool = { readonly files: readonly string[]; readonly fresh: readonly string[] }
 
 const pools: Readonly<Record<string, Pool>> = {
   [moth]: {
@@ -356,8 +353,9 @@ const pools: Readonly<Record<string, Pool>> = {
   },
 }
 
-// Any other agent writes as Crow's pool.
-const poolOf = (handle: string): Pool => pools[handle] ?? pools[crow]!
+// Any other agent writes as Crow's pool (or the first one's, in a scene with no Crow).
+const poolOf = (all: Readonly<Record<string, Pool>>, handle: string): Pool =>
+  all[handle] ?? all[crow] ?? Object.values(all)[0]!
 
 // The file an agent writes next, by a roll of `random`: mostly the one it is on, sometimes
 // another of its pool, and now and then one it creates, if it has not yet.
@@ -366,14 +364,39 @@ export const nextFile = (
   handle: string,
   random: number,
   pick: number,
+  all: Readonly<Record<string, Pool>> = pools,
 ): string => {
-  const { files, fresh } = poolOf(handle)
+  const { files, fresh } = poolOf(all, handle)
   const current = project.writing[handle] ?? files[0]!
   const created = fresh.find((path) => !project.changes[path])
   if (created && random < 0.12) return created
   const others = files.filter((path) => path !== current)
   if (random < 0.35 && others.length > 0) return others[Math.floor(pick * others.length)]!
   return current
+}
+
+// A project's files as the demo plays them: its tree, the agents that write in it (by the
+// terminal of their slot) and what each writes, what was changed before the page opened, and
+// who is writing as it does. The storefront's, with Moth and Crow, is the default; a video's demo
+// has its own (`videos/launch-files.ts`).
+export type FilesScene = {
+  readonly projectId: string
+  readonly session: { readonly projectId: string; readonly workspaceSessionId: string }
+  readonly slots: readonly { readonly handle: string; readonly terminalId: string }[]
+  readonly tree: Tree
+  readonly pools: Readonly<Record<string, Pool>>
+  readonly open: (now: number, working: readonly string[]) => FilesProject
+  // No agent writes by itself until `release`.
+  readonly held?: true
+}
+
+const storefrontScene: FilesScene = {
+  projectId: storefrontId,
+  session: storefrontSession,
+  slots: storefrontSlots,
+  tree: { entries, ignored },
+  pools,
+  open: storefrontFiles,
 }
 
 // When the demo's time and scheduling come from, which a test replaces.
@@ -385,7 +408,7 @@ export type FilesClock = {
   readonly hidden: () => boolean
 }
 
-const realClock: FilesClock = {
+export const realClock: FilesClock = {
   now: Date.now,
   random: Math.random,
   after: (ms, run) => {
@@ -406,7 +429,46 @@ const between = (range: { min: number; max: number }, roll: number): number =>
 
 // How the debug panel has the storefront's own checkout stand against main: `count` commits
 // behind where Novadeck left it alone, and `refusal`, git's reason, where an update is refused.
-export type DemoCheckout = { readonly count: number; readonly refusal?: string }
+export type DemoCheckout = {
+  readonly count: number
+  readonly refusal?: string
+  // Why the runner left it, where that isn't the edits a `refusal` stands for.
+  readonly why?: string
+}
+
+// What main's move brought, as the demo tells it: three merges (one of them an agent's), the files
+// of `movedFiles` among 14, and a lockfile that changed.
+const demoMerges = [
+  {
+    subject: "Add the receipt step",
+    pr: 41,
+    commit: "a1b2c3d4e5f6",
+    own: true,
+    by: "fable",
+    latest: true,
+  },
+  { subject: "Price rounds to cents", pr: 40, commit: "b2c3d4e5f6a1", own: false, latest: true },
+  { subject: "Bump the payment SDK", pr: 39, commit: "c3d4e5f6a1b2", own: false, latest: true },
+]
+
+// The commits main has that origin lacks while it is ahead, newest first: a push would send them.
+const demoOutgoing = [
+  { subject: "Tidy the cart totals", pr: null, commit: "d4e5f6a1b2c3", own: false, latest: false },
+  {
+    subject: "Tab order in the address form",
+    pr: null,
+    commit: "e5f6a1b2c3d4",
+    own: false,
+    latest: false,
+  },
+  {
+    subject: "Name the payment step's fields",
+    pr: null,
+    commit: "f6a1b2c3d4e5",
+    own: false,
+    latest: false,
+  },
+]
 
 // The file main brings to the checkout when it moves, and the one it takes away.
 export const movedFiles = { added: "src/checkout/Receipt.tsx", removed: "src/components/Price.tsx" }
@@ -426,8 +488,15 @@ export type DemoFiles = ProjectFiles & {
   // Has the storefront's checkout stand as `checkout` says (undefined: up to date).
   readonly stand: (checkout: DemoCheckout | undefined) => void
   // Has main move the checkout, as a fetch does where nothing holds it back: the files on disk
-  // change (`movedFiles`), which the panel, shown, reads again within a few seconds.
+  // change (`movedFiles`), which the panel, shown, reads again within a few seconds, and what came
+  // in waits to be seen (the root repository's `landing`) until the panel says it was.
   readonly moveCheckout: () => void
+  // Has the storefront's main have `count` commits origin lacks (0: none).
+  readonly ahead: (count: number) => void
+  // Has a repository nested at `src/api` have news (`behind`, `landed`), or none.
+  readonly nest: (
+    news: { readonly behind?: boolean; readonly landed?: boolean } | undefined,
+  ) => void
   // Has the next reads of `folder` go as `fault` says, or normally for none. The panel reads
   // a folder again when it is shown again or an agent's turn ends.
   readonly degrade: (folder: string, fault: FilesFault | undefined) => void
@@ -470,6 +539,8 @@ export type DemoFiles = ProjectFiles & {
   // Stops the agent in a terminal writing because its terminal no longer shows it working,
   // however that came about; it writes again when its agent is reported working.
   readonly halt: (terminalId: string) => void
+  // Lets a held scene's agents write, those at work now writing a file at once.
+  readonly release: () => void
 }
 
 // Whether a backend's files are the demo's, which the debug panel writes to.
@@ -483,10 +554,14 @@ export const createDemoFiles = (
   now: number = Date.now(),
   clock: FilesClock = realClock,
   working: readonly string[] = [crow],
+  scene: FilesScene = storefrontScene,
 ): DemoFiles => {
+  const { projectId, session, slots, pools: scenePools } = scene
+  const treeOf = (id: string): Tree => (id === projectId ? scene.tree : (trees[id] ?? plain))
+  let held = scene.held === true
   // Held still, the page shows no agent writing at all: a cursor would blink.
   const state = createStore<FilesState>({
-    projects: { [projectId]: storefrontFiles(now, stillRequested() ? [] : working) },
+    projects: { [projectId]: scene.open(now, stillRequested() ? [] : working) },
   })
   // A change that leaves the project as it was leaves the store as it was, so the per-commit
   // check on idle agents tells nobody anything.
@@ -514,7 +589,7 @@ export const createDemoFiles = (
       writeTo(
         project,
         handle,
-        path ?? nextFile(project, handle, clock.random(), clock.random()),
+        path ?? nextFile(project, handle, clock.random(), clock.random(), scenePools),
         clock.now(),
         treeNow(projectId).entries,
       ),
@@ -531,7 +606,12 @@ export const createDemoFiles = (
   const stand = (checkout: DemoCheckout | undefined): void => {
     standing = checkout
   }
-  const moveCheckout = (): void => {
+  let landed = false
+  let aheadBy = 0
+  let nested: { readonly behind?: boolean; readonly landed?: boolean } | undefined
+  let nestedLanded = false
+  // Main moves the checkout's files on disk (`movedFiles`), once: a later move brings nothing new.
+  const moveOnDisk = (): void => {
     if (checkoutMoves === 0) {
       const tree = treeNow(projectId)
       settle(
@@ -551,26 +631,118 @@ export const createDemoFiles = (
     }
     checkoutMoves += 1
   }
-  const checkout = async (id: string): Promise<CheckoutState> =>
-    id === projectId && standing
-      ? {
-          behind: { branch: "main", remote: "origin/main", count: standing.count },
-          moved: checkoutMoves,
-          head: `demo-${checkoutMoves}`,
-        }
-      : {
-          behind: null,
-          moved: id === projectId ? checkoutMoves : 0,
-          head: id === projectId ? `demo-${checkoutMoves}` : null,
-        }
-  const update = async (id: string): Promise<CheckoutUpdate> => {
-    if (id === projectId && standing?.refusal !== undefined)
-      return { ok: false, said: standing.refusal }
-    if (id === projectId && standing) {
-      standing = undefined
-      moveCheckout()
+  const moveCheckout = (): void => {
+    moveOnDisk()
+    landed = true
+  }
+  const ahead = (count: number): void => {
+    aheadBy = count
+  }
+  const nest = (news: typeof nested): void => {
+    nested = news
+    nestedLanded = news?.landed === true
+  }
+  const landingOf = (to: string, paths: readonly string[]): NonNullable<RepoSync["landing"]> => ({
+    from: "0000000",
+    to,
+    at: clock.now() - 120_000,
+    commits: 3,
+    merges: demoMerges,
+    files: paths,
+    filesTotal: 14,
+    dependencies: {
+      file: "package-lock.json",
+      command: "npm install",
+      dir: "/projects/storefront",
+    },
+    dependenciesLatest: true,
+  })
+  const sync = async (id: string): Promise<ProjectSync> => {
+    if (id !== projectId) return { repos: [] }
+    const repos: RepoSync[] = [
+      {
+        path: "",
+        name: "storefront",
+        branch: "main",
+        behind: standing
+          ? {
+              remote: "origin/main",
+              count: standing.count,
+              why:
+                standing.why ??
+                (standing.refusal === undefined ? null : "You have edits in src/cart/useCart.ts"),
+              merges: demoMerges.slice(0, standing.count),
+              command: "git merge --ff-only origin/main",
+              local: "4f0e2aa9d1c3",
+            }
+          : null,
+        ahead: aheadBy,
+        outgoing:
+          aheadBy > 0
+            ? {
+                commits: Array.from(
+                  { length: aheadBy },
+                  (_, index) => demoOutgoing[index % demoOutgoing.length]!,
+                ).map((commit, index) => ({ ...commit, commit: `${commit.commit}${index}` })),
+                count: aheadBy,
+                command: "git push origin main",
+                ...(standing && { pull: "git pull --rebase origin main" }),
+              }
+            : null,
+        landing: landed
+          ? landingOf(`demo-${checkoutMoves}`, [
+              movedFiles.added,
+              movedFiles.removed,
+              "package-lock.json",
+            ])
+          : null,
+        moved: checkoutMoves,
+        head: `demo-${checkoutMoves}`,
+        home: "/projects/storefront",
+        pullUrl: "https://github.com/novadeck/storefront/pull/{number}",
+      },
+    ]
+    if (nested)
+      repos.push({
+        path: "src/api",
+        name: "api",
+        branch: "main",
+        behind: nested.behind
+          ? { remote: "origin/main", count: 1, why: null, merges: demoMerges.slice(1, 2) }
+          : null,
+        ahead: 0,
+        landing: nestedLanded ? landingOf("demo-api", ["src/api/index.ts"]) : null,
+        moved: 0,
+        head: "demo-api",
+      })
+    return { repos }
+  }
+  const seen = async (id: string, path: string): Promise<void> => {
+    if (id !== projectId) return
+    if (path === "") landed = false
+    else nestedLanded = false
+  }
+  const update = async (id: string, path = ""): Promise<CheckoutUpdate> => {
+    if (id !== projectId) return { ok: true }
+    if (path !== "") {
+      if (nested) nested = { ...nested, behind: false }
+      return { ok: true, moved: true }
     }
-    return { ok: true }
+    if (standing?.refusal !== undefined)
+      return {
+        ok: false,
+        said: standing.refusal,
+        git: [
+          "error: Your local changes to the following",
+          "files would be overwritten by merge:",
+          "    src/cart/useCart.ts",
+        ],
+      }
+    if (standing) {
+      standing = undefined
+      moveOnDisk()
+    }
+    return { ok: true, moved: true }
   }
 
   const faults = new Map<string, FilesFault>()
@@ -612,7 +784,15 @@ export const createDemoFiles = (
     if (fault === "fail") throw new Error("This folder can't be read")
     if (fault === "empty") return { entries: [], truncated: false }
     const tree = treeNow(id)
-    const known = tree.entries.some(
+    // A folder only an agent's write made is there too, as the runner reads it; what the agents
+    // changed in a folder is not in its listing (the panel adds it from their changes).
+    const created =
+      id === projectId
+        ? Object.entries(state.getSnapshot().projects[projectId]?.changes ?? {}).flatMap(
+            ([path, entry]) => (entry.kind === "added" ? [path] : []),
+          )
+        : []
+    const known = [...tree.entries, ...created].some(
       (path) => trimmed(path) === folder || path.startsWith(`${folder}/`),
     )
     if (folder !== "" && !known) throw new Error("There is no such folder")
@@ -758,7 +938,7 @@ export const createDemoFiles = (
       }
       cancel = clock.after(between(writeMs, clock.random()), () => {
         // Nothing is written while the page is out of view, so there is no catching up.
-        if (clock.hidden()) return turn(left)
+        if (held || clock.hidden()) return turn(left)
         write(handle)
         turn(left - 1)
       })
@@ -767,6 +947,8 @@ export const createDemoFiles = (
     return () => cancel?.()
   }
 
+  // The writing agents' turns of the simulation running now, which `release` starts off.
+  let active: ReadonlyMap<string, () => void> | undefined
   // Agents whose terminal closed, which never write again.
   const closed = new Set<string>()
   // How a started simulation stops one agent; before it starts, dropping the cursor is all.
@@ -789,6 +971,7 @@ export const createDemoFiles = (
     const moving = !lessMotion() && !stillRequested()
     // Each writing agent's turns, while its agent works.
     const running = new Map<string, () => void>()
+    active = running
     const setWorking = (handle: string, on: boolean): void => {
       if (on && moving && !closed.has(handle) && !running.has(handle))
         running.set(handle, work(handle))
@@ -811,6 +994,7 @@ export const createDemoFiles = (
     return () => {
       unwatch?.()
       running.forEach((stop) => stop())
+      if (active === running) active = undefined
       stopWriting = (handle) => endTurn(handle)
       // No cursor is left blinking.
       change((project) => ({ ...project, writing: {} }))
@@ -838,16 +1022,24 @@ export const createDemoFiles = (
     loseNextAnswer,
     gone,
     watchGone,
-    checkout,
+    sync,
+    seen,
     update,
     stand,
     moveCheckout,
+    ahead,
+    nest,
     write,
     mark,
     endTurn,
     start,
     close,
     halt,
+    release: () => {
+      if (!held) return
+      held = false
+      active?.forEach((_, handle) => write(handle))
+    },
   }
 }
 
@@ -873,6 +1065,11 @@ export const withFiles = (
   backend: Backend,
   turns?: DemoTurns,
   files = createDemoFiles(Date.now(), undefined, workingInSeed(backend.seed)),
+  {
+    projectId,
+    session,
+    slots,
+  }: Pick<FilesScene, "projectId" | "session" | "slots"> = storefrontScene,
 ): Backend => {
   let latest: Workspace | undefined
   // Whether the agent in that storefront terminal works now, asking nothing.

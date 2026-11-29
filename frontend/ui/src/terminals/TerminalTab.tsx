@@ -3,6 +3,7 @@ import { subagentMarks, subagentsBadge, subagentsDetail } from "@novadeck/core/a
 import { nextTurnAge, turnAge } from "@novadeck/core/agents/turn-age"
 import { messageBadgeLabel, type MessageBadge } from "@novadeck/core/messages"
 import { isPanel, isTerminal, tileName } from "@novadeck/core/roster"
+import { programWord } from "@novadeck/core/terminals/agent-look"
 import {
   endingText,
   idleNote,
@@ -23,23 +24,19 @@ import {
 import type { Tile } from "@novadeck/core/types"
 import { Avatar, type AvatarLive } from "@novadeck/items/Avatar"
 import { ContextMenu } from "@novadeck/toolkit/ContextMenu"
-import { HandleChip } from "@novadeck/toolkit/HandleChip"
+import { NeedMark } from "@novadeck/toolkit/NeedMark"
+import { PhaseGlyph } from "@novadeck/toolkit/PhaseGlyph"
 import {
   SidebarItem,
+  SidebarItemHandle,
   sidebarRowIconClasses,
   sidebarRowWideIconClasses,
 } from "@novadeck/toolkit/SidebarItem"
+import type { RowFold } from "@novadeck/toolkit/team-fold"
+import { teamFoldRowClasses } from "@novadeck/toolkit/TeamFoldRows"
 import { Tooltip } from "@novadeck/toolkit/Tooltip"
-import {
-  BellOff,
-  Check,
-  Eye,
-  EyeOff,
-  PanelLeftOpen,
-  Pencil,
-  X,
-  type LucideIcon,
-} from "lucide-react"
+import { useRenderAt } from "@novadeck/toolkit/useRenderAt"
+import { Check, Eye, EyeOff, PanelLeftOpen, Pencil, X, type LucideIcon } from "lucide-react"
 import { lazy, Suspense, type ReactNode } from "react"
 
 import { workspaceShortcutBindings } from "../interaction/shortcuts"
@@ -47,7 +44,6 @@ import { isProjectWindow } from "./project-window"
 import { SubagentBranches, SubagentLine } from "./TabSubagents"
 import { TerminalRenameInput, type TerminalRename } from "./TerminalRenameInput"
 import { tabInstructionsId } from "./TerminalTabs"
-import { useRenderAt } from "./useRenderAt"
 import {
   windowMenu,
   type MoveTo,
@@ -69,8 +65,6 @@ const WakePassed = lazy(() =>
 const capital = (text: string) => `${text[0]!.toUpperCase()}${text.slice(1)}`
 
 const actionClasses = "terminal-tab-action icon-button small dim quiet"
-// Hide and Rename wait for the pointer or keyboard focus; Close stays.
-const revealedActionClasses = `${actionClasses} terminal-tab-revealed`
 
 export const TerminalTab = ({
   terminal,
@@ -114,12 +108,12 @@ export const TerminalTab = ({
   terminal: Tile
   // What it presents as: its program, or what the window shows.
   icon: LucideIcon
-  // The critter that stands in the icon's place (Agent avatars, experimental): its handle,
+  // The critter that stands in the icon's place (Agent avatars): its handle,
   // and whether its agent works, rests or has gone, as Messages draws it.
   avatar?: { readonly handle: string; readonly live: AvatarLive } | undefined
   index: number
   selected: boolean
-  // Its place in the selected terminal's team: the lead or one of its workers (tabs.css).
+  // Its place in the selected terminal's team: the lead or one of its workers (team-rows.css).
   team?: "lead" | "worker" | undefined
   // Who leads it and whom it leads, in words, for its description: the wire only draws it.
   teamWords?: string | undefined
@@ -159,10 +153,10 @@ export const TerminalTab = ({
   // Ends the lead of a terminal an agent leads; absent for any other.
   releaseLead?: ReleaseLead | undefined
   // How a teammate's tab stands in its lead's fold (app/team-fold.ts): folded away, previewed,
-  // unfolding or shown (tabs.css).
-  fold?: "away" | "preview" | "unfolding" | "shown" | undefined
+  // unfolding or shown (team-rows.css).
+  fold?: RowFold | undefined
   // How many leads stand above it: from two, a nested team's tab, it steps in a little per
-  // level (tabs.css).
+  // level (team-rows.css).
   level?: number
   // On a lead: its menu's way to fold its teammates out of the list or show them again.
   foldTeam?: FoldTeam | undefined
@@ -185,7 +179,7 @@ export const TerminalTab = ({
   const label = terminalLabel(name, shell?.handle)
   // The detail line shows the state: a glyph (a spinner while a program runs) before the
   // program, what the agent needs of the person right after it, or a note while the shell
-  // starts. A tab that has ended is hatched (styles.css); assistive technology says how it
+  // starts. A tab that has ended is hatched (sidebar-item.css); assistive technology says how it
   // ended.
   const { phase, need, snoozed, failed, brightened, text } = shell
     ? terminalNote(
@@ -254,15 +248,10 @@ export const TerminalTab = ({
         : nextWhenChange(resets),
   )
   // A window runs no program; a project window names its file's folder there instead.
-  // A sleeping agent has no process; its name stands there.
-  const process =
-    (shell?.state === "sleeping"
-      ? shell.agent === "newer"
-        ? "agent"
-        : shell.agent
-      : shell?.process) ??
-    folder ??
-    ""
+  // A sleeping agent has no process; its name stands there. Nova's is `nova`, its word.
+  const running =
+    shell?.state === "sleeping" ? (shell.agent === "newer" ? "agent" : shell.agent) : shell?.process
+  const process = (running && programWord(running, shell?.nova)) ?? folder ?? ""
   const { ref, handleRef, isDragSource } = useSortable({
     id: terminal.id,
     index,
@@ -271,15 +260,7 @@ export const TerminalTab = ({
   })
   // Right after the program: `!` where it can't go on without the person, `?` where it asks,
   // a bell-off where that is snoozed.
-  const needMark = need ? (
-    <span aria-hidden className="terminal-tab-need shrink-0" data-need={need}>
-      {need === "unblock" ? "!" : "?"}
-    </span>
-  ) : snoozed ? (
-    <span aria-hidden className="terminal-tab-need shrink-0" data-need="snoozed">
-      <BellOff size={11} strokeWidth={2} />
-    </span>
-  ) : undefined
+  const needMark = need || snoozed ? <NeedMark need={need ?? "snoozed"} hidden /> : undefined
   const tab = (
     <div className="contents">
       <SidebarItem
@@ -291,15 +272,16 @@ export const TerminalTab = ({
         detail={
           <>
             {/* One glyph wide in every phase, so the text beside it never shifts. */}
-            <span
-              aria-hidden
-              className={`terminal-glyph inline-block w-[1ch] shrink-0 text-center${waits ? " terminal-tab-wait" : ""}`}
-              {...(waits && shell
-                ? {
-                    "data-wait": waits.jobs.length > 0 ? "job" : "wake",
-                    "data-wake-fill": wakeFill(shell),
-                  }
-                : {})}
+            <PhaseGlyph
+              phase={phase}
+              failed={failed}
+              wait={
+                waits && shell
+                  ? waits.jobs.length > 0
+                    ? { kind: "job" }
+                    : { kind: "wake", fill: wakeFill(shell) }
+                  : undefined
+              }
             />
             {phase === "starting" ? (
               <span className="terminal-tab-starting truncate italic">starting…</span>
@@ -331,12 +313,9 @@ export const TerminalTab = ({
               </>
             )}
             {/* After the program, so the program comes first; where a pointer hovers it
-                waits in the slot Hide and Rename slide into (tabs.css). Only on a terminal
+                waits in the slot Hide and Rename fade into (tabs.css). Only on a terminal
                 agents name by its handle (core/terminals/handle.ts). */}
-            <HandleChip
-              handle={shell && showsHandle(shell) ? shell.handle : undefined}
-              className="handle-plain terminal-tab-handle"
-            />
+            <SidebarItemHandle handle={shell && showsHandle(shell) ? shell.handle : undefined} />
           </>
         }
         {...((marks || waits || passed || foldedRows) && !editing
@@ -364,6 +343,7 @@ export const TerminalTab = ({
         data-terminal-phase={phase}
         {...(shell?.state === "sleeping" ? { "data-terminal-sleeping": true } : {})}
         {...(phase === "done" && failed ? { "data-terminal-failed": true } : {})}
+        {...(phase === "ended" ? { "data-ended": true } : {})}
         {...(need ? { "data-terminal-need": need } : {})}
         {...(snoozed ? { "data-terminal-snoozed": true } : {})}
         {...(brightened ? { "data-terminal-unread": true } : {})}
@@ -373,9 +353,8 @@ export const TerminalTab = ({
         {...(team ? { "data-team": team } : {})}
         {...(fold ? { "data-team-fold": fold } : {})}
         {...(level ? { "data-team-level": Math.min(level, 3) } : {})}
-        // A teammate folded away leaves the layout, and unrolls from no height: as utilities,
-        // since the tab's own `flex` and least height are (tabs.css has the rest).
-        className={`terminal-tab [--_sidebar-actions-space:76px] data-[team-fold=away]:hidden data-[team-fold=away]:min-h-0 data-[team-fold=unfolding]:starting:min-h-0 ${selected ? "selected" : ""} ${editing ? "editing" : ""} ${isDragSource ? "dragging" : ""}`}
+        // A teammate folded away leaves the layout, and unrolls from no height (team-rows.css).
+        className={`terminal-tab [--_sidebar-actions-space:76px] [--sidebar-item-resting-actions:26px] ${teamFoldRowClasses} ${selected ? "selected" : ""} ${editing ? "editing" : ""} ${isDragSource ? "dragging" : ""}`}
         editing={editing}
         editor={
           rename ? (
@@ -413,10 +392,10 @@ export const TerminalTab = ({
         actions={
           <div className="terminal-tab-actions flex items-center">
             {/* Hide and Rename (or Save) share the slot the handle holds at rest. */}
-            <div className="terminal-tab-slot flex items-center">
+            <div className="terminal-tab-slot sidebar-item-slot flex items-center">
               <Tooltip content={hidden ? "Show" : "Hide"}>
                 <button
-                  className={revealedActionClasses}
+                  className={actionClasses}
                   aria-label={`${hidden ? "Show" : "Hide"} ${label} in Grid and Canvas`}
                   aria-pressed={hidden}
                   disabled={editing}
@@ -449,7 +428,7 @@ export const TerminalTab = ({
                   }
                 >
                   <button
-                    className={revealedActionClasses}
+                    className={actionClasses}
                     aria-label={`Rename ${label}`}
                     onClick={onBeginRename}
                   >

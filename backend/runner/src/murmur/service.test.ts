@@ -54,6 +54,7 @@ const setup = async (
     launch?: Launch
     idleMs?: number
     now?: () => number
+    switchedOn?: () => boolean
   } = {},
 ) => {
   const store = options.store ?? new WorkspaceStore()
@@ -79,6 +80,7 @@ const setup = async (
     ...(options.launch && { launch: options.launch }),
     ...(options.idleMs !== undefined && { idleMs: options.idleMs }),
     ...(options.now && { now: options.now }),
+    ...(options.switchedOn && { switchedOn: options.switchedOn }),
   })
   resources.defer(() => murmur.close())
   await murmur.refresh()
@@ -643,6 +645,104 @@ describe("murmur's settings", () => {
 
     // It says how things are at once, then every change.
     expect(heard).toEqual([false, true, false, true])
+  })
+})
+
+describe("murmur's Experimental switch", () => {
+  it("refuses to install while off, and installs once switched on", async ({ resources }) => {
+    let on = false
+    const { murmur } = await setup(resources, { switchedOn: () => on })
+
+    await expect(murmur.install()).rejects.toThrow("Turn on Murmur in Preferences > Experimental.")
+    expect(murmur.state().installing).toBeNull()
+
+    on = true
+    murmur.switched()
+    await murmur.install()
+    await murmur.settled()
+    expect(murmur.state()).toMatchObject({ installed: true, enabled: true })
+  })
+
+  it("keeps an installed murmur naming while off, clearing none of its titles", async ({
+    resources,
+  }) => {
+    let on = true
+    const { murmur } = await installed(resources, { switchedOn: () => on })
+    const heard: boolean[] = []
+    murmur.watchUsable((usable) => heard.push(usable))
+    let cleared = 0
+    murmur.watchCleared(() => (cleared += 1))
+
+    on = false
+    murmur.switched()
+    await expect(murmur.describe(digest, { terminal: "t" })).resolves.toBeDefined()
+    expect(cleared).toBe(0)
+    expect(heard).toEqual([true])
+    expect(murmur.state()).toMatchObject({ installed: true, enabled: true })
+  })
+
+  it("checks an installed murmur again while off", async ({ resources }) => {
+    let on = true
+    const { murmur } = await installed(resources, { switchedOn: () => on })
+    on = false
+    murmur.switched()
+
+    await murmur.install()
+    await murmur.settled()
+
+    expect(murmur.state()).toMatchObject({ installed: true, failure: null })
+    expect(murmur.state().check).not.toBeNull()
+  })
+
+  it("can't be installed again while off once it is uninstalled", async ({ resources }) => {
+    let on = true
+    const { murmur } = await installed(resources, { switchedOn: () => on })
+    on = false
+    murmur.switched()
+
+    await murmur.uninstall()
+    expect(murmur.state()).toMatchObject({ installed: false, kept: false })
+
+    await expect(murmur.install()).rejects.toThrow("Turn on Murmur in Preferences > Experimental.")
+    expect(murmur.state().installing).toBeNull()
+  })
+
+  it("stops an install from nothing under way when switched off", async ({ resources }) => {
+    let on = true
+    const { murmur } = await setup(resources, { switchedOn: () => on })
+    await murmur.install()
+
+    on = false
+    murmur.switched()
+    await murmur.settled()
+
+    expect(murmur.state()).toMatchObject({ installing: null, installed: false, enabled: false })
+  })
+
+  it("fetches the engine an update of the app left behind while off", async ({ resources }) => {
+    const store = new WorkspaceStore()
+    resources.defer(() => store.close())
+    const directory = await folder(resources)
+    const first = await installed(resources, { store, directory })
+    await first.murmur.close()
+
+    const next = await setup(resources, {
+      store,
+      directory,
+      engine: await llamaArchive(resources, "2"),
+      switchedOn: () => false,
+    })
+    const controller = new AbortController()
+    const states: MurmurState[] = []
+    const watching = (async () => {
+      for await (const state of next.murmur.watch("owner", controller.signal)) states.push(state)
+    })()
+    await vi.waitFor(() => {
+      expect(states.some((state) => state.installing?.step === "engine")).toBe(true)
+      expect(next.murmur.state()).toMatchObject({ installing: null, enabled: true })
+    })
+    controller.abort()
+    await watching
   })
 })
 
@@ -1299,7 +1399,7 @@ describe("a GPU that is gone", () => {
 
     expect(context.store.settings.murmurCheck()).toBeNull()
     expect(context.murmur.state()).toMatchObject({ installed: true, check: null })
-    expect(context.murmur.state().failure).toMatch(/device murmur was checked on isn't there now/)
+    expect(context.murmur.state().failure).toMatch(/device Murmur was checked on isn't there now/)
   })
 
   it("is why murmur stopped, not the engine's failures before it", async ({ resources }) => {

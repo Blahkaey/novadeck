@@ -85,6 +85,22 @@ export const noticeCloseChannel = "novadeck:notice-close"
 export const notificationsQuietChannel = "novadeck:notifications-quiet"
 
 /**
+ * Renderer-to-main report of what the person wants of keeping the computer awake: a boolean (an
+ * older page's, whether to while agents work) or a `KeepAwakeWish`; see main/awake/keep-awake.ts.
+ */
+export const keepAwakeChannel = "novadeck:keep-awake"
+
+/**
+ * Main-to-renderer report of whether the app is keeping the computer awake right now, a boolean,
+ * sent to every app window on each change. A page that starts listening asks for the current one
+ * on `keepAwakeHoldingRequestChannel`.
+ */
+export const keepAwakeHoldingChannel = "novadeck:keep-awake-holding"
+
+/** Renderer-to-main request to be told, on `keepAwakeHoldingChannel`, of the current state. */
+export const keepAwakeHoldingRequestChannel = "novadeck:keep-awake-holding-request"
+
+/**
  * Renderer-to-main report of the Inbox count for the app icon, `{ count, image }`; see
  * main/notices/badge.ts.
  */
@@ -296,8 +312,13 @@ export type RunnerCommand =
 /** How often the main process beats to the runner, in ms. */
 export const mainBeatMs = 1_000
 
-/** Messages from the runner's utility process to the main process: it is ready to serve. */
-export type RunnerReport = { readonly type: "ready" }
+/**
+ * Messages from the runner's utility process to the main process: it is ready to serve, and
+ * whether any agent is at work, each time that changes (see main/awake/keep-awake.ts).
+ */
+export type RunnerReport =
+  | { readonly type: "ready" }
+  | { readonly type: "working"; readonly working: boolean }
 
 /**
  * Main-to-renderer report of what the app's other windows show, `{ elsewhere, voice }`, sent on

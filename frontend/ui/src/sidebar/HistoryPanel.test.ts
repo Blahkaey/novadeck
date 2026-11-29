@@ -197,10 +197,17 @@ describe("a History row's Remove button", () => {
     expect(dialog()).toBeNull()
   })
 
-  it("is a button of its own beside the row's, which still restores", () => {
-    const { removeOf, select, onRestore, onRemove } = show([closed("a")])
+  it("is a button of its own beside the row's, and stands after its Restore, which still restores", () => {
+    const { row, removeOf, select, onRestore, onRemove } = show([closed("a")])
     expect(removeOf("a")!.closest("button:not([aria-label^='Remove '])")).toBeNull()
-    act(() => select("a").click())
+    expect(select("a").contains(removeOf("a"))).toBe(false)
+    const labels = [...row("a").querySelectorAll(".history-row-slot button")].map((button) =>
+      button.getAttribute("aria-label"),
+    )
+    expect(labels).toEqual(["Restore Title a", "Remove Title a from History"])
+    act(() =>
+      row("a").querySelector<HTMLButtonElement>(`button[aria-label="Restore Title a"]`)!.click(),
+    )
     expect(onRestore).toHaveBeenCalledOnce()
     expect(onRemove).not.toHaveBeenCalled()
   })
@@ -220,7 +227,7 @@ describe("a History row's Remove button", () => {
 
   it("stands after the plug on a row whose agent can be connected", () => {
     const { row } = show([closed("a", { availability: { state: "disconnected", agent: "codex" } })])
-    const labels = [...row("a").querySelectorAll(".history-row-actions button")].map((button) =>
+    const labels = [...row("a").querySelectorAll(".history-row-slot button")].map((button) =>
       button.getAttribute("aria-label"),
     )
     expect(labels).toEqual(["Connect Codex in Preferences", "Remove Title a from History"])

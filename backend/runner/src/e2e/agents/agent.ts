@@ -2,6 +2,7 @@ import type { AgentName } from "@novadeck/protocol"
 import type { Watch } from "@novadeck/sandbox/tripwire"
 
 import type { DeckTerminal } from "../deck.js"
+import type { Installed } from "../install.js"
 import type { Sandbox } from "../keychain.js"
 import type { Dialect } from "../model/dialect.js"
 import type { Call, Reply, Rule } from "../model/script.js"
@@ -98,6 +99,7 @@ export type Trait =
   | "idleCommand"
   | "trust.folder"
   | "trust.hooks"
+  | "hooks.off"
   | "shell"
   | "rewind"
   | "popup"
@@ -279,22 +281,34 @@ export type Rewind = {
  */
 export type AgentSetup = {
   readonly agent: AgentName
+  /**
+   * True for Nova (agents/nova.ts): the runner downloads it itself, from the e2e
+   * cache's copy (nova-cache.ts), so nothing is installed for it and no connection of the person's
+   * pi is made.
+   */
+  readonly own?: true
   /** The product's name, as a scenario names its tests: "Claude Code", "Codex", "Antigravity". */
   readonly name: string
   readonly dialect: Dialect
   /** What its first screen shows once it is at its prompt. */
   readonly banner: string | RegExp
   /**
+   * What its screen shows while its prompt is drawn but a resumed session still loads, when keys
+   * typed are dropped: a scenario types only once it has gone.
+   */
+  readonly loading?: RegExp
+  /**
    * Whether a session binds as soon as it is at its prompt, before any prompt: Claude Code
    * reports its session as it starts; Codex and Antigravity only with their first prompt.
    */
   readonly bindsAtReady: boolean
   /**
-   * Whether what its hooks print stays in its later model calls, so a delivery's rules note
-   * is given in full once and pointed to after: Claude Code's and Codex's do; Antigravity's
-   * prompt-time injection lasts one call, so each of its deliveries carries the note.
+   * Whether what its hooks print stays in its later model calls, by the release that runs:
+   * Claude Code's and Codex's do, and their deliveries' rules note is given in full once and
+   * pointed to after (`MessagingProfile.lasting`); Antigravity's prompt-time injection lasts one
+   * call before 1.5.18 and stays from it, each of its deliveries carrying the note either way.
    */
-  readonly keepsHookText: boolean
+  readonly keepsHookText: boolean | ((version: string) => boolean)
   /**
    * Whether a prompt given as its turn starts may join that turn, as Codex steers a running
    * turn with what is queued: one model call then holds both prompts.
@@ -307,6 +321,24 @@ export type AgentSetup = {
    * queue waits, as words a Stop gives back to the person.
    */
   readonly queuedTaken?: string
+  /**
+   * Why a Stop may bring a message before the prompt queued behind a running turn, in a model
+   * call of its own: the harness runs that prompt's hook after its turn can end, so a turn that
+   * ends first goes on with the message, and the prompt follows. pi's input handler runs as
+   * its queued prompt is entered, and a reply held until then may come first. Undefined where
+   * the prompt's own hook carries the message, or where a Stop always does.
+   */
+  readonly stopsFirst?: string
+  /**
+   * What the screen shows under messages queued behind a running turn, which the scenarios
+   * wait for: Claude Code's and Antigravity's `Press up to edit queued messages` where omitted.
+   */
+  readonly queueHint?: RegExp
+  /**
+   * What stands between messages a Stop gives back to the box: a line break where omitted;
+   * pi's box puts a blank line between them.
+   */
+  readonly queuedJoin?: string
   /**
    * How many Escapes a person presses to stop a turn: 2 where the first only arms the interrupt
    * (opencode's `esc again to interrupt`, which lapses in about 5 s), 1 where omitted.
@@ -323,6 +355,12 @@ export type AgentSetup = {
    * its transcript then holds them as one prompt, which the chat shows as it was sent.
    */
   readonly merges?: true
+  /**
+   * Whether prompts queued behind a running turn reach its agent one at a time, each answered
+   * before the next goes in, as pi's steering does by default (`steeringMode`, the person's own
+   * setting): its transcript then holds each prompt before its own answer.
+   */
+  readonly oneByOne?: true
   /**
    * Hosts it tries through the proxy on every run, which no setting turns off: their
    * refused tunnels are expected. Any other refused tunnel is not.
@@ -348,7 +386,7 @@ export type AgentSetup = {
   readonly prepare: (
     sandbox: Sandbox,
     model: FakeModel,
-    installed: { readonly version: string },
+    installed: Pick<Installed, "version" | "tools">,
     seed?: Seed,
   ) => Promise<Readonly<Record<string, string>>>
   /** How it asks before a tool runs. */
@@ -375,6 +413,16 @@ export type AgentSetup = {
     /** Whether Enter sends images with no words (Antigravity does nothing then). */
     readonly alone: boolean
   }
+  /**
+   * The command that leaves the agent, typed at its prompt: `/exit` where omitted (pi's is
+   * `/quit`).
+   */
+  readonly exit?: string
+  /**
+   * The command that clears its conversation and starts a new session, typed at its prompt:
+   * `/clear` where omitted (pi has none: its `/new`).
+   */
+  readonly clear?: string
   /** A command its prompt runs that submits nothing to the model, as `/status`. */
   readonly idleCommand?: string
   /** How the person forks a session, in a new terminal or in place. */
@@ -441,3 +489,7 @@ export type AgentSetup = {
 
 /** A generic password in the macOS Keychain, by the attributes that name it. */
 export type KeychainItem = { readonly service: string; readonly account: string }
+
+/** Whether what its hooks print stays in its later model calls in the release `version`. */
+export const keepsHookTextIn = (setup: AgentSetup, version: string): boolean =>
+  typeof setup.keepsHookText === "function" ? setup.keepsHookText(version) : setup.keepsHookText

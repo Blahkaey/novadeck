@@ -3,13 +3,16 @@ import { z } from "zod"
 import { requestDialogRead } from "./dialogs.js"
 import { directory, id } from "./fields.js"
 import { agentNames } from "./harnesses.js"
-import { openEnum } from "./open.js"
+import { inputEnum, openEnum } from "./open.js"
 import { singleLine } from "./text.js"
 
 // Agents whose sessions Novadeck identifies and can resume once connected: Claude Code,
 // Codex and Antigravity. An agent session id is what the agent itself names its
 // session: a UUID today, kept to a plain token so a shell can run it as it is.
-export const agentName = z.enum(agentNames)
+//
+// A harness a later release added is marked with the revision it came in (`since`), so a UI asks
+// for it only of a runner that has it, and the window of runners it works with stays open.
+export const agentName = inputEnum(agentNames, { since: { pi: 15 } })
 // An agent as a runner tells of it, which a UI reads tolerantly: one of a harness a newer
 // runner integrates and this UI doesn't is `newer`, a plain agent with no harness of its
 // own here. Inputs, and whatever the runner parses, keep `agentName`.
@@ -248,7 +251,7 @@ const agentCoverage = z.strictObject({
 
 // A prompt given through `agents.prompt`, and whether the agent's own record (its transcript)
 // has it, as the runner reads that record with the harness's decoder, the one the chat's
-// transcript comes from (see docs/backend-api.md, "Prompt receipts"):
+// transcript comes from (see dev-docs/backend-api.md, "Prompt receipts"):
 // - `pending`: sent, and not in the record yet;
 // - `settled`: there, as the person's words of the user item at `item` of the root's
 //   transcript (`agents.transcript`'s index), which a client may show the prompt as until
@@ -378,6 +381,12 @@ export const agentIntegration = z.strictObject({
     .max(4096)
     .regex(singleLine, "A command must be one line, without control characters.")
     .optional(),
+  // The agent was connected, and Novadeck's plugin went from it outside Novadeck (another
+  // program, or the agent's own plugin commands, removed it), or it isn't connected while
+  // agents of it sleep, which only a connected agent wakes: what a person is told, so they
+  // reconnect it. Absent while connected, and once the person sets it in Preferences.
+  // Revision 14; absent from a runner from before it.
+  lost: z.literal(true).optional(),
 })
 
 /**

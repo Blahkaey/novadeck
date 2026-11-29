@@ -64,23 +64,106 @@ export const filesExcludeLimits = { patterns: 200, pattern: 1024 } as const
 // Windows leave behind.
 export const defaultFilesExclude: FilesExclude = { "**/.DS_Store": true, "**/Thumbs.db": true }
 
-// How a project's own checkout stands against its remote's main. `behind` is set where the
-// checkout is on main and main is ahead of it, which the backend moves by itself where nothing is
-// in the way: the branch, the remote's name for it, and how many commits it lacks. `moved` counts
-// the times the backend moved the checkout to main, and `head` is the commit it is at (null
-// where there is none): when either changes, the files on disk may have.
-export type CheckoutState = {
-  readonly behind: {
-    readonly branch: string
-    readonly remote: string
-    readonly count: number
-  } | null
-  readonly moved: number
-  readonly head: string | null
+// What main's last move in a repository brought, as the Files panel tells of it until the person
+// opens it: the merges (a pull request's number, or none for a plain commit; `own` where the
+// pull request is one of the person's agents'), the files that changed by path from the project's
+// root, and the command for the dependencies a changed lockfile asks for.
+export type SyncMerge = {
+  readonly subject: string
+  readonly pr: number | null
+  readonly commit: string
+  readonly own: boolean
+  // The handle of the agent whose pull request it was.
+  readonly by?: string | undefined
+  // It came in the last move of main: what a notice is about.
+  readonly latest: boolean
 }
 
-// What an update of the checkout did: it moved (or had nothing to move), or git's reason.
-export type CheckoutUpdate = { readonly ok: true } | { readonly ok: false; readonly said: string }
+export type SyncLanding = {
+  readonly from: string
+  readonly to: string
+  // When it landed, in milliseconds since the epoch.
+  readonly at: number
+  readonly commits: number
+  readonly merges: readonly SyncMerge[]
+  readonly files: readonly string[]
+  // How many files changed, which may be more than `files` lists.
+  readonly filesTotal: number
+  readonly dependencies: {
+    readonly file: string
+    readonly command: string
+    // The lockfile's folder where the backend runs, where the command runs.
+    readonly dir?: string | undefined
+  } | null
+  // The last move of main changed a lockfile.
+  readonly dependenciesLatest: boolean
+  // Only the local main branch moved (the checkout is on another branch): no file changed.
+  readonly ref?: boolean | undefined
+}
+
+// How one git repository of a project stands against its origin's main. `path` is its folder from
+// the project's root with `/` between names, "" where the project's root is in the repository
+// itself. `behind` is set where main is ahead of the checkout and the backend left it: how many
+// commits, the remote's name for main, and in words why (null where nothing held it back).
+// `ahead` counts the commits main has that origin lacks. `landing` is the last move of main the
+// person has not seen. `moved` counts the times the backend moved the checkout to main and `head` is
+// the commit it is at (null where there is none): when either changes, the files on disk may have.
+// The runner's `behind.why` while Keep main current is off (backend/runner/src/worktrees/main-sync.ts
+// says the same): the person turned it off, so the card says nothing of it.
+export const keepMainOffWhy = "Keeping main current is off."
+
+export type RepoSync = {
+  readonly path: string
+  readonly name: string
+  readonly branch: string
+  readonly behind: {
+    readonly remote: string
+    readonly count: number
+    readonly why: string | null
+    // The merges waiting on origin, newest first.
+    readonly merges: readonly SyncMerge[]
+    // The command that moves it by hand, as Novadeck would; absent from an older runner.
+    readonly command?: string | undefined
+    // The commit local main is at.
+    readonly local?: string | undefined
+  } | null
+  readonly ahead: number
+  // Where main is ahead of origin: its commits origin lacks, newest first, and the command that
+  // pushes them. Absent from an older runner.
+  readonly outgoing?:
+    | {
+        readonly commits: readonly SyncMerge[]
+        // How many there are, first parents only, as `commits` lists them.
+        readonly count: number
+        readonly command: string
+        // Where origin moved too, on main: what puts main's commits on top of origin's first.
+        readonly pull?: string | undefined
+      }
+    | null
+    | undefined
+  readonly landing: SyncLanding | null
+  readonly moved: number
+  readonly head: string | null
+  // The checkout's folder where the backend runs, for a command that runs there.
+  readonly home?: string | undefined
+  // A pull request's page on the forge, `{number}` for its number; null where none is known.
+  readonly pullUrl?: string | null | undefined
+}
+
+export type ProjectSync = { readonly repos: readonly RepoSync[] }
+
+// What an update of a checkout did: it moved (or had nothing to move), or git's reason.
+export type CheckoutUpdate =
+  // `moved`: anything moved; `ref`: only the local main branch did. Absent from an older runner.
+  | { readonly ok: true; readonly moved?: boolean | undefined; readonly ref?: boolean | undefined }
+  // `git` is what git printed, line by line, where it was git that refused.
+  | {
+      readonly ok: false
+      readonly said: string
+      readonly git?: readonly string[] | undefined
+      // How many more lines git printed than `git` holds.
+      readonly more?: number | undefined
+    }
 
 export type PastedEntry = { readonly path: string; readonly folder: boolean }
 export type FilePasteProgress = (sent: number, total: number) => void
@@ -131,12 +214,16 @@ export type ProjectFiles = {
   readonly copy?: (projectId: string, from: string, into: string) => Promise<string>
   readonly remove?: (projectId: string, path: string) => Promise<void>
   readonly clipboard?: ProjectFilesClipboard
-  // How the project's own checkout stands as it is now. Rejects when the project has gone.
-  // Absent where a backend has no checkout to move.
-  readonly checkout?: (projectId: string) => Promise<CheckoutState>
-  // Fast-forwards the checkout to the remote's main on the person's say, tracked changes
-  // allowed; `ok: false` says why not. Absent where `checkout` is.
-  readonly update?: (projectId: string) => Promise<CheckoutUpdate>
+  // How each git repository of the project stands against its origin's main as it is now.
+  // Rejects when the project has gone. Absent where a backend has none to tell of.
+  readonly sync?: (projectId: string) => Promise<ProjectSync>
+  // The person saw what main's last move in the repository at `path` brought (up to the commit
+  // `to`, where given): it is gone for every window. Absent where `sync` is.
+  readonly seen?: (projectId: string, path: string, to?: string) => Promise<void>
+  // Fast-forwards the repository's checkout (at `path`, the project's own when omitted) to the
+  // remote's main on the person's say, tracked changes allowed; `ok: false` says why not. Absent
+  // where `sync` is.
+  readonly update?: (projectId: string, path?: string) => Promise<CheckoutUpdate>
 }
 
 // What a change of a project's files rejects with where the link to the backend dropped before it

@@ -1,3 +1,4 @@
+import type { AwakeFor } from "./desktop/keep-awake"
 import type { FilesExclude } from "./files"
 import type { AgentName } from "./harnesses"
 import type { Item, ItemId } from "./items"
@@ -70,7 +71,7 @@ export type PreferencesValue = {
   fontFamily?: string
   enabledViews: ViewMode[]
   // The theme and the scheme chosen for it; the theme is a plain id the app may not know.
-  // See docs/theming.md.
+  // See dev-docs/theming.md.
   appearance: { readonly theme: string; readonly scheme: SchemePreference }
   // Whether the desktop app notifies the person when an agent needs them (an Inbox entry that
   // waits on them) while Novadeck is in the background.
@@ -97,9 +98,12 @@ export type PreferencesValue = {
   // Whether a terminal's tab and window header show its handle's critter, the avatar the
   // Messages pane draws, in its program's place.
   agentAvatars: boolean
-  // Whether the footer offers the onboarding tour, in its Help menu. Off by default, and only
-  // with Experimental on.
-  onboardingTour: boolean
+  // Whether the desktop app keeps this computer from sleeping on its own while an agent works.
+  // Off by default. Saved before as `keepAwake`, which defaulted on (preferences-storage.ts).
+  stayAwake: boolean
+  // How long the footer's coffee cup keeps it awake, whatever agents do: null for "While agents
+  // work". Kept only while `stayAwake` is on, and an `until` already past reads as null.
+  stayAwakeFor: AwakeFor | null
   // The patterns that hide files and folders from the Files panel in every project.
   filesExclude: FilesExclude
   // How large the whole app is drawn, as a percent of its normal size: its text, terminals and
@@ -233,7 +237,9 @@ export type AgentUsage = {
 // its hooks adds what it is doing.
 export type TerminalStatus =
   | { readonly state: "starting" | "idle" | "finished" }
-  | { readonly state: "running"; readonly agent?: AgentStatus }
+  // `expecting`: the agent it was opened or woken to run, still starting, before its own prompt
+  // shows, a session binds or one of its screens holds it for the person (`agent`'s `startup`).
+  | { readonly state: "running"; readonly agent?: AgentStatus; readonly expecting?: AgentName }
   // A saved agent session with no process: the runner starts it again when someone needs it.
   // `reported`: its agent's `done` still stands. `endedAt`: when its agent's last turn ended,
   // where the runner kept it, so its tab can say how long ago.
@@ -291,6 +297,9 @@ export type TerminalMetadata = {
   openedBy?: string | null
   // Whether an agent has run in it since it opened, running now or since exited.
   agentRan?: boolean
+  // Whether its agent (or the one resting there) is Nova: still the agent
+  // `pi`, shown as Nova. Absent reads as false, as for a runner before it says (see `agentLook`).
+  nova?: boolean
   // Whether closing it can be undone from History: the backend can bring it back as it
   // is. Absent reads as false, and where the backend says nothing of History.
   restorable?: boolean

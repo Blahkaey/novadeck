@@ -4,7 +4,7 @@ import { basename } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { PromptShown } from "@novadeck/harness-core/events"
-import type { Install } from "@novadeck/harness-core/harness"
+import type { Install, Where } from "@novadeck/harness-core/harness"
 import type { AgentName } from "@novadeck/protocol"
 import { foregroundProcess, openFiles, processSetting, type Pty } from "@novadeck/terminal/pty"
 
@@ -181,7 +181,7 @@ export class Shown {
     child: Pty,
     agent: AgentName,
   ): Promise<{
-    readonly where: Install & { readonly program?: string }
+    readonly where: Where
     readonly group: readonly number[]
     readonly pid: number | undefined
   } | null> {
@@ -194,6 +194,7 @@ export class Shown {
     const program = own?.program && basename(own.program) === agent ? own.program : undefined
     return {
       where: {
+        ...(own?.argv && { argv: own.argv }),
         env,
         home: env.HOME ?? install?.home ?? homedir(),
         platform: process.platform,
@@ -254,13 +255,16 @@ export class Shown {
    * Whether a prompt the harness shows counts: it is connected, and Novadeck's hooks run
    * for it there, as `where` (see `harnessIn`) asks it. `untrusted` only when the harness
    * answered that they don't run there, as nothing could deliver to that agent; `unknown`
-   * when it couldn't answer, or nothing could ask it.
+   * when it couldn't answer, or nothing could ask it. A report from Novadeck's own copy of
+   * the agent (`own`) counts: Novadeck started it with its hooks.
    */
   async promptTrust(
     record: Record,
     agent: AgentName,
-    where?: Install & { readonly program?: string },
+    where?: Where,
+    own = false,
   ): Promise<"counts" | "untrusted" | "unknown"> {
+    if (own) return "counts"
     if (!(await this.host.connected(agent))) return "unknown"
     const trusted = await this.hooksTrustedIn(record, agent, where).catch(() => undefined)
     return trusted === true ? "counts" : trusted === false ? "untrusted" : "unknown"
@@ -274,7 +278,7 @@ export class Shown {
   async hooksTrustedIn(
     record: Record,
     agent: AgentName,
-    where?: Install & { readonly program?: string },
+    where?: Where,
   ): Promise<boolean | undefined> {
     const { cwd } = record.summary
     const options = this.host.options()
@@ -295,7 +299,7 @@ export class Shown {
 
   /**
    * A connected harness's own empty prompt shows, before a session it names in full binds,
-   * and Novadeck's hooks run for it there (`promptTrust`; see docs/agent-messaging.md,
+   * and Novadeck's hooks run for it there (`promptTrust`; see dev-docs/agent-messaging.md,
    * "States"): messages wait for the session it starts there, and the doorbell may ring
    * it. One the shell's prompt came after is stale: the agent left. With a session of
    * that agent bound, it changes nothing, unless it `replaces` it, as the harness started

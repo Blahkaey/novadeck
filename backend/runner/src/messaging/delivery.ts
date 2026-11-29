@@ -2,7 +2,7 @@ import type { KeyKind } from "@novadeck/tui-input"
 
 /**
  * How a terminal's agent can take a message now, one state machine per terminal (see
- * docs/agent-messaging.md, "States"). Every terminal with an agent is in one state at
+ * dev-docs/agent-messaging.md, "States"). Every terminal with an agent is in one state at
  * all times, derived from what its harness and its person did, so the prompt's emptiness
  * is known before any message arrives. A Settled terminal, or a Ready one (the agent's own
  * prompt shows, with no turn yet: a new session its harness announced there, or none yet
@@ -75,7 +75,7 @@ export type Delivery = Counts &
 
 /**
  * What Novadeck knows of the agent's input box, from the person's keys (see
- * docs/agent-messaging.md, "What counts"). It errs toward a draft.
+ * dev-docs/agent-messaging.md, "What counts"). It errs toward a draft.
  */
 type Box = {
   /**
@@ -906,14 +906,13 @@ type MidTurnCall = "tool call" | "model call"
 
 /**
  * Where a lead's message reaches the harness's agent while its turn runs: at its next tool
- * call, or, where a hook asks before every model call (`reinjectPerCall`), its next model
- * call; undefined where it waits for the turn's end.
+ * call, or, where a hook asks before every model call (`asksEveryCall`, `reinjectPerCall`),
+ * its next model call; undefined where it waits for the turn's end.
  */
 export const midTurnCall = (
   hasToolHook: boolean,
-  reinjectPerCall: boolean,
-): MidTurnCall | undefined =>
-  hasToolHook ? "tool call" : reinjectPerCall ? "model call" : undefined
+  asksEveryCall: boolean,
+): MidTurnCall | undefined => (hasToolHook ? "tool call" : asksEveryCall ? "model call" : undefined)
 
 /**
  * Whether the state is one the doorbell looks at the screen of, for an empty box: Working
@@ -928,7 +927,7 @@ export const waitsIn = (delivery: Delivery, inBackground = false): boolean =>
 
 /**
  * Why the doorbell can't ring a terminal whose agent is idle, from what it saw (see
- * docs/agent-messaging.md, "The doorbell"): its activity saying a turn runs (`working`),
+ * dev-docs/agent-messaging.md, "The doorbell"): its activity saying a turn runs (`working`),
  * a prompt the harness shows queued (`queued`), its box in shell mode (`shell`), text in
  * the agent's box (`draft`), a dialog, picker or screen that isn't the agent's prompt
  * (`dialog`), a question it waits on the person for (`asking`), rings that failed

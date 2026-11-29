@@ -350,7 +350,7 @@ export const WorkspaceTerminal = memo(
     const onInputFocused = useCallback(() => setKeyboardFocus(null), [setKeyboardFocus])
     const { bar, items, fresh } = useTerminalBar(terminalId)
     const { icon: Icon } = terminalProfile(terminal)
-    // Agent avatars (experimental): the handle's critter in the program's place.
+    // Agent avatars: the handle's critter in the program's place.
     const avatar = useUiState(agentAvatarsOn) ? terminal.handle : undefined
     const processWindow = presentedProgram(terminal)
     const mic = useMicButton(terminal, terminalKey)
@@ -392,11 +392,20 @@ export const WorkspaceTerminal = memo(
       return agent === terminal.process && session !== null
     }, [observed, terminal.process])
     const boundSession = useSyncExternalStore(observed.subscribe, boundSnapshot, boundSnapshot)
+    // A prompt of the chat's on its way stands for the session it starts, as Codex, Antigravity
+    // and opencode bind theirs only with it: their prompt no longer shows as ready meanwhile,
+    // and the chat stays rather than show the terminal until the session binds.
     const showChat = useChat(
       chat,
       (state) =>
         conversations !== undefined &&
-        chatShown(chatView, state.answering, chatContext, terminal, boundSession),
+        chatShown(
+          chatView,
+          state.answering,
+          chatContext,
+          terminal,
+          boundSession || chatSendsOf(state.sends, chatContext, terminalId).length > 0,
+        ),
     )
     const draft = useChat(chat, (state) => chatDraftOf(state.drafts, chatContext, terminalId))
     const replyTo = useChat(chat, (state) => chatReplyOf(state.replies, chatContext, terminalId))
@@ -500,7 +509,9 @@ export const WorkspaceTerminal = memo(
                     conversation={conversation}
                     terminalName={terminal.name}
                     program={terminal.process}
+                    {...(terminal.nova && { nova: true })}
                     agent={terminal.state === "running" ? terminal.agent : undefined}
+                    starting={terminal.state === "running" && terminal.expecting !== undefined}
                     compact={view !== "focus"}
                     links={messageLinks}
                     draft={draft}

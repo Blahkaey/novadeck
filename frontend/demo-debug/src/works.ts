@@ -34,8 +34,8 @@ const partners = (
 // The panel's group for the Worktrees panel's states, on the selected terminal's first worktree: a
 // terminal without one gets a worktree at its first change, so each action works on a
 // terminal without one too.
-// The Worktrees panel shows only with agent worktrees on: "On, with Worktrees" in the App section's
-// Agent worktrees group boots with it.
+// The Worktrees panel shows only with agent worktrees on, as the demo starts; the App section's
+// Agent worktrees group boots without the setting, or with it again.
 export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[] =>
   isDemoWorks(works)
     ? [
@@ -45,7 +45,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
           actions: [
             {
               label: "New lines on its work",
-              hint: "Open Worktrees: the selected terminal's row (made now if it had no worktree) shows 14 more lines in its +N −N, top right",
+              hint: "Open Worktrees: the selected terminal's row (made now if it had no worktree) has unread lines, so its branch brightens after main ‹",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (key) works.gain(placed(workspace(), key))
@@ -53,7 +53,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Many files changed",
-              hint: "Open Worktrees and select the row: it lists five files and a sixth row counting the rest (+N more)",
+              hint: "Open Worktrees: the selected terminal's row (made now if it had no worktree) changes 9 more files; click it: its changes open on its owner's bar, listing them",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (key) works.spread(placed(workspace(), key), 9)
@@ -61,7 +61,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Conflict with main",
-              hint: "Open Worktrees: the selected terminal's row icon turns red, its first file's name is red, and the row says \"Conflicts with main\" on hover",
+              hint: "Open Worktrees: the selected terminal's row gets a bold amber ! after its branch; hover the ! for Conflicts with main",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (key) works.conflictWithMain(placed(workspace(), key))
@@ -69,7 +69,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Conflict with another work",
-              hint: 'Open Worktrees: the selected row and another terminal of the session (one with a worktree first) both turn red, each saying "Conflicts with" the other\'s title on hover',
+              hint: "Open Worktrees: the selected row and another terminal of the session (one with a worktree first) both get a !, whose tooltip names the other's title",
               run: ({ selected, workspace, note }) => {
                 const key = selected()
                 if (!key) return note("Select a terminal first.")
@@ -80,7 +80,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "No conflicts",
-              hint: "Open Worktrees: the selected row's icon and files are no longer red",
+              hint: "Open Worktrees: the selected row's ! is gone",
               run: ({ selected }) => {
                 const key = selected()
                 const own = key && works.ownedBy(key.terminalId)
@@ -89,7 +89,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Work merged",
-              hint: 'Open Worktrees: the selected terminal\'s row stays, with a merge icon in green and "Merged" on hover, and has no files, so its trash button closes it at once; any conflict with it clears on the others',
+              hint: "Open Worktrees: the selected terminal's row stays with a bold green ✓ (landed in main); nothing in it lives only here, so its trash is full strength and the header's Trash N counts it",
               run: ({ selected }) => {
                 const key = selected()
                 const own = key && works.ownedBy(key.terminalId)
@@ -98,7 +98,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Worktree just made",
-              hint: "Open Worktrees: the selected terminal's row has its branch, the plain icon and no changes (not merged); hover it and click its trash button: it closes with no question",
+              hint: "Open Worktrees: the selected terminal's row has a muted · (nothing in it yet); hover it and click its trash: it closes with no question",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (key) works.openClean(placed(workspace(), key))
@@ -114,7 +114,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Worktree with changes",
-              hint: "Open Worktrees: the selected terminal's row has files; click its trash button: a dialog says it holds changed files, committed work stays on the branch, uncommitted work (and commits only a detached HEAD reaches) is kept on a ref and ignored files like .env are not kept",
+              hint: "Open Worktrees: the selected terminal's row has files; hover its trash for what it holds, and click it: a dialog says it holds changed files, committed work stays on the branch, uncommitted work (and commits only a detached HEAD reaches) is kept on a ref, and ignored files are not",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (!key) return
@@ -132,7 +132,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Commits not pushed",
-              hint: "Open Worktrees: the selected terminal's row (made now if it had no worktree) counts 2 commits no remote holds; if its pull request is closed, it is no longer safe to close, so its trash button asks first",
+              hint: "Open Worktrees: the selected terminal's row (made now if it had no worktree) holds 2 commits no remote holds; its trash tooltip says so, and if its pull request is closed it gets a ! (left here)",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (key) works.setUnpushed(placed(workspace(), key), 2)
@@ -140,7 +140,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Uncommitted files",
-              hint: "Open Worktrees: the selected terminal's row (made now if it had no worktree) counts 3 uncommitted files, and is no longer safe to close, merged or not: its trash button asks first",
+              hint: "Open Worktrees: the selected terminal's row (made now if it had no worktree) holds 3 uncommitted files, so its trash is dim and asks first; merged, it gets a ! saying they're left here",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (key) works.setUncommitted(placed(workspace(), key), 3)
@@ -148,7 +148,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Work with a home",
-              hint: 'Open Worktrees: the selected terminal\'s row (made now if it had no worktree) says "→ JIRA-123" after its branch, muted; hover it: its home is JIRA-123, the branch its work belongs on. Run again to take it away',
+              hint: 'Open Worktrees: the selected terminal\'s row (made now if it had no worktree) reads "JIRA-123 ‹ its branch": its work goes to JIRA-123. Run again to take it away',
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (!key) return
@@ -157,16 +157,70 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
               },
             },
             {
-              label: "Origin fetched 3 h ago",
-              hint: "Open Worktrees: the selected terminal's row (made now if it had no worktree) is measured against origin/main fetched 3 h ago, so the panel's top line reads origin/main, 3 h ago in amber, with Fetch; Fetch brings it to just now",
+              label: "Heads to another worktree",
+              hint: "Open Worktrees: the selected terminal's worktree (made now if it had none) heads to another worktree's branch, so it hangs under that one on the team wire at the rail's border, lit while either is selected; point beside the lead, or use the lead's menu (right-click), to fold its team into its row. Run again to send it back to main",
               run: ({ selected, workspace }) => {
                 const key = selected()
-                if (key) works.fetchedAgo(placed(workspace(), key), 3 * 60)
+                if (!key) return
+                const at = placed(workspace(), key)
+                const own = works.ownedBy(key.terminalId)
+                const project = works.worksOf(key.projectId)
+                // Back to main where it heads to another worktree already; else to one that
+                // doesn't head to it, so the two don't go round.
+                if (own?.home !== undefined && project.some((work) => work.branch === own.home)) {
+                  works.setHome(at, undefined)
+                  return
+                }
+                const other = project.find(
+                  (work) =>
+                    work.root !== own?.root &&
+                    work.branch !== null &&
+                    (own?.branch == null || work.home !== own.branch),
+                )
+                if (other) works.setHome(at, other.branch!)
+              },
+            },
+            {
+              label: "Untitled worktree",
+              hint: 'Open Worktrees: the selected terminal\'s row (made now if it had no worktree) is named by its branch, in mono, as one made by hand or before titles. Run again to title it "Checkout rounding fix"',
+              run: ({ selected, workspace }) => {
+                const key = selected()
+                if (!key) return
+                const own = works.ownedBy(key.terminalId)
+                works.setTitle(
+                  placed(workspace(), key),
+                  own && own.title === undefined ? "Checkout rounding fix" : undefined,
+                )
+              },
+            },
+            {
+              label: "Untouched a day",
+              hint: "Open Worktrees: the selected terminal's row (made now if it had no worktree) last changed 26 h ago: its glyph is a muted z and its name dims",
+              run: ({ selected, workspace }) => {
+                const key = selected()
+                if (key) works.changedAgo(placed(workspace(), key), 26 * 60)
+              },
+            },
+            {
+              label: "Origin fetch failing",
+              hint: "The footer: the selected terminal's project has failed to fetch its origin for 2 h, so within 20 s its middle shows Can't fetch, git's reason in its tooltip; a click fetches and clears it",
+              run: ({ selected, workspace }) => {
+                const key = selected()
+                if (!key) return
+                // Named as the runner names it: by its folder.
+                const folder = workspace()?.projects.find((each) => each.id === key.projectId)
+                const repository = folder?.directory.split(/[\\/]/).findLast(Boolean) ?? "project"
+                works.failOrigin(
+                  key.projectId,
+                  repository,
+                  120,
+                  "Could not resolve host: github.com",
+                )
               },
             },
             {
               label: "Owner in History",
-              hint: "Open Worktrees: the selected terminal's worktree reads Closed terminal (its owner is in History); click it: its changes open on the selected terminal's bar instead",
+              hint: "Open Worktrees: the selected terminal's row keeps its owner's handle (its terminal is in History); click it: its changes open on the selected terminal's bar instead",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (!key) return
@@ -177,7 +231,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "No owner",
-              hint: "Open Worktrees: the selected terminal's worktree reads No owner and keeps its branch; click it to show it on the selected terminal's bar",
+              hint: "Open Worktrees: the selected terminal's row ends in no agent, with a ! where work lives only in it; click it to show it on the selected terminal's bar",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (!key) return
@@ -188,7 +242,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Owner working in it",
-              hint: "Open Worktrees: the selected terminal's row has its trash button dimmed; hover it for why (its agent is working in this worktree)",
+              hint: "Open Worktrees: the selected terminal's row spins ⠹ (files changing) and its trash is dimmer; hover the trash for why (its agent is working in this worktree)",
               run: ({ selected, workspace }) => {
                 const key = selected()
                 if (!key) return
@@ -198,7 +252,7 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
             },
             {
               label: "Owner done",
-              hint: "Open Worktrees: the selected terminal's trash button is available again",
+              hint: "Open Worktrees: the selected terminal's row stops spinning and its trash is available again",
               run: ({ selected }) => {
                 const key = selected()
                 if (key) works.setWorking(key.terminalId, false)
@@ -220,6 +274,19 @@ export const worksGroups = (works: Backend["works"]): readonly DemoActionGroup[]
               run: ({ selected }) => {
                 const key = selected()
                 if (key) works.removeAll(key.projectId)
+              },
+            },
+            {
+              label: "Every row state in Worktrees",
+              hint: "Open Worktrees: the project's rows become one in each state, newest first: ⣤ checks running into prod, ⠹ changing, a draft's bar, ? checks passed and approved, pi harness leading a team on the rail's wire (! conflict, · empty, and a nested member), ✗ checks failed, a bar of 25 checks, a quiet row, ✓ landed (safe), ✓ with files left (!), × closed and hatched, z an untitled branch with no agent (!), ○ unreadable",
+              run: ({ selected, workspace }) => {
+                const key = selected()
+                const session = key && sessionOf(workspace(), key)
+                if (!key || !session) return
+                works.gallery(
+                  key.projectId,
+                  session.state.roster.terminals.map((terminal) => terminal.id),
+                )
               },
             },
             {

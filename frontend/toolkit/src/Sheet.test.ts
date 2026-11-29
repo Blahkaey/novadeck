@@ -38,7 +38,8 @@ const sheet = (
     label: "Details",
     open: true,
     page,
-    boundary: () => page.body,
+    // The page's box: jsdom lays out nothing, so its body has no size of its own.
+    boundary: () => ({ x: 0, y: 0, width: 1200, height: 900 }),
     overlap: false,
     onInteractOutside: () => {},
     onDismiss: () => {},
@@ -82,6 +83,39 @@ describe("a sheet", () => {
     })
   })
 
+  context("whose row scrolls above its boundary", () => {
+    it("stays whole within the boundary, below its top", async () => {
+      const boundary = () => ({ x: 0, y: 100, width: 1200, height: 600 })
+      let top = 400
+      const scrolled = row(300, 0)
+      scrolled.getBoundingClientRect = () =>
+        DOMRect.fromRect({ x: 300, y: top, width: 200, height: 24 })
+      const view = mount(sheet({ anchor: () => scrolled, anchorKey: "a", boundary }))
+      await settle()
+      expect(placed()).toBe("508px 400px")
+      top = -500
+      view.rerender(sheet({ anchor: () => scrolled, anchorKey: "a", placeKey: "1", boundary }))
+      await settle()
+      expect(placed()).toBe("508px 112px")
+    })
+  })
+
+  context("whose row scrolls below its boundary", () => {
+    it("stays whole within the boundary, above its bottom", async () => {
+      const boundary = () => ({ x: 0, y: 100, width: 1200, height: 600 })
+      let top = 400
+      const scrolled = row(300, 0)
+      scrolled.getBoundingClientRect = () =>
+        DOMRect.fromRect({ x: 300, y: top, width: 200, height: 24 })
+      const view = mount(sheet({ anchor: () => scrolled, anchorKey: "a", boundary }))
+      await settle()
+      top = 1500
+      view.rerender(sheet({ anchor: () => scrolled, anchorKey: "a", placeKey: "1", boundary }))
+      await settle()
+      expect(placed()).toBe("508px 676px")
+    })
+  })
+
   context("anchored anew to another row", () => {
     it("stands beside that row", async () => {
       const rows: Record<string, HTMLElement> = { a: row(300, 400), b: row(300, 100) }
@@ -105,6 +139,46 @@ describe("a sheet", () => {
       await settle()
       expect(page.querySelector(".sheet")?.textContent).toBe("Body")
       expect(document.querySelector(".sheet")).toBeNull()
+    })
+
+    // A window's page whose given part spans 100 to 700 px down, and where the sheet's top
+    // stands once its row has scrolled far above it.
+    const scrolledAbove = async (
+      boundary: (part: HTMLElement) => HTMLElement | null,
+    ): Promise<string | undefined> => {
+      const frame = document.createElement("iframe")
+      document.body.append(frame)
+      mounted.push(() => frame.remove())
+      const page = frame.contentDocument!
+      const part = page.body.appendChild(page.createElement("div"))
+      for (const element of [part, page.body])
+        element.getBoundingClientRect = () =>
+          DOMRect.fromRect({ x: 0, y: 100, width: 1200, height: 600 })
+      let top = 400
+      const anchor = page.body.appendChild(page.createElement("div"))
+      anchor.getBoundingClientRect = () =>
+        DOMRect.fromRect({ x: 300, y: top, width: 200, height: 24 })
+      const there = (placeKey: string) =>
+        sheet(
+          { anchor: () => anchor, anchorKey: "a", placeKey, boundary: () => boundary(part) },
+          page,
+        )
+      const view = mount(there("0"))
+      await settle()
+      top = -500
+      view.rerender(there("1"))
+      await settle()
+      return page
+        .querySelector<HTMLElement>('[data-scope="popover"][data-part="positioner"]')
+        ?.style.getPropertyValue("--y")
+    }
+
+    it("stays within a boundary of that window's own, as its row scrolls above it", async () => {
+      expect(await scrolledAbove((part) => part)).toBe("112px")
+    })
+
+    it("stays within that window's body where it is given no boundary", async () => {
+      expect(await scrolledAbove(() => null)).toBe("112px")
     })
   })
 

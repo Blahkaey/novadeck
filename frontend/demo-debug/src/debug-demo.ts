@@ -33,6 +33,7 @@ import type { BootRehearsals } from "./boot-rehearsal"
 import { chatOfferGroups } from "./chat-offer"
 import { restoreClipboard } from "./clipboard"
 import { createDebugPanel, type DebugPanel } from "./DebugPanel"
+import { demoKeepAwake } from "./desktop/keep-awake"
 import { createDemoPortable, type DemoPortable } from "./desktop/portable"
 import { createDemoProjectWindows } from "./desktop/project-windows"
 import { createDemoSandbox } from "./desktop/sandbox"
@@ -60,6 +61,7 @@ import { modelGroups } from "./models"
 import { murmurGroups } from "./murmur"
 import { newerItemGroups } from "./newer"
 import { notesGroups } from "./notes"
+import { novaGroups } from "./nova"
 import { pageGroups } from "./pages"
 import { panelGroups } from "./panels"
 import { pdfGroups } from "./pdfs"
@@ -295,9 +297,9 @@ export const createDebugDemo = (launch: DemoLaunch): Backend => {
   const installs = createDemoInstalls()
   // On the panel's own agents, which the tour runs one of. The inner demo's tour is the one its
   // player follows, so the panel's actions reach it.
-  const tour = isDemoTour(inner.tour) ? inner.tour : demoTour(states.agents.state, () => latest)
+  const tour = isDemoTour(inner.tour) ? inner.tour : demoTour(() => latest)
   if (isDemoTour(tour)) {
-    tour.follow(states.agents.state, () => latest)
+    tour.follow(() => latest)
     // The lead's command waits in the panel's own approvals, which the person answers there.
     tour.approver(
       (from, command, cwd) =>
@@ -366,6 +368,9 @@ export const createDebugDemo = (launch: DemoLaunch): Backend => {
     ...(launch.uninstall ? { uninstall: createDemoUninstall(launch.uninstall).uninstall } : {}),
     ...windowControlsOf(launch.windowControls),
     showScale: demoShowScale,
+    keepAwake: demoKeepAwake.keepAwake,
+    keepAwakeFor: demoKeepAwake.keepAwakeFor,
+    keepAwakeHolding: demoKeepAwake.keepAwakeHolding,
     pickDirectory: states.pickDirectory,
     ...(inner.moveTerminal ? { moveTerminal: states.moveTerminal(inner.moveTerminal) } : {}),
     ...(inner.conversations ? { conversations: states.chat(inner.conversations) } : {}),
@@ -399,10 +404,13 @@ export const createDebugDemo = (launch: DemoLaunch): Backend => {
           ...modelGroups(inner.companions),
           ...folderViewGroups(inner.companions),
           ...babciaGroups(babciaCuesOf(inner)),
-          ...launchGroups(launchCuesOf(inner)),
+          ...launchGroups(launchCuesOf(inner), () => launch.rehearsals.rehearse({ reboot: true })),
           ...doorbellGroups(inner.messages),
           ...messageGroups(inner.messages),
-          ...murmurGroups(isDemoMurmur(inner.murmur) ? inner.murmur : undefined),
+          ...murmurGroups(
+            isDemoMurmur(inner.murmur) ? inner.murmur : undefined,
+            inner.murmurSwitch,
+          ),
           ...voiceGroups(isDemoVoice(inner.voice) ? inner.voice : undefined),
           ...historyGroups(inner.history),
           ...notesGroups(launch, inner.notes),
@@ -410,6 +418,7 @@ export const createDebugDemo = (launch: DemoLaunch): Backend => {
           ...fileEditingGroups(isDemoFiles(inner.files) ? inner.files : undefined),
           ...worksGroups(inner.works),
           ...forgesGroups(launch, inner),
+          ...novaGroups(inner),
         ],
       },
       dispatch: () => sink?.dispatch,

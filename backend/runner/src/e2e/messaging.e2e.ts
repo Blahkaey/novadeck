@@ -11,9 +11,10 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Harness } from "@novadeck/harness-core/harness"
 
-import { harnesses } from "../harnesses/registry.js"
+import { harnesses, messagingOf } from "../harnesses/registry.js"
 import { setups } from "./agents/index.js"
 import { describe, e2e, expect, gated, supported } from "./fixture.js"
+import { installHarness } from "./install.js"
 import { asked, gate, latest, tool } from "./model/script.js"
 import {
   deliveries,
@@ -74,7 +75,7 @@ for (const setup of setups) {
     it("starts straight at its prompt, which Novadeck sees as Ready", async ({ e2e: run }) => {
       // Ready is Novadeck's word that the agent's own empty prompt shows, past any trust,
       // onboarding, sign-in, key, update or hooks screen, each harness telling it its own
-      // way (docs/agent-messaging.md, "States").
+      // way (dev-docs/agent-messaging.md, "States").
       const t1 = await start(run, setup)
 
       // Only the screen shows that it is the harness's own first screen.
@@ -112,7 +113,7 @@ for (const setup of setups) {
     })
 
     // Linux and macOS only: on Windows an agent starts the relay of the build that connected
-    // it, as docs/development.md says, so a later connect by another build is that build's server.
+    // it, as dev-docs/development.md says, so a later connect by another build is that build's server.
     const unlessWindows = process.platform === "win32" ? it.skip : it
     gated(unlessWindows, lacking(setup, "pluginCopy"))(
       "reaches its own Novadeck's MCP server when another build connected it last",
@@ -338,10 +339,14 @@ for (const setup of setups) {
       const ids = read.flatMap((one) => one.ids)
       expect(ids.filter((id) => id === second)).toHaveLength(1)
       expect(ids.filter((id) => id === first)).toHaveLength(1)
-      // Where the harness keeps what its hooks print, the note came in full once and the
-      // later delivery only points to it, with its own marks; elsewhere, as where a prompt's
-      // injection lasts one call, every delivery carries it in full.
-      expect(pointsBack(read.at(-1)!)).toBe(setup.keepsHookText)
+      // Where the harness keeps what its hooks print and tells of a compaction, the note came
+      // in full once and the later delivery only points to it, with its own marks; elsewhere,
+      // as where a prompt's injection lasts one call or no hook tells of a compaction
+      // (Antigravity's), every delivery carries it in full.
+      const { version } = await installHarness(setup.agent)
+      expect(pointsBack(read.at(-1)!)).toBe(
+        messagingOf(setup.agent, version).lasting.includes("prompt"),
+      )
       await t1.until("Noted.")
     })
 

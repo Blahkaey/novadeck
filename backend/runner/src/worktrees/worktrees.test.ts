@@ -14,6 +14,8 @@ import {
 import { tmpdir } from "node:os"
 import { basename, join, relative } from "node:path"
 
+import { vi } from "vitest"
+
 import { git as realGit } from "../checkouts/git.js"
 import { describe, expect, it as base } from "../test.js"
 import { withOrigin } from "../testing/origin.js"
@@ -84,6 +86,7 @@ const it = base.extend<{ fx: Fixture }>({
 
 const open = (f: Fixture, branch: string, extra: object = {}, terminalId = "t1") =>
   f.worktrees.open({
+    title: "Some work",
     projectId: f.project,
     terminalId,
     cwd: f.repo,
@@ -120,6 +123,19 @@ describe("opening a worktree", () => {
     })
   })
 
+  it("gives it the checkout's ignored .env files, and says so", async ({ fx: f }) => {
+    writeFileSync(join(f.repo, ".gitignore"), ".env\n")
+    git(f.repo, "add", ".gitignore")
+    git(f.repo, "commit", "--quiet", "-m", "ignore")
+    writeFileSync(join(f.repo, ".env"), "SECRET=1\n")
+    const opened = await open(f, "feat/env")
+    if (!opened.ok) throw new Error(opened.reason)
+    expect(opened.included).toEqual({ from: f.repo, by: "default", copied: [".env"], failed: [] })
+    expect(readFileSync(join(opened.path, ".env"), "utf8")).toBe("SECRET=1\n")
+    // Ignored, it is nothing the worktree holds: a merged one still goes without a keep.
+    expect(git(opened.path, "status", "--porcelain")).toBe("")
+  })
+
   it("starts from `from` and takes the group it is given", async ({ fx: f }) => {
     writeFileSync(join(f.repo, "b.txt"), "b\n")
     git(f.repo, "add", "-A")
@@ -140,6 +156,16 @@ describe("opening a worktree", () => {
     if (!opened.ok) throw new Error(opened.reason)
     expect(opened.existing).toBe(true)
     expect(git(opened.path, "branch", "--show-current")).toBe("side")
+  })
+
+  it("gives an existing branch the title it is opened with, in place of the one it had", async ({
+    fx: f,
+  }) => {
+    git(f.repo, "branch", "titled")
+    git(f.repo, "config", "branch.titled.novadeckTitle", "Before")
+    const opened = await open(f, "titled", { title: "After" })
+    expect(opened).toMatchObject({ ok: true, existing: true, title: "After" })
+    expect(git(f.repo, "config", "--get", "branch.titled.novadeckTitle")).toBe("After")
   })
 
   // A fetcher that records the fetches it runs, which `every` makes due always when 0.
@@ -202,6 +228,7 @@ describe("opening a worktree", () => {
     await fetcher.fetchNow([join(origin.repo, ".git")])
     await fetcher.idle()
     const opened = await worktrees.open({
+      title: "Some work",
       projectId: "p2",
       terminalId: "t1",
       cwd: origin.repo,
@@ -225,6 +252,7 @@ describe("opening a worktree", () => {
     const pushed = origin.branch("feat")
     const { worktrees } = recording(resources, f)
     const opened = await worktrees.open({
+      title: "Some work",
       projectId: "p2",
       terminalId: "t1",
       cwd: origin.repo,
@@ -257,6 +285,7 @@ describe("opening a worktree", () => {
     const head = git(origin.repo, "rev-parse", "HEAD")
     const { worktrees } = recording(resources, f)
     const opened = await worktrees.open({
+      title: "Some work",
       projectId: "p2",
       terminalId: "t1",
       cwd: origin.repo,
@@ -280,6 +309,7 @@ describe("opening a worktree", () => {
     git(origin.repo, "remote", "set-url", "origin", join(f.other, "gone.git"))
     const { worktrees } = recording(resources, f)
     const opened = await worktrees.open({
+      title: "Some work",
       projectId: "p2",
       terminalId: "t1",
       cwd: origin.repo,
@@ -295,6 +325,7 @@ describe("opening a worktree", () => {
     await f.store.createProject({ id: "p2", name: "Q", cwd: origin.repo })
     const { fetches, worktrees } = recording(resources, f)
     const opened = await worktrees.open({
+      title: "Some work",
       projectId: "p2",
       terminalId: "t1",
       cwd: origin.repo,
@@ -315,6 +346,7 @@ describe("opening a worktree", () => {
     const head = git(origin.repo, "rev-parse", "HEAD")
     const { worktrees } = recording(resources, f)
     const given = await worktrees.open({
+      title: "Some work",
       projectId: "p2",
       terminalId: "t1",
       cwd: origin.repo,
@@ -339,6 +371,7 @@ describe("opening a worktree", () => {
       const { fetches, fetcher, worktrees } = recording(resources, f, 400)
       const started = Date.now()
       const opened = await worktrees.open({
+        title: "Some work",
         projectId: "p2",
         terminalId: "t1",
         cwd: origin.repo,
@@ -389,6 +422,55 @@ describe("opening a worktree", () => {
     expect(fetcher.fetchedAt(common)).toBeUndefined()
   })
 
+  it("fetches and moves the checkout of a repository of an open project that has no worktree", async ({
+    resources,
+    fx: f,
+  }) => {
+    const origin = withOrigin((cleanup) => resources.defer(cleanup))
+    const common = join(origin.repo, ".git")
+    const { fetches, fetcher } = recordingFetcher(resources, 0)
+    const worktrees = new Worktrees(f.store, {
+      exists: (id) => f.live.has(id),
+      root: f.root,
+      cleanup: { fetcher },
+      followed: () => Promise.resolve([common]),
+    })
+    resources.defer(() => void worktrees.stop())
+    const landed = origin.land("b.txt")
+    await worktrees.tidy(true)
+    expect(fetches).toHaveLength(1)
+    await fetcher.idle()
+    expect(git(origin.repo, "rev-parse", "HEAD")).toBe(landed)
+  })
+
+  it("fetches a repository whose pull request merged, moving its checkout only where the sweep would", async ({
+    resources,
+    fx: f,
+  }) => {
+    const origin = withOrigin((cleanup) => resources.defer(cleanup))
+    const common = join(origin.repo, ".git")
+    let followed: string[] = []
+    const { fetches, fetcher } = recordingFetcher(resources, 0)
+    const worktrees = new Worktrees(f.store, {
+      exists: (id) => f.live.has(id),
+      root: f.root,
+      cleanup: { fetcher },
+      followed: () => Promise.resolve(followed),
+    })
+    resources.defer(() => void worktrees.stop())
+    const before = git(origin.repo, "rev-parse", "HEAD")
+    origin.land("b.txt")
+    await worktrees.fetchMerged(common)
+    await fetcher.idle()
+    expect(fetches).toHaveLength(1)
+    expect(git(origin.repo, "rev-parse", "HEAD")).toBe(before)
+    followed = [common]
+    const landed = origin.land("c.txt")
+    await worktrees.fetchMerged(common)
+    await fetcher.idle()
+    expect(git(origin.repo, "rev-parse", "HEAD")).toBe(landed)
+  })
+
   it("moves the checkout of a repository that also has a tracked worktree, on the schedule", async ({
     resources,
     fx: f,
@@ -405,6 +487,7 @@ describe("opening a worktree", () => {
     })
     resources.defer(() => void worktrees.stop())
     const opened = await worktrees.open({
+      title: "Some work",
       projectId: "p2",
       terminalId: "t1",
       cwd: origin.repo,
@@ -416,6 +499,76 @@ describe("opening a worktree", () => {
     await worktrees.tidy(true)
     await fetcher.idle()
     expect(git(origin.repo, "rev-parse", "HEAD")).toBe(landed)
+  })
+
+  it("fetches but moves nothing while Keep main current is off, tracked worktrees working as ever", async ({
+    resources,
+    fx: f,
+  }) => {
+    const origin = withOrigin((cleanup) => resources.defer(cleanup))
+    await f.store.createProject({ id: "p2", name: "Q", cwd: origin.repo })
+    const common = join(origin.repo, ".git")
+    const keep = { on: false }
+    const worktrees = new Worktrees(f.store, {
+      exists: (id) => f.live.has(id),
+      root: f.root,
+      followed: () => Promise.resolve([common]),
+      keepMain: () => keep.on,
+    })
+    resources.defer(() => void worktrees.stop())
+    const opened = await worktrees.open({
+      title: "Some work",
+      projectId: "p2",
+      terminalId: "t1",
+      cwd: origin.repo,
+      branch: "feat/x",
+      from: "main",
+    })
+    if (!opened.ok) throw new Error(opened.reason)
+    const before = git(origin.repo, "rev-parse", "HEAD")
+    const landed = origin.land("c.txt")
+    await worktrees.tidy(true)
+    expect(worktrees.fetchedAt(common)).toBeTypeOf("number")
+    expect(git(origin.repo, "rev-parse", "origin/main")).toBe(landed)
+    // Off, a fetch is never followed: the checkout and its main stay, now and after a pause.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(git(origin.repo, "rev-parse", "HEAD")).toBe(before)
+    // A new worktree still starts from the fetched origin/main.
+    const next = await worktrees.open({
+      title: "More work",
+      projectId: "p2",
+      terminalId: "t1",
+      cwd: origin.repo,
+      branch: "feat/y",
+    })
+    if (!next.ok) throw new Error(next.reason)
+    expect(git(next.path, "rev-parse", "HEAD")).toBe(landed)
+    // On again, the next fetch moves the checkout.
+    keep.on = true
+    const later = origin.land("d.txt")
+    await worktrees.fetchMerged(common)
+    await vi.waitFor(() => expect(git(origin.repo, "rev-parse", "HEAD")).toBe(later))
+  })
+
+  it("moves the local main of a repository whose checkout is on another branch, with no worktrees", async ({
+    resources,
+    fx: f,
+  }) => {
+    const origin = withOrigin((cleanup) => resources.defer(cleanup))
+    const common = join(origin.repo, ".git")
+    const worktrees = new Worktrees(f.store, {
+      exists: (id) => f.live.has(id),
+      root: f.root,
+      followed: () => Promise.resolve([common]),
+      keepMain: () => true,
+    })
+    resources.defer(() => void worktrees.stop())
+    git(origin.repo, "checkout", "--quiet", "-b", "feature")
+    const head = git(origin.repo, "rev-parse", "HEAD")
+    const landed = origin.land("b.txt")
+    await worktrees.tidy(true)
+    await vi.waitFor(() => expect(git(origin.repo, "rev-parse", "refs/heads/main")).toBe(landed))
+    expect(git(origin.repo, "rev-parse", "HEAD")).toBe(head)
   })
 
   it("keeps the state of a repository whose fetch is under way when a look forgets the rest", async ({
@@ -459,6 +612,7 @@ describe("opening a worktree", () => {
     origin.land("c.txt")
     git(origin.repo, "remote", "set-url", "origin", join(f.root, "nowhere.git"))
     const opened = await f.worktrees.open({
+      title: "Some work",
       projectId: "p2",
       terminalId: "t1",
       cwd: origin.repo,
@@ -476,6 +630,7 @@ describe("opening a worktree", () => {
     await f.store.createProject({ id: "p2", name: "Q", cwd: origin.repo })
     const from = async (branch: string) => {
       const opened = await f.worktrees.open({
+        title: "Some work",
         projectId: "p2",
         terminalId: "t1",
         cwd: origin.repo,
@@ -513,6 +668,7 @@ describe("opening a worktree", () => {
   }) => {
     mkdirSync(join(f.repo, "src"))
     const opened = await f.worktrees.open({
+      title: "Some work",
       projectId: f.project,
       terminalId: "t1",
       cwd: f.repo,
@@ -521,6 +677,7 @@ describe("opening a worktree", () => {
     })
     expect(opened).toMatchObject({ ok: true })
     const nowhere = await f.worktrees.open({
+      title: "Some work",
       projectId: f.project,
       terminalId: "t1",
       cwd: f.other,
@@ -545,6 +702,7 @@ describe("opening a worktree", () => {
     const elsewhere = repository(temporary({ defer: () => {} }, "wt-twin"), "api")
     expect(await open(f, "one", { group: "g" })).toMatchObject({ ok: true })
     const twin = await f.worktrees.open({
+      title: "Some work",
       projectId: f.project,
       terminalId: "t1",
       cwd: elsewhere,
@@ -576,6 +734,25 @@ describe("taking a worktree", () => {
       branch: "scripted",
       base: git(f.repo, "rev-parse", "HEAD"),
     })
+    expect(taken).not.toHaveProperty("title")
+  })
+
+  it("titles one some other tool made as it records it, where a title is given", async ({
+    fx: f,
+  }) => {
+    const path = join(f.other, "made-titled")
+    git(f.repo, "worktree", "add", "-b", "scripted-titled", path)
+    const taken = await f.worktrees.take({
+      projectId: f.project,
+      terminalId: "t1",
+      cwd: f.repo,
+      path,
+      title: "Scripted work",
+    })
+    expect(taken).toMatchObject({ ok: true, branch: "scripted-titled", title: "Scripted work" })
+    expect(git(f.repo, "config", "--get", "branch.scripted-titled.novadeckTitle")).toBe(
+      "Scripted work",
+    )
   })
 
   it("refuses the main checkout, a folder in no repository, and a detached worktree", async ({
@@ -1396,6 +1573,7 @@ describe("a folder that is in no git repository", () => {
     const plain = join(f.other, "notes")
     mkdirSync(plain)
     const opened = await f.worktrees.open({
+      title: "Some work",
       projectId: f.project,
       terminalId: "t1",
       cwd: plain,
@@ -1426,6 +1604,7 @@ describe("a folder that is in no git repository", () => {
     mkdirSync(broken)
     writeFileSync(join(broken, ".git"), "gitdir: /nowhere/at/all\n")
     const opened = await f.worktrees.open({
+      title: "Some work",
       projectId: f.project,
       terminalId: "t1",
       cwd: broken,
@@ -1437,6 +1616,7 @@ describe("a folder that is in no git repository", () => {
     })
     expect(opened.ok ? "" : opened.reason).not.toContain("changed in place")
     const typo = await f.worktrees.open({
+      title: "Some work",
       projectId: f.project,
       terminalId: "t1",
       cwd: f.repo,
@@ -1528,6 +1708,7 @@ describe("a worktree's home", () => {
     git(lead.path, "add", "-A")
     git(lead.path, "commit", "--quiet", "-m", "lead")
     const mate = await f.worktrees.open({
+      title: "Some work",
       projectId: f.project,
       terminalId: "t2",
       cwd: lead.path,

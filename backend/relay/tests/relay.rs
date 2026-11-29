@@ -406,7 +406,7 @@ fn a_status_line_keeps_ignoring_a_signal_its_relay_was_started_ignoring() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// opencode's plugin's report of a tool call, as its PreToolUse hook is sent it.
+/// A hook-gated harness's plugin's report of a tool call (opencode's, pi's), as its PreToolUse hook is sent it.
 fn opencode_tool(tool: &str, input: serde_json::Value) -> String {
     serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input })
         .to_string()
@@ -417,22 +417,32 @@ fn gated_config(dir: &Path) -> PathBuf {
     let path = dir.join("relay.json");
     let config = serde_json::json!({
         "gate": true,
-        "asks": { "opencode": ["Stop", "PreToolUse", "PermissionRequest"] },
+        "asks": {
+            "opencode": ["Stop", "PreToolUse", "PermissionRequest"],
+            "pi": ["Stop", "PreToolUse"],
+        },
     });
     std::fs::write(&path, config.to_string()).unwrap();
     path
 }
 
 #[test]
-fn refuses_what_looks_like_shipping_to_opencode_where_it_has_no_runner_and_leaves_the_rest() {
-    let dir = scratch("opencode-gate");
+fn refuses_what_looks_like_shipping_to_a_hook_gated_harness_where_it_has_no_runner_and_leaves_the_rest()
+ {
+    for agent in ["opencode", "pi"] {
+        refuses_shipping_to(agent);
+    }
+}
+
+fn refuses_shipping_to(agent: &str) {
+    let dir = scratch(&format!("{agent}-gate"));
     let config = gated_config(&dir);
     let hook = |command: &str| {
         let mut hook = relay(&[
             "hook",
             "--config",
             config.to_str().unwrap(),
-            "opencode",
+            agent,
             "PreToolUse",
         ])
         .stdin(Stdio::piped())
@@ -447,7 +457,7 @@ fn refuses_what_looks_like_shipping_to_opencode_where_it_has_no_runner_and_leave
             .unwrap();
         String::from_utf8_lossy(&hook.wait_with_output().unwrap().stdout).into_owned()
     };
-    // opencode's default runs a command its hook says nothing about, so these are refused.
+    // Neither opencode's default nor pi runs a dialog behind a hook that says nothing, so these are refused.
     for command in [
         "git push origin main",
         "git push -f origin main",
@@ -514,4 +524,102 @@ fn gives_only_opencodes_shell_calls_the_long_limit_while_the_runner_hangs() {
     let printed: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&bash.stdout).trim()).unwrap();
     assert_eq!(printed["decision"], "deny");
+}
+
+/// A fetch through a runner that answers `lines`, then ends: what the relay printed on
+/// stdout and stderr, whether it succeeded, and the first line the runner read.
+#[cfg(unix)]
+fn fetched(name: &str, lines: &[&str]) -> (String, String, bool, String) {
+    let runner = runner::Runner::new(name);
+    let fetch = runner
+        .relay(&["fetch", "nova"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut stream, hello) = runner.accept();
+    for line in lines {
+        stream.write_all(format!("{line}\n").as_bytes()).unwrap();
+    }
+    drop(stream);
+    let output = fetch.wait_with_output().unwrap();
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.success(),
+        hello,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn fetches_through_the_runner_showing_its_progress() {
+    let (stdout, stderr, ok, hello) = fetched(
+        "fetch-ready",
+        &[
+            r#"{"progress":"Downloading pi 1.6.0: 1.0 of 59.0 MB (1%)"}"#,
+            r#"{"progress":"Unpacking pi 1.6.0"}"#,
+            r#"{"ready":true}"#,
+        ],
+    );
+    assert!(ok);
+    assert!(hello.contains(r#""kind":"fetch""#), "{hello}");
+    assert!(hello.contains(r#""name":"nova""#), "{hello}");
+    assert!(hello.contains(r#""terminalId":"t1""#), "{hello}");
+    assert_eq!(stdout, "");
+    // Not a terminal: one line under the other.
+    assert_eq!(
+        stderr,
+        "Downloading pi 1.6.0: 1.0 of 59.0 MB (1%)\nUnpacking pi 1.6.0\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn prints_the_variables_the_runner_gives_its_agent_and_only_plain_ones() {
+    let (stdout, _, ok, _) = fetched(
+        "fetch-env",
+        &[
+            r#"{"ready":true,"env":{"NOVADECK_NOVA_BASE_URL":"https://novadeck.dev/nova/v1","NOVADECK_NOVA_KEY":"ndt_a-B_1","EVIL":"x; rm -rf ~"}}"#,
+        ],
+    );
+    assert!(ok);
+    assert_eq!(
+        stdout,
+        "NOVADECK_NOVA_BASE_URL=https://novadeck.dev/nova/v1\nNOVADECK_NOVA_KEY=ndt_a-B_1\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fails_with_the_runners_reason_or_its_own() {
+    let (_, stderr, ok, _) = fetched(
+        "fetch-failed",
+        &[r#"{"error":"Could not reach github.com. Check the connection."}"#],
+    );
+    assert!(!ok);
+    assert_eq!(
+        stderr,
+        "Novadeck couldn't get Nova: Could not reach github.com. Check the connection.\n"
+    );
+    // The runner went away before it said either.
+    let (_, stderr, ok, _) = fetched("fetch-gone", &[r#"{"progress":"Unpacking pi 1.6.0"}"#]);
+    assert!(!ok);
+    assert!(
+        stderr.ends_with(
+            "Novadeck couldn't get Nova: Novadeck stopped answering while it fetched it.\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn fetches_nothing_outside_a_novadeck_terminal() {
+    let output = relay(&["fetch", "nova"]).output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Nova starts only in a Novadeck terminal.\n"
+    );
 }

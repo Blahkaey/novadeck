@@ -6,6 +6,8 @@ import { WireError } from "@novadeck/wire"
 import { describe, expect, it } from "./test"
 import { scripted } from "./testing/scripted"
 
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
+
 describe("the transcript setting", () => {
   it("shows what the runner said, and changes it there", async () => {
     const app = scripted({ shown: [] })
@@ -123,6 +125,93 @@ describe("the shipping gate setting", () => {
   })
 })
 
+describe("the Nova setting", () => {
+  it("isn't offered by a runner from before it (revision 15), which reports no switch", () => {
+    const app = scripted({ shown: [] })
+    expect(app.backend.nova).toBeUndefined()
+    app.stop()
+  })
+
+  it("shows what the runner said, and changes it there, a retry as on again", async () => {
+    const app = scripted({ shown: [], nova: false })
+    const { enabled, fetch, set } = app.backend.nova!
+    expect(enabled.getSnapshot()).toBe(false)
+    expect(fetch.getSnapshot()).toEqual({ state: "off" })
+    set(true)
+    expect(enabled.getSnapshot()).toBe(true)
+    set(true)
+    await app.idle()
+    expect(app.of("settings")).toEqual([{ nova: true }, { nova: true }])
+    app.stop()
+  })
+
+  it("goes back when the runner could not change it", async () => {
+    const app = scripted({
+      shown: [],
+      nova: false,
+      saveSettings: () => Promise.reject(new WireError("DISCONNECTED")),
+    })
+    const { enabled, set } = app.backend.nova!
+    set(true)
+    await app.idle()
+    expect(enabled.getSnapshot()).toBe(false)
+    app.stop()
+  })
+})
+
+describe("the tour", () => {
+  it("isn't offered by a runner without Nova's switch (before revision 26)", () => {
+    const app = scripted({ shown: [], tour: true })
+    expect(app.backend.tour).toBeUndefined()
+    app.stop()
+  })
+
+  it("isn't offered by a runner without a tour", () => {
+    const app = scripted({ shown: [], nova: true })
+    expect(app.backend.tour).toBeUndefined()
+    app.stop()
+  })
+
+  it("is offered with Nova's switch, and follows Nova's download", () => {
+    const app = scripted({ shown: [], nova: false, tour: true })
+    expect(app.backend.tour!.agent).toBe(app.backend.nova!.fetch)
+    expect(app.backend.tour!.agent.getSnapshot()).toEqual({ state: "off" })
+    app.stop()
+  })
+})
+
+describe("Murmur's Experimental switch", () => {
+  it("isn't offered by a runner from before it (revision 19), which reports no switch", () => {
+    const app = scripted({ shown: [] })
+    expect(app.backend.murmurSwitch).toBeUndefined()
+    app.stop()
+  })
+
+  it("shows what the runner said, and changes it there", async () => {
+    const app = scripted({ shown: [], murmur: false })
+    const { enabled, set } = app.backend.murmurSwitch!
+    expect(enabled.getSnapshot()).toBe(false)
+    set(true)
+    expect(enabled.getSnapshot()).toBe(true)
+    await app.idle()
+    expect(app.of("settings")).toEqual([{ murmur: true }])
+    app.stop()
+  })
+
+  it("goes back when the runner could not change it", async () => {
+    const app = scripted({
+      shown: [],
+      murmur: false,
+      saveSettings: () => Promise.reject(new WireError("DISCONNECTED")),
+    })
+    const { enabled, set } = app.backend.murmurSwitch!
+    set(true)
+    await app.idle()
+    expect(enabled.getSnapshot()).toBe(false)
+    app.stop()
+  })
+})
+
 describe("the agents' mode setting", () => {
   it("shows what the runner said, and changes it there", async () => {
     const app = scripted({ shown: [] })
@@ -153,11 +242,11 @@ describe("the agent worktrees setting", () => {
   it("shows what the runner said, and changes it there", async () => {
     const app = scripted({ shown: [] })
     const worktrees = app.backend.worktrees!
-    expect(worktrees.enabled.getSnapshot()).toBe(false)
-    worktrees.set(true)
     expect(worktrees.enabled.getSnapshot()).toBe(true)
+    worktrees.set(false)
+    expect(worktrees.enabled.getSnapshot()).toBe(false)
     await app.idle()
-    expect(app.of("settings")).toEqual([{ worktrees: true }])
+    expect(app.of("settings")).toEqual([{ worktrees: false }])
     app.stop()
   })
 
@@ -167,10 +256,10 @@ describe("the agent worktrees setting", () => {
       saveSettings: () => Promise.reject(new WireError("DISCONNECTED")),
     })
     const { enabled, set } = app.backend.worktrees!
-    set(true)
-    expect(enabled.getSnapshot()).toBe(true)
-    await app.idle()
+    set(false)
     expect(enabled.getSnapshot()).toBe(false)
+    await app.idle()
+    expect(enabled.getSnapshot()).toBe(true)
     app.stop()
   })
 })
@@ -253,6 +342,50 @@ describe("the agent switches", () => {
       { agent: "opencode", available: true, connected: true, busy: false },
       { agent: "agy", available: true, connected: true, limited: "own-status-line", busy: false },
     ])
+    app.stop()
+  })
+
+  it("follow the runner's word of each agent's connection, a change under way left as it is", async () => {
+    let answer: (result: unknown) => void = () => {}
+    const app = scripted({
+      shown: [],
+      follows: true,
+      connect: () => new Promise((resolve) => (answer = resolve)),
+    })
+    const agents = app.backend.agents!
+    app.agentChanges.push([
+      { agent: "claude", available: true, connected: false, lost: true },
+      { agent: "agy", available: true, connected: true },
+    ])
+    await settled()
+    expect(agents.state.getSnapshot()).toEqual([
+      { agent: "claude", available: true, connected: false, lost: true, busy: false },
+      { agent: "agy", available: true, connected: true, busy: false },
+    ])
+    // The person's own change reports its own result, whatever the watch says meanwhile.
+    agents.set("claude", true)
+    app.agentChanges.push([
+      { agent: "claude", available: true, connected: false, lost: true },
+      { agent: "agy", available: true, connected: true },
+    ])
+    await settled()
+    expect(agents.state.getSnapshot()[0]).toMatchObject({ busy: true, lost: true })
+    answer({ agent: "claude", available: true, connected: true })
+    await app.idle()
+    expect(agents.state.getSnapshot()[0]).toEqual({
+      agent: "claude",
+      available: true,
+      connected: true,
+      busy: false,
+    })
+    app.stop()
+  })
+
+  it("show no watch from a runner that does not offer one", async () => {
+    const app = scripted({ shown: [] })
+    app.agentChanges.push([{ agent: "claude", available: true, connected: true }])
+    await settled()
+    expect(app.backend.agents!.state.getSnapshot()[0]).toMatchObject({ connected: false })
     app.stop()
   })
 
@@ -438,6 +571,26 @@ describe("the forge switches", () => {
     expect(forges.state.getSnapshot()[0]?.hosts).toEqual([
       { host: "github.com", state: "signed-in" },
     ])
+    app.stop()
+  })
+})
+
+describe("the Keep main current setting", () => {
+  it("isn't offered by a runner from before it (revision 23)", () => {
+    const app = scripted({ shown: [] })
+    expect(app.backend.keepMain).toBeUndefined()
+    app.stop()
+  })
+
+  it("shows what the runner said, and changes it there, apart from the worktrees switch", async () => {
+    const app = scripted({ shown: [], keepMain: true })
+    const { enabled, set } = app.backend.keepMain!
+    expect(enabled.getSnapshot()).toBe(true)
+    set(false)
+    expect(enabled.getSnapshot()).toBe(false)
+    expect(app.backend.worktrees!.enabled.getSnapshot()).toBe(true)
+    await app.idle()
+    expect(app.of("settings")).toEqual([{ keepMain: false }])
     app.stop()
   })
 })

@@ -1,10 +1,11 @@
-import type { PullRequest } from "@novadeck/core/forges"
+import type { PullRequest, PullRequestCheck } from "@novadeck/core/forges"
 import type { Backend, TerminalKey } from "@novadeck/core/port"
 import type { WorkspaceSeed } from "@novadeck/core/seed"
 import { createStore, type Store } from "@novadeck/core/store"
 import type { Workspace } from "@novadeck/core/types"
 import {
   madeOne,
+  type OriginFailing,
   type Work,
   type WorkConflict,
   type WorkFile,
@@ -67,8 +68,13 @@ export type WorkPlan = {
   readonly terminal: string | null
   // Its branch; the owner's title as a branch when left out.
   readonly branch?: string
+  // Its title, as its agent gave it; the owner's title when left out, none for a worktree
+  // with no owner (one made by hand).
+  readonly title?: string
   // How long ago it first differed from main.
   readonly minutesAgo: number
+  // How long ago it last changed; as long ago as it first differed when left out.
+  readonly changedMinutesAgo?: number
   // How long ago its repository's origin was last fetched, so main is that old; left out: never.
   readonly fetchedMinutesAgo?: number
   // None: the worktree differs from nothing, so closing it asks no question.
@@ -78,34 +84,72 @@ export type WorkPlan = {
   readonly conflicts?: readonly string[]
   // The owner's agent is mid-turn in it, so its trash button waits.
   readonly working?: true
-  // Its pull request on the forge, as the row's mark shows it, and how its checks stand where
-  // it is open (none ran when left out).
+  // Its pull request on the forge, as the row's mark shows it, and how its checks and review
+  // stand where it is open (none ran, and none asked for, when left out).
   readonly pullRequest?: {
     readonly number: number
     readonly state: PullRequest["state"]
     readonly ci?: PullRequest["ci"]
+    readonly review?: PullRequest["review"]
   }
   // How many paths hold changes not committed: as many as the plan has files, or none for a
   // merged one, when left out.
   readonly uncommitted?: number
   // How many of its commits no remote holds; none when left out.
   readonly unpushed?: number
+  // The branch it heads to instead of main, as a worktree a lead opened for a teammate does:
+  // its pull request targets it too, and the row hangs under the worktree whose branch it is.
+  readonly home?: string
 }
 
-// A pull request of the demo's: its page is on the forge's host, which no one opens.
-// Only an open one (or a draft) has checks: none ran when `ci` is left out.
+// The checks of a demo pull request whose checks stand so, one by one: the same four pipelines,
+// each as far along as `ci` says.
+const demoChecks: Readonly<
+  Record<NonNullable<PullRequest["ci"]>, readonly PullRequestCheck[] | undefined>
+> = {
+  none: undefined,
+  passed: [
+    { name: "lint", state: "passed" },
+    { name: "typecheck", state: "passed" },
+    { name: "test (linux)", state: "passed" },
+    { name: "test (macos)", state: "passed" },
+  ],
+  running: [
+    { name: "lint", state: "passed" },
+    { name: "typecheck", state: "passed" },
+    { name: "test (linux)", state: "running" },
+    { name: "test (macos)", state: "waiting" },
+  ],
+  failing: [
+    { name: "lint", state: "passed" },
+    { name: "typecheck", state: "passed" },
+    { name: "test (linux)", state: "failed" },
+    { name: "test (macos)", state: "passed" },
+  ],
+}
+
+// A pull request of the demo's: its page is on the forge's host, which no one opens. It
+// targets main. Only an open one (or a draft) has checks and a review: none ran when `ci` is
+// left out, and none was asked for when `review` is.
 export const demoPullRequest = (
   number: number,
   state: PullRequest["state"],
   title = `Change ${number}`,
   ci: NonNullable<PullRequest["ci"]> = "none",
-): PullRequest => ({
-  number,
-  state,
-  title,
-  url: `https://github.com/novadeck-demo/storefront/pull/${number}`,
-  ...((state === "open" || state === "draft") && { ci }),
-})
+  review: NonNullable<PullRequest["review"]> = "none",
+): PullRequest => {
+  const open = state === "open" || state === "draft"
+  const checks = open ? demoChecks[ci] : undefined
+  return {
+    number,
+    state,
+    title,
+    url: `https://github.com/novadeck-demo/storefront/pull/${number}`,
+    base: "main",
+    ...(open && { ci, review }),
+    ...(checks && { checks }),
+  }
+}
 
 // Whether closing a work leaves nothing that lives only there, by the runner's rule: merged with
 // nothing uncommitted, or its pull request closed with nothing uncommitted or unpushed; never
@@ -165,6 +209,63 @@ const slug = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]+/g,
 export const worktreeRoot = (project: string, group: string): string =>
   `~/.novadeck/worktrees/${project}/${slug(group)}/${project}`
 
+// The work a plan describes, in the worktree `at` names.
+const workOfPlan = (
+  plan: Omit<WorkPlan, "project" | "terminal"> & { readonly terminal?: string | null },
+  at: {
+    readonly projectId: string
+    readonly terminalId: string | null
+    readonly branch: string
+    readonly root: string
+  },
+  conflicts: readonly WorkConflict[],
+  now: number,
+): Work =>
+  standing(
+    summed(
+      {
+        root: at.root,
+        terminalId: at.terminalId,
+        projectId: at.projectId,
+        working: plan.working === true,
+        branch: at.branch,
+        base: plan.home ? `origin/${plan.home}` : "main",
+        ...(plan.home && { home: plan.home }),
+        ...((plan.title ?? plan.terminal) != null && { title: plan.title ?? plan.terminal! }),
+        changedAt: now - (plan.changedMinutesAgo ?? plan.minutesAgo) * minute,
+        ...(plan.fetchedMinutesAgo !== undefined && {
+          fetchedAt: now - plan.fetchedMinutesAgo * minute,
+        }),
+        firstSeenAt: now - plan.minutesAgo * minute,
+        merged: plan.merged === true,
+        added: 0,
+        removed: 0,
+        unreadAdded: 0,
+        unreadRemoved: 0,
+        files: [],
+        truncated: false,
+        folder: { repo: "", project: "" },
+        conflicts: [...conflicts],
+        uncommitted: plan.uncommitted ?? (plan.merged ? 0 : plan.files.length),
+        unpushed: plan.unpushed ?? 0,
+        ...(plan.pullRequest && {
+          pullRequest: {
+            ...demoPullRequest(
+              plan.pullRequest.number,
+              plan.pullRequest.state,
+              undefined,
+              plan.pullRequest.ci,
+              plan.pullRequest.review,
+            ),
+            // Opened from its home, it targets it.
+            ...(plan.home && { base: plan.home }),
+          },
+        }),
+      },
+      plan.files.map((file) => fileOf(file, now - plan.minutesAgo * minute)),
+    ),
+  )
+
 // The works a demo opens with, from its plans and its own seed. A plan that names a project
 // or terminal the seed lacks has no work; a conflict between two works is on both.
 export const worksFromPlans = (
@@ -215,20 +316,194 @@ export const worksFromPlans = (
         terminalId: other.terminalId,
       })),
     ]
-    return standing(
+    return workOfPlan(plan, at, conflicts, now)
+  })
+}
+
+// ---- Every row state at once ----
+
+// The checks of a gallery pull request, by how many stand each way: passed, running, failed,
+// waiting, named as CI jobs are.
+const checksOf = (
+  passed: number,
+  running = 0,
+  failed = 0,
+  waiting = 0,
+): readonly PullRequestCheck[] =>
+  (
+    [
+      ["passed", passed],
+      ["running", running],
+      ["failed", failed],
+      ["waiting", waiting],
+    ] as const
+  ).flatMap(([state, count]) =>
+    Array.from({ length: count }, (_, index) => ({ name: `${state} job ${index + 1}`, state })),
+  )
+
+// One row of the gallery: what differs from a quiet worktree with one file, owned by the
+// session's terminals in turn.
+type GalleryRow = {
+  readonly title?: string
+  readonly branch: string
+  readonly owner?: false
+  readonly home?: string
+  readonly files?: number
+  readonly merged?: true
+  readonly working?: true
+  readonly conflicts?: true
+  readonly changedHoursAgo?: number
+  readonly unread?: true
+  readonly unreadable?: true
+  readonly uncommitted?: number
+  readonly pull?: Omit<PullRequest, "url" | "title">
+}
+
+const galleryRows: readonly GalleryRow[] = [
+  {
+    title: "Login crash on expired session",
+    branch: "hotfix/login-crash",
+    home: "prod",
+    pull: {
+      number: 1261,
+      state: "open",
+      ci: "running",
+      base: "prod",
+      checks: checksOf(4, 3),
+      review: "required",
+    },
+  },
+  {
+    title: "CSP header blocks the font",
+    branch: "hotfix/csp-font",
+    home: "prod",
+    working: true,
+    unread: true,
+  },
+  {
+    title: "Post media from placeholders",
+    branch: "post-media-placeholders",
+    working: true,
+    unread: true,
+    pull: {
+      number: 1255,
+      state: "draft",
+      ci: "running",
+      checks: checksOf(3, 2, 0, 2),
+      review: "none",
+    },
+  },
+  {
+    title: "Shared sidebar hover menu",
+    branch: "sidebar-hover-menu",
+    pull: { number: 1254, state: "open", ci: "passed", checks: checksOf(7), review: "approved" },
+  },
+  {
+    title: "pi harness",
+    branch: "pi-harness",
+    pull: {
+      number: 1251,
+      state: "open",
+      ci: "running",
+      checks: checksOf(5, 2),
+      review: "required",
+    },
+  },
+  {
+    title: "pi parity map and e2e",
+    branch: "pi-parity-map",
+    home: "pi-harness",
+    conflicts: true,
+    pull: {
+      number: 1257,
+      state: "open",
+      ci: "passed",
+      base: "pi-harness",
+      checks: checksOf(7),
+      review: "changes_requested",
+    },
+  },
+  { title: "pi screens and install", branch: "pi-screens-install", home: "pi-harness", files: 0 },
+  { title: "Parity fixtures", branch: "pi-parity-fixtures", home: "pi-parity-map", unread: true },
+  {
+    title: "Broken question card",
+    branch: "fix/question-card",
+    pull: {
+      number: 1239,
+      state: "open",
+      ci: "failing",
+      checks: checksOf(6, 0, 1),
+      review: "required",
+    },
+  },
+  {
+    title: "Retry budget for flaky specs",
+    branch: "ci/retry-budget",
+    pull: {
+      number: 1262,
+      state: "open",
+      ci: "running",
+      checks: checksOf(14, 5, 0, 6),
+      review: "required",
+    },
+  },
+  { title: "Sidebar scroll margin", branch: "sidebar-scroll-margin" },
+  {
+    title: "Tour beats wait for actions",
+    branch: "tour-gated-beats",
+    files: 0,
+    merged: true,
+    pull: { number: 1248, state: "merged" },
+  },
+  {
+    title: "Release notes hold",
+    branch: "release-notes-hold",
+    files: 0,
+    merged: true,
+    uncommitted: 2,
+  },
+  {
+    title: "Canvas Ctrl+wheel zoom",
+    branch: "canvas-ctrl-wheel-zoom",
+    pull: { number: 1246, state: "closed" },
+    uncommitted: 0,
+  },
+  { branch: "fix/gitless-projects", owner: false, changedHoursAgo: 96, uncommitted: 3 },
+  { title: "Old experiment", branch: "old-experiment", unreadable: true },
+]
+
+// One worktree in each state the Worktrees panel's rows draw, for the project, owned by its
+// terminals in turn (one with none), newest first.
+export const galleryWorks = (
+  projectId: string,
+  owners: readonly string[],
+  now: number,
+): readonly Work[] =>
+  galleryRows.map((row, index) => {
+    const files = Array.from({ length: row.files ?? 1 }, (_, each) =>
+      fileOf(
+        planFile(`src/${slug(row.branch)}-${each + 1}.ts`, 12, 3, row.unread ? {} : { read: true }),
+        now - index * minute,
+      ),
+    )
+    const uncommitted = row.uncommitted ?? files.length
+    const work = standing(
       summed(
         {
-          root: at.root,
-          terminalId: at.terminalId,
-          projectId: at.projectId,
-          working: plan.working === true,
-          branch: at.branch,
-          base: "main",
-          ...(plan.fetchedMinutesAgo !== undefined && {
-            fetchedAt: now - plan.fetchedMinutesAgo * minute,
-          }),
-          firstSeenAt: now - plan.minutesAgo * minute,
-          merged: plan.merged === true,
+          root: worktreeRoot(projectId, row.branch),
+          terminalId:
+            row.owner === false || owners.length === 0 ? null : owners[index % owners.length]!,
+          projectId,
+          working: row.working === true,
+          branch: row.branch,
+          base: row.home ? `origin/${row.home}` : "origin/main",
+          ...(row.home && { home: row.home }),
+          ...(row.title && { title: row.title }),
+          changedAt: now - (row.changedHoursAgo ?? 0) * 60 * minute - index * minute,
+          firstSeenAt: now - index * 10 * minute,
+          merged: row.merged === true,
+          // Main's remote is the oldest fetched, so the panel's top line names it.
+          fetchedAt: now - (row.home ? 2 : 5) * minute,
           added: 0,
           removed: 0,
           unreadAdded: 0,
@@ -236,23 +511,25 @@ export const worksFromPlans = (
           files: [],
           truncated: false,
           folder: { repo: "", project: "" },
-          conflicts,
-          uncommitted: plan.uncommitted ?? (plan.merged ? 0 : plan.files.length),
-          unpushed: plan.unpushed ?? 0,
-          ...(plan.pullRequest && {
-            pullRequest: demoPullRequest(
-              plan.pullRequest.number,
-              plan.pullRequest.state,
-              undefined,
-              plan.pullRequest.ci,
-            ),
+          conflicts: row.conflicts ? [{ with: "main" }] : [],
+          uncommitted,
+          unpushed: 0,
+          ...(row.pull && {
+            pullRequest: {
+              ...row.pull,
+              title: row.title ?? row.branch,
+              url: `https://github.com/novadeck-demo/storefront/pull/${row.pull.number}`,
+            },
           }),
         },
-        plan.files.map((file) => fileOf(file, now - plan.minutesAgo * minute)),
+        files,
       ),
     )
+    if (!row.unreadable) return work
+    // What couldn't be read is left out, as the runner leaves it.
+    const { uncommitted: _uncommitted, unpushed: _unpushed, safe: _safe, ...unread } = work
+    return unread
   })
-}
 
 // ---- Changes to a work, as pure steps ----
 
@@ -374,7 +651,7 @@ export type DemoWorksControl = {
   readonly gain: (at: Placed, lines?: number) => void
   // The terminal's worktree on `branch`, just made (the tour's teammates open theirs so): it differs
   // from nothing; none is made where the terminal has one.
-  readonly openBranch: (at: Placed, branch: string) => void
+  readonly openBranch: (at: Placed, branch: string, title?: string) => void
   // The terminal's work changes exactly these files, as of `at`: what an agent's edit leaves.
   readonly setFiles: (terminalId: string, files: readonly FilePlan[], at: number) => void
   // The work changes `count` more files.
@@ -419,14 +696,27 @@ export type DemoWorksControl = {
   // The work's pull request has its checks in this state (an open one made where it had none
   // or was done).
   readonly setCi: (root: string, ci: NonNullable<PullRequest["ci"]>) => void
+  // The work's pull request's review stands so (an open one made where it had none or was done).
+  readonly setReview: (root: string, review: NonNullable<PullRequest["review"]>) => void
   // The terminal's worktree holds `count` uncommitted paths, whatever else it is.
   readonly setUncommitted: (at: Placed, count: number) => void
-  // The terminal's worktree belongs on the branch `home` (not main), or on main again.
+  // The terminal's worktree belongs on the branch `home` (not main), or on main again, and its
+  // pull request targets it.
   readonly setHome: (at: Placed, home: string | undefined) => void
+  // The terminal's worktree has this title, or none (made by hand, or before titles).
+  readonly setTitle: (at: Placed, title: string | undefined) => void
+  // The terminal's worktree last changed `minutes` ago.
+  readonly changedAgo: (at: Placed, minutes: number) => void
   // The terminal's worktree has `count` commits no remote holds.
   readonly setUnpushed: (at: Placed, count: number) => void
-  // The terminal's worktree's origin was last fetched `minutes` ago.
-  readonly fetchedAgo: (at: Placed, minutes: number) => void
+  // The project's repository `repository` has failed to fetch its origin for `minutes`, for git's
+  // reason `said`, until the next fetch the person asks for, which reaches it.
+  readonly failOrigin: (
+    projectId: string,
+    repository: string,
+    minutes: number,
+    said: string,
+  ) => void
   // The owner's agent is mid-turn in the terminal's first worktree, or no longer.
   readonly setWorking: (terminalId: string, working: boolean) => void
   // The next close is refused, as when git status couldn't be read.
@@ -438,6 +728,17 @@ export type DemoWorksControl = {
   readonly remove: (root: string) => void
   // Every worktree of the project is closed.
   readonly removeAll: (projectId: string) => void
+  // The project's worktrees become one in each state a row draws (galleryWorks), owned by these
+  // terminals in turn.
+  readonly gallery: (projectId: string, owners: readonly string[]) => void
+  // The terminal's worktree, as a plan describes it, if it has none: what a video's cue plants
+  // when its agent comes (a teammate's, heading to its lead's branch).
+  readonly plant: (
+    at: { readonly projectId: string; readonly terminalId: string; readonly branch: string },
+    plan: Omit<WorkPlan, "project" | "terminal">,
+  ) => void
+  // The terminal's worktree opens this pull request, targeting its home where it has one.
+  readonly openPull: (terminalId: string, pull: NonNullable<WorkPlan["pullRequest"]>) => void
   readonly ownedBy: (terminalId: string) => Work | undefined
   readonly worksOf: (projectId: string) => readonly Work[]
 }
@@ -490,6 +791,8 @@ export const createDemoWorks = (
   let extras = 0
   let refuse = false
   let previewFault: { kind: "slow" | "failed"; finished: () => void } | undefined
+  // The projects whose origin fails to fetch, by id.
+  const failing = new Map<string, OriginFailing>()
   // The works `unreported` holds back, and when they come back.
   let held: { works: readonly Work[]; timer: ReturnType<typeof setTimeout> } | undefined
   // The commits main lacks of worktrees that differ from it in no file, by root.
@@ -505,7 +808,12 @@ export const createDemoWorks = (
   const ownedBy = (terminalId: string): Work | undefined =>
     state.getSnapshot().works.find((work) => work.terminalId === terminalId)
   // A worktree just made: it differs from nothing. It counts as made.
-  const make = (at: Placed, name = slug(at.terminalId), branch = `agent/${name}`): Work => {
+  const make = (
+    at: Placed,
+    name = slug(at.terminalId),
+    branch = `agent/${name}`,
+    title = `Work on ${name}`,
+  ): Work => {
     const fresh: Work = {
       root: at.root,
       terminalId: at.terminalId,
@@ -513,6 +821,8 @@ export const createDemoWorks = (
       working: false,
       branch,
       base: "main",
+      title,
+      changedAt: now(),
       firstSeenAt: now(),
       merged: false,
       added: 0,
@@ -576,12 +886,17 @@ export const createDemoWorks = (
     // Origin is fetched at once in the demo: its works' fetch time moves to now.
     fetch: async (projectId) => {
       const at = now()
+      failing.delete(projectId)
       state.update((current) => ({
         ...current,
         works: current.works.map((work) =>
           work.projectId === projectId ? { ...work, fetchedAt: at } : work,
         ),
       }))
+    },
+    origins: async (projectId) => {
+      const failed = failing.get(projectId)
+      return failed ? [failed] : []
     },
     preview: async (projectId, path): Promise<WorkPreview> => {
       const fault = previewFault
@@ -661,9 +976,7 @@ export const createDemoWorks = (
       const work = find(root)
       if (!work) throw new Error("Novadeck no longer tracks that worktree.")
       if (work.working)
-        throw new Error(
-          "Its agent is working in that worktree right now: wait for its turn to end.",
-        )
+        throw new Error("Its agent is working in that worktree. Wait for its turn to end.")
       if (refuse) {
         refuse = false
         throw new Error(closeRefusal)
@@ -695,8 +1008,8 @@ export const createDemoWorks = (
       const { root } = ensure(at)
       change(root, (work) => gained(work, lines))
     },
-    openBranch: (at, branch) => {
-      if (!ownedBy(at.terminalId)) make(at, slug(branch), branch)
+    openBranch: (at, branch, title) => {
+      if (!ownedBy(at.terminalId)) make(at, slug(branch), branch, title)
     },
     setFiles: (terminalId, plans, at) => {
       const own = ownedBy(terminalId)
@@ -773,6 +1086,7 @@ export const createDemoWorks = (
             pullState,
             pullRequest?.title,
             pullRequest?.ci,
+            pullRequest?.review,
           ),
         }),
       })),
@@ -784,6 +1098,18 @@ export const createDemoWorks = (
           pullRequest?.state === "draft" ? "draft" : "open",
           pullRequest?.title,
           ci,
+          pullRequest?.review,
+        ),
+      })),
+    setReview: (root, review) =>
+      change(root, ({ pullRequest, ...work }) => ({
+        ...work,
+        pullRequest: demoPullRequest(
+          pullRequest?.number ?? 812,
+          pullRequest?.state === "draft" ? "draft" : "open",
+          pullRequest?.title,
+          pullRequest?.ci,
+          review,
         ),
       })),
     setUncommitted: (at, count) => {
@@ -792,20 +1118,30 @@ export const createDemoWorks = (
     },
     setHome: (at, home) => {
       const { root } = ensure(at)
-      change(root, (work) => ({ ...work, home }))
+      // Its pull request targets its home too, as one opened from there would.
+      change(root, ({ pullRequest, ...work }) => ({
+        ...work,
+        home,
+        ...(pullRequest && { pullRequest: { ...pullRequest, base: home ?? "main" } }),
+      }))
+    },
+    setTitle: (at, title) => {
+      const { root } = ensure(at)
+      change(root, (work) => {
+        const { title: _title, ...untitled } = work
+        return title === undefined ? untitled : { ...untitled, title }
+      })
+    },
+    changedAgo: (at, minutes) => {
+      const { root } = ensure(at)
+      change(root, (work) => ({ ...work, changedAt: now() - minutes * minute }))
     },
     setUnpushed: (at, count) => {
       const { root } = ensure(at)
       change(root, (work) => ({ ...work, unpushed: count }))
     },
-    fetchedAgo: (at, minutes) => {
-      const { root } = ensure(at)
-      // A fetched main is the remote's, as the runner measures it once origin was fetched.
-      change(root, (work) => ({
-        ...work,
-        base: "origin/main",
-        fetchedAt: now() - minutes * minute,
-      }))
+    failOrigin: (projectId, repository, minutes, said) => {
+      failing.set(projectId, { repository, said, since: now() - minutes * minute })
     },
     orphan: (root) => change(root, (work) => ({ ...work, terminalId: null, working: false })),
     setWorking: (terminalId, working) => {
@@ -834,6 +1170,33 @@ export const createDemoWorks = (
         ...current,
         works: current.works.filter((work) => work.projectId !== projectId),
       })),
+    gallery: (projectId, owners) =>
+      state.update((current) => ({
+        ...current,
+        works: [
+          ...current.works.filter((work) => work.projectId !== projectId),
+          ...galleryWorks(projectId, owners, now()),
+        ],
+      })),
+    plant: (at, plan) => {
+      if (ownedBy(at.terminalId)) return
+      const root = worktreeRoot(at.projectId, at.branch)
+      state.update((current) => ({
+        ...current,
+        works: [...current.works, workOfPlan(plan, { ...at, root }, [], now())],
+      }))
+    },
+    openPull: (terminalId, pull) => {
+      const own = ownedBy(terminalId)
+      if (!own) return
+      change(own.root, (work) => ({
+        ...work,
+        pullRequest: {
+          ...demoPullRequest(pull.number, pull.state, work.title, pull.ci, pull.review),
+          ...(work.home && { base: work.home }),
+        },
+      }))
+    },
     ownedBy,
     worksOf: (projectId) =>
       state.getSnapshot().works.filter((work) => work.projectId === projectId),

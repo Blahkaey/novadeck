@@ -1,13 +1,15 @@
 import { agentContext } from "@novadeck/core/agents/steps"
+import { groupItems } from "@novadeck/core/conversation/turns"
 import type { InboxEntry } from "@novadeck/core/inbox"
 import { planItemOf } from "@novadeck/core/inbox/plan"
+import type { ItemContent } from "@novadeck/core/items"
 import { orderedTiles } from "@novadeck/core/roster"
 import { workspaceFromSeed } from "@novadeck/core/seed"
 import { activeSession } from "@novadeck/core/state"
 import { createWorkspaceStore } from "@novadeck/core/store"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { answerMs, answeredMs } from "../agents/chat"
+import { answerMs, answeredMs, createDemoChat } from "../agents/chat"
 import { demoTurns } from "../agents/turns"
 import { demoHandle } from "../handles"
 import { isDemoInbox } from "../inbox"
@@ -15,6 +17,7 @@ import { isDemoMessages } from "../messages"
 import { demoTerminalId } from "../samples"
 import { createDemo } from "../variants"
 import { createLaunch, launch, launchCuesOf, launchTranscripts } from "./launch"
+import { launchFiles } from "./launch-files"
 
 const shop = { projectId: "northwind", workspaceSessionId: "initial" }
 const key = (number: number) => ({ ...shop, terminalId: demoTerminalId(shop, number) })
@@ -53,7 +56,7 @@ describe("the launch demo", () => {
     vi.useRealTimers()
   })
 
-  it("opens on the storefront's project, eight agents of all three harnesses at work, and a second project", () => {
+  it("opens on the storefront's project, eight agents of all five harnesses at work, and a second project", () => {
     const { backend } = open()
     const [first, second] = backend.seed.projects
     expect(first?.id).toBe("northwind")
@@ -67,7 +70,7 @@ describe("the launch demo", () => {
     for (const number of Object.values(launch).filter((each) => each <= 10))
       expect(terminals.map((terminal) => terminal.id)).toContain(key(number).terminalId)
     expect(new Set(terminals.map((terminal) => terminal.process))).toEqual(
-      new Set(["claude", "codex", "agy"]),
+      new Set(["claude", "codex", "agy", "opencode", "pi"]),
     )
     for (const project of backend.seed.projects)
       for (const terminal of project.sessions[0]!.terminals)
@@ -412,6 +415,75 @@ describe("the launch demo", () => {
     expect(second.rows()).toEqual([])
   })
 
+  it("opens with a spread of pull requests, and plants the teammates' worktrees under the lead's with 5a", () => {
+    const { backend, cues } = open()
+    const works = backend.works!
+    const pulls = () =>
+      Object.fromEntries(
+        works.state
+          .getSnapshot()
+          .works.filter((work) => work.pullRequest)
+          .map((work) => [work.title, `${work.pullRequest!.state} ${work.pullRequest!.ci}`]),
+      )
+    expect(pulls()).toEqual({
+      "Cart drawer": "open passed",
+      "Order status page": "draft running",
+      "Stripe webhooks": "open failing",
+      "Search index": "open running",
+      "Orders API": "open passed",
+    })
+    expect(works.state.getSnapshot().works.some((work) => work.home)).toBe(false)
+    // 9a before the teammates: only the check passes.
+    cues.checksPass()
+    expect(pulls()["Search index"]).toBe("open passed")
+    expect(works.state.getSnapshot().works.some((work) => work.home)).toBe(false)
+  })
+
+  it("has the teammates' worktrees head to the lead's branch, one opening its pull request with 9a", () => {
+    const { backend, cues } = open()
+    cues.teammates()
+    const all = backend.works!.state.getSnapshot().works
+    const lead = all.find((work) => work.title === "Orders API")!
+    const team = all.filter((work) => work.home !== undefined)
+    expect(team.map((work) => work.title)).toEqual([
+      "Pricing endpoint",
+      "Stock endpoint",
+      "Cart endpoint",
+    ])
+    for (const work of team) expect(work.home).toBe(lead.branch)
+    expect(team.map((work) => work.pullRequest?.base)).toEqual([
+      lead.branch,
+      lead.branch,
+      undefined,
+    ])
+    cues.checksPass()
+    cues.checksPass()
+    const after = backend.works!.state.getSnapshot().works.find((w) => w.title === "Cart endpoint")
+    expect(after?.pullRequest).toMatchObject({ number: 243, state: "open", base: lead.branch })
+  })
+
+  it("offers no Files panel unless asked, and then has the working agents write only on 9b", async () => {
+    expect(open().backend.files).toBeUndefined()
+    launchFiles.on = true
+    try {
+      const { backend, cues } = open()
+      const files = backend.files!
+      const project = () => files.state.getSnapshot().projects["northwind"]!
+      expect(Object.keys(project().writing)).toEqual([])
+      // The tree is northwind's, with what the agents changed so far marked.
+      const listing = await files.list("northwind", "src/components")
+      expect(listing.entries.map((entry) => entry.name)).toContain("CartDrawer.tsx")
+      cues.writeFiles()
+      expect(Object.keys(project().writing).length).toBeGreaterThan(3)
+      // A few seconds on, the tree changed: an agent wrote another file or made a new one.
+      const before = JSON.stringify(project().changes)
+      vi.advanceTimersByTime(30_000)
+      expect(JSON.stringify(project().changes)).not.toBe(before)
+    } finally {
+      launchFiles.on = false
+    }
+  })
+
   it("has the lead open three teammates its team wire draws to, and rest", () => {
     const { cues, terminals, agent, store } = open()
     cues.teammates()
@@ -618,7 +690,8 @@ describe("the launch demo", () => {
       state: "delivered",
       text: expect.stringContaining("pricing endpoint answers"),
     })
-    expect(agent(launch.lead)).toMatchObject({ working: true })
+    // The lead read it and ended its turn, which settles it for the next ring.
+    expect(agent(launch.lead)).toMatchObject({ working: false, lastTurn: { outcome: "completed" } })
     // And the report is its `done` too: a done mark and an Update entry.
     expect(agent(launch.reports)).toMatchObject({ reported: true })
     expect(rows()).toMatchObject([{ kind: "update", source: { title: "Pricing endpoint" } }])
@@ -756,6 +829,58 @@ describe("the launch demo", () => {
     expect(went).toHaveLength(3)
   })
 
+  it("shows a video, a PDF, a 3D model and a folder after the page and the changes, each readable", async () => {
+    const { backend, cues, store } = open()
+    cues.show()
+    cues.showChanges()
+    cues.showVideo()
+    cues.showPdf()
+    cues.showModel()
+    await vi.dynamicImportSettled()
+    cues.showFolder()
+    await vi.dynamicImportSettled()
+    const { items } = activeSession(store.getSnapshot())!.state
+    const holder = { terminalId: key(launch.shows).terminalId }
+    expect(items.map((item) => [item.kind, item.name])).toEqual([
+      ["page", "localhost:3000"],
+      ["changes", "Changes · northwind"],
+      ["video", "checkout-walkthrough.webm"],
+      ["pdf", "invoice-1042.pdf"],
+      ["model", "packing-arm.gltf"],
+      ["folder", "screenshots"],
+    ])
+    for (const item of items) expect(item).toMatchObject({ holder })
+    // Their bytes load through the showcase, as the panes read them.
+    const read = async (name: string) => {
+      const item = items.find((each) => each.name === name)!
+      const content = await new Promise<Extract<ItemContent, { state: "ready" }>>((resolve) => {
+        const stop = backend.companions!.follow(shop, item.id, { reveal: undefined }, (next) => {
+          if (next.state === "ready") resolve(next)
+        })
+        void stop
+      })
+      return backend.companions!.part!(shop, item.id, {
+        stamp: content.stamp,
+        offset: 0,
+        reveal: undefined,
+      })
+    }
+    const parts = await Promise.all(
+      ["checkout-walkthrough.webm", "invoice-1042.pdf", "packing-arm.gltf"].map(read),
+    )
+    for (const part of parts) expect(part).toMatchObject({ state: "part" })
+    const pdf = await read("invoice-1042.pdf")
+    expect(pdf.state === "part" && new TextDecoder().decode(pdf.bytes.slice(0, 5))).toBe("%PDF-")
+    const folder = items.find((each) => each.kind === "folder")!
+    const listing = await new Promise<ItemContent>((resolve) => {
+      backend.companions!.follow(shop, folder.id, { within: "", reveal: undefined }, resolve)
+    })
+    expect(listing).toMatchObject({
+      state: "ready",
+      content: { kind: "folder", path: "/home/dev/projects/northwind/screenshots" },
+    })
+  })
+
   it("shows the page, then its button's variants, as a screenshot beside the order-status window", () => {
     const { cues, store } = open()
     cues.show()
@@ -792,6 +917,227 @@ describe("the launch demo", () => {
     cues.finishAll()
     await vi.advanceTimersByTimeAsync(3000)
     expect(rows().every((row) => row.kind === "update")).toBe(true)
+  })
+})
+
+describe("the launch demo's messages in the agents' chats", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  // What the chat draws of a terminal's agent's deliveries: the doorbell's blocks, each with
+  // who sent its messages and their words.
+  const rings = (backend: ReturnType<typeof open>["backend"], number: number) => {
+    const { items, doorbell } = backend.conversations!.conversation(key(number)).getSnapshot()
+    return groupItems(items, doorbell.delivered, doorbell.notices).flatMap((block) =>
+      block.kind === "doorbell"
+        ? [
+            (block.messages ?? []).map(({ from, text }) => ({
+              from: from.kind === "agent" ? from.handle : "you",
+              text,
+            })),
+          ]
+        : [],
+    )
+  }
+
+  it("opens each teammate's chat on the ring that brought its lead's brief", () => {
+    const { backend, cues } = open()
+    cues.teammates()
+    expect(rings(backend, 11)).toEqual([
+      [{ from: demoHandle(launch.lead), text: "Serve prices from the API." }],
+    ])
+    expect(rings(backend, launch.asking)).toEqual([
+      [{ from: demoHandle(launch.lead), text: "Keep the cart in the API." }],
+    ])
+  })
+
+  it("shows the teammate's question in its lead's chat, and 8 s on the lead's answer in the teammate's", async () => {
+    const { backend, cues, agent } = open()
+    cues.teammates()
+    const asked = rings(backend, launch.lead)
+    cues.teammateAsks()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(rings(backend, launch.lead)).toEqual(asked)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(rings(backend, launch.lead)).toEqual([
+      ...asked,
+      [{ from: demoHandle(launch.asking), text: expect.stringContaining("Which API version") }],
+    ])
+    // Its own chat holds only its brief until the answer comes.
+    await vi.advanceTimersByTimeAsync(7000)
+    expect(rings(backend, launch.asking)[0]).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1500)
+    // The teammate is at work, so its lead's message reaches it at a tool call: inside the ring
+    // that started its turn, not a ring of its own.
+    expect(rings(backend, launch.asking)).toEqual([
+      [
+        expect.objectContaining({ from: demoHandle(launch.lead) }),
+        {
+          from: demoHandle(launch.lead),
+          text: "The storefront calls v2, on port 8787. v1 is retired.",
+        },
+      ],
+    ])
+    // The lead ended its turn once it answered.
+    expect(agent(launch.lead)).toMatchObject({ working: false, lastTurn: { outcome: "completed" } })
+  })
+
+  it("rings the settled lead with 5c's report as a ring of its own, after its answer", async () => {
+    const { backend, cues } = open()
+    cues.teammates()
+    cues.teammateAsks()
+    await vi.advanceTimersByTimeAsync(10_000)
+    cues.teammateDone()
+    await vi.advanceTimersByTimeAsync(1000)
+    const lead = rings(backend, launch.lead)
+    expect(lead).toHaveLength(2)
+    expect(lead[1]).toEqual([
+      { from: demoHandle(launch.reports), text: "Done. The pricing endpoint answers." },
+    ])
+  })
+
+  it("joins a delivery within a ring's window to it, so no ring is left empty", async () => {
+    const { backend, cues } = open()
+    cues.teammates()
+    cues.teammateAsks()
+    cues.teammateDone()
+    // 5c's report lands 1.7 s after the question did.
+    await vi.advanceTimersByTimeAsync(800)
+    await vi.advanceTimersByTimeAsync(1700)
+    expect(rings(backend, launch.lead).filter((ring) => ring.length === 0)).toEqual([])
+  })
+
+  it("gives every delivery of a chat an id of its own", async () => {
+    const { backend, cues } = open()
+    cues.teammates()
+    await vi.advanceTimersByTimeAsync(4000)
+    cues.finishAll()
+    await vi.advanceTimersByTimeAsync(10_000)
+    const { doorbell } = backend.conversations!.conversation(key(launch.lead)).getSnapshot()
+    expect(doorbell.delivered.length).toBeGreaterThanOrEqual(3)
+    const ids = doorbell.delivered.map(({ id }) => id)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it("settles both agents of the review, rings the reviewer, then the asker with the answer", async () => {
+    const { backend, cues, agent } = open()
+    cues.askReview()
+    await vi.advanceTimersByTimeAsync(500)
+    // Both are at rest when the request lands, which is the doorbell's rule.
+    for (const number of [launch.reviews, launch.reviewer])
+      expect(agent(number)).toMatchObject({ working: false, lastTurn: { outcome: "completed" } })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(rings(backend, launch.reviewer)).toHaveLength(1)
+    expect(agent(launch.reviewer)).toMatchObject({ working: true })
+    expect(rings(backend, launch.reviews)).toEqual([])
+    // It answers at 4.8 s, ends its turn, and the settled asker is rung at 5.6 s.
+    await vi.advanceTimersByTimeAsync(4300)
+    expect(agent(launch.reviewer)).toMatchObject({ working: false })
+    expect(rings(backend, launch.reviews)).toEqual([])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(rings(backend, launch.reviews)).toEqual([
+      [{ from: demoHandle(launch.reviewer), text: expect.stringContaining("trap focus") }],
+    ])
+    expect(agent(launch.reviews)).toMatchObject({ working: true })
+  })
+
+  it("names Novadeck's send as each harness does", () => {
+    const { backend } = open()
+    const chat = createDemoChat(backend.seed, {}, demoTurns())
+    const names = [
+      [1, "mcp__plugin_novadeck_novadeck__send"],
+      [2, "mcp__novadeck__send"],
+      [8, "call_mcp_tool"],
+      [9, "novadeck_send"],
+      [5, "novadeck_send"],
+    ] as const
+    for (const [number, tool] of names) {
+      chat.sent(key(number), "fox", "hello")
+      const calls = chat.conversations
+        .conversation(key(number))
+        .getSnapshot()
+        .items.filter((item) => item.kind === "tool-call")
+      expect(calls.at(-1)).toMatchObject({ tool, run: { title: "Messaged fox" } })
+    }
+  })
+
+  it("records the send each message came by in its sender's chat, as the harness does", async () => {
+    const { backend, cues } = open()
+    cues.teammates()
+    cues.teammateAsks()
+    const calls = (number: number) =>
+      backend
+        .conversations!.conversation(key(number))
+        .getSnapshot()
+        .items.filter((item) => item.run?.title.startsWith("Messaged"))
+        .map((item) => ({ tool: item.tool, to: item.run!.title, text: item.run!.detail }))
+    expect(calls(launch.asking)).toEqual([
+      {
+        tool: "mcp__plugin_novadeck_novadeck__send",
+        to: `Messaged ${demoHandle(launch.lead)}`,
+        text: expect.stringContaining("Which API version"),
+      },
+    ])
+    expect(calls(launch.lead)).toEqual([])
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(calls(launch.lead)).toEqual([
+      expect.objectContaining({ to: `Messaged ${demoHandle(launch.asking)}` }),
+    ])
+  })
+
+  it("shows a teammate's done report in its lead's chat", async () => {
+    const { backend, cues } = open()
+    cues.teammates()
+    cues.teammateDone()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(rings(backend, launch.lead).at(-1)).toEqual([
+      {
+        from: demoHandle(launch.reports),
+        text: "Done. The pricing endpoint answers.",
+      },
+    ])
+  })
+
+  it("shows the review in the reviewer's chat, and its answer, 4 s after that, in the asker's", async () => {
+    const { backend, cues } = open()
+    cues.askReview()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(rings(backend, launch.reviewer)).toEqual([
+      [
+        {
+          from: demoHandle(launch.reviews),
+          text: expect.stringContaining("review my cart drawer"),
+        },
+      ],
+    ])
+    expect(rings(backend, launch.reviews)).toEqual([])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(rings(backend, launch.reviews)).toEqual([
+      [{ from: demoHandle(launch.reviewer), text: expect.stringContaining("doesn't trap focus") }],
+    ])
+  })
+
+  it("brings the reports that finishing sends in one ring, as the doorbell brings what waits", async () => {
+    const { backend, cues } = open()
+    cues.teammates()
+    await vi.advanceTimersByTimeAsync(4000)
+    cues.finishAll()
+    await vi.advanceTimersByTimeAsync(10_000)
+    const reports = rings(backend, launch.lead).flat()
+    expect(reports.filter(({ text }) => text.startsWith("Done."))).toHaveLength(3)
+    expect(rings(backend, launch.lead).at(-1)).toHaveLength(3)
+  })
+
+  it("leaves every earlier beat's chats without a delivery", async () => {
+    const { backend, cues } = open()
+    cues.states()
+    cues.asks()
+    await vi.advanceTimersByTimeAsync(5000)
+    for (const number of [1, 2, 4, 5, 7, 8, 9, 10]) expect(rings(backend, number)).toEqual([])
   })
 })
 

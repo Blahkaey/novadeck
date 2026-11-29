@@ -1,3 +1,4 @@
+import type { AwakeFor } from "@novadeck/core/desktop/keep-awake"
 import { defaultFilesExclude, filesExcludeLimits, type FilesExclude } from "@novadeck/core/files"
 import { viewModes } from "@novadeck/core/state"
 import { appScales, screenReaderPreferences, type PreferencesValue } from "@novadeck/core/types"
@@ -50,12 +51,38 @@ export const personPreferences = {
   enabledViews: "enabled-views",
   chatView: "chat-view",
   agentAvatars: "agent-avatars",
-  onboardingTour: "onboarding-tour",
 } as const satisfies Partial<Record<keyof PreferencesValue, string>>
+
+// What a page saved before Keep awake left Experimental: its row (`keepAwakeOffered`) and its
+// switch (`keepAwake`, on by default, so saved on everywhere).
+type SavedPreferences = Partial<PreferencesValue> & {
+  readonly keepAwakeOffered?: unknown
+  readonly keepAwake?: unknown
+}
+
+// Keep awake is off unless turned on: as saved, else on only where the person turned on its
+// Experimental row and left its switch on.
+const stayAwakeOf = (saved: SavedPreferences): boolean =>
+  typeof saved.stayAwake === "boolean"
+    ? saved.stayAwake
+    : saved.keepAwakeOffered === true && saved.keepAwake !== false
+
+// A saved cup choice is a time to keep awake until (ms since the epoch, still ahead) or none
+// (`until: null`, until the person turns it off). One already past, or anything else, is no
+// choice: the computer is kept awake while agents work, as with the switch alone. It is kept
+// only while the switch is on.
+export const stayAwakeForOf = (saved: unknown, on: boolean, now: number): AwakeFor | null => {
+  if (!on || typeof saved !== "object" || saved === null) return null
+  const { until, hours } = saved as { readonly until?: unknown; readonly hours?: unknown }
+  if (until === null) return { until: null }
+  if (typeof until !== "number" || !Number.isSafeInteger(until) || until <= now) return null
+  return hours === 1 || hours === 3 ? { until, hours } : { until }
+}
 
 // Saved preferences as the app takes them: each it can read, the default for the rest.
 export const preferencesFrom = (
   saved: Partial<PreferencesValue> | null | undefined,
+  now: number = Date.now(),
 ): PreferencesValue => {
   const defaults: PreferencesValue = {
     fontSize: fontSizeRange.fallback,
@@ -71,7 +98,8 @@ export const preferencesFrom = (
     screenReader: "auto",
     chatView: false,
     agentAvatars: false,
-    onboardingTour: false,
+    stayAwake: false,
+    stayAwakeFor: null,
     filesExclude: defaultFilesExclude,
     appScale: 100,
   }
@@ -79,6 +107,7 @@ export const preferencesFrom = (
   const enabledViews = Array.isArray(saved?.enabledViews)
     ? viewModes.filter((mode) => saved.enabledViews!.includes(mode))
     : defaults.enabledViews
+  const stayAwake = stayAwakeOf(saved)
   return {
     enabledViews: enabledViews.length ? enabledViews : defaults.enabledViews,
     fontSize: fontSizeOf(saved?.fontSize),
@@ -100,8 +129,8 @@ export const preferencesFrom = (
     chatView: typeof saved?.chatView === "boolean" ? saved.chatView : defaults.chatView,
     agentAvatars:
       typeof saved?.agentAvatars === "boolean" ? saved.agentAvatars : defaults.agentAvatars,
-    onboardingTour:
-      typeof saved?.onboardingTour === "boolean" ? saved.onboardingTour : defaults.onboardingTour,
+    stayAwake,
+    stayAwakeFor: stayAwakeForOf(saved?.stayAwakeFor, stayAwake, now),
     filesExclude: filesExcludeOf(saved?.filesExclude),
     // A saved scale the app doesn't offer is the normal one.
     appScale: appScales.find((scale) => scale === saved?.appScale) ?? defaults.appScale,

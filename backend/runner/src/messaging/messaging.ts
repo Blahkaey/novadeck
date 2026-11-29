@@ -81,7 +81,7 @@ export type MessagingOptions = {
 }
 
 /**
- * Messages between the agents in Novadeck's terminals (see docs/agent-messaging.md). The
+ * Messages between the agents in Novadeck's terminals (see dev-docs/agent-messaging.md). The
  * terminal manager owns the terminals, their handles, roots and work, tells it what their
  * agents and people do, and asks it what each hook prints. This class is the hub that
  * builds the parts and answers for them:
@@ -306,6 +306,11 @@ export class Messaging {
   /** Every terminal `wakeWanted` holds for, found in one pass over the messages. */
   wakesWanted(): ReadonlySet<string> {
     return this.wakes.allWanted()
+  }
+
+  /** The sleeper can't be woken now, for `why` (its messages wait), or can again for null. */
+  stuck(terminalId: string, why: string | null): void {
+    this.sessions.setStuck(terminalId, why)
   }
 
   /** The terminal's wake failed: its waiting messages are gone, for `reason`; it still rests. */
@@ -607,6 +612,10 @@ export class Messaging {
 
   onTheWay(from: string, to: string): readonly OnTheWay[] {
     return this.sending.onTheWay(from, to)
+  }
+
+  stillOnTheWay(terminalId: string): ReturnType<Sending["stillOnTheWay"]> {
+    return this.sending.stillOnTheWay(terminalId)
   }
 
   waitingFor(terminalId: string, except: string): number {

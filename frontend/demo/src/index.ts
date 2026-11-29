@@ -22,17 +22,22 @@ import { createStore } from "@novadeck/core/store"
 import { terminalKeyId } from "@novadeck/core/terminals/registry"
 import type { TitleSource, Workspace } from "@novadeck/core/types"
 
-import { createDemoMurmur, heldMurmurTiming, requestedMurmur } from "./addons/murmur"
+import {
+  createDemoMurmur,
+  heldMurmurTiming,
+  requestedMurmur,
+  requestedMurmurSwitch,
+} from "./addons/murmur"
 import { createDemoVoice, heldVoiceTiming, requestedVoice } from "./addons/voice"
 import { addressParams } from "./address"
-import { createDemoChat } from "./agents/chat"
+import { createDemoChat, type DemoChat } from "./agents/chat"
 import { createDemoInstalls, missingAgent } from "./agents/installs"
 import type { DemoAgentLink } from "./agents/link"
 import { withShellItems } from "./agents/shell-items"
 import { agentTranscripts, type DemoTranscript } from "./agents/transcripts"
 import { demoTurns, type DemoTurns } from "./agents/turns"
 import { withFeedback } from "./feedback"
-import { isDemoFiles, withFiles } from "./files"
+import { createDemoFiles, isDemoFiles, withFiles } from "./files"
 import { createDemoForges } from "./forges"
 import { demoHandle } from "./handles"
 import { withHistory } from "./history"
@@ -42,6 +47,7 @@ import { inboxLeadMessages, inboxTranscripts, withInboxLead } from "./inbox/tran
 import { checkoutMessages, createDemoMessages, isDemoMessages } from "./messages"
 import { withMoves } from "./moves"
 import { createDemoNotes, withNotes } from "./notes"
+import { createDemoNova } from "./nova"
 import {
   createMockTerminal,
   defaultName,
@@ -64,6 +70,7 @@ import { isDemoTour, tourScreens, withTourAgent, type TourScreen } from "./tour"
 import { babciaIntroOf, createBabcia } from "./videos/babcia"
 import { chirpIntroOf, chirpSeed, chirpTranscripts } from "./videos/chirp"
 import { createLaunch } from "./videos/launch"
+import { launchFiles, launchFilesScene } from "./videos/launch-files"
 import { babciaPlans, chirpPlans, launchPlans, storefrontPlans } from "./work-plans"
 import { withWorks } from "./works"
 import { directoryOf, itemsOf, sessionOf, terminalOf } from "./workspace"
@@ -110,17 +117,21 @@ export const demoBackend = (
   const agentModes = createStore(false)
   const shippingGate = createStore(false)
   const agentMode = createStore<AgentMode>("herd")
-  // Agent worktrees start on, so the demo shows the Worktrees panel they bring; a stable update
-  // channel (the debug demo's page starts on one) turns them off as the app does.
+  // Agent worktrees start on, as in the app, so the demo shows the Worktrees panel they bring.
   const worktrees = createStore(true)
-  const agents = createStore(sampleAgents)
+  // Main is kept current unless the person turns that off, as in the app.
+  const keepMain = createStore(true)
+  const agents = createStore<readonly AgentConnection[]>(sampleAgents)
   const welcomeOpen = createStore(welcome)
   // Installed unless the address asks otherwise (`&voice=uninstalled`), as the try demo shows it,
   // and an install held at its first step where it asks for that (`&install=held`).
   const held = installHeld()
   const voice = createDemoVoice(held ? heldVoiceTiming : undefined, requestedVoice())
-  // Installed unless the address asks otherwise (`&murmur=uninstalled`), as the try demo shows it.
+  // Not installed, as for a new person, unless the address names a Murmur state (`&murmur=…`):
+  // then installed unless it asks otherwise (`&murmur=uninstalled`).
   const murmur = createDemoMurmur(held ? heldMurmurTiming : undefined, requestedMurmur())
+  // Murmur is Experimental: off, as in the app, unless the address asks for it.
+  const murmurSwitch = createStore(requestedMurmurSwitch())
   // Standing in for the runner, it numbers each session's terminals itself, never
   // giving a number twice, from the workspace it last saw.
   const numbers = new Map(
@@ -184,8 +195,11 @@ export const demoBackend = (
       enabled: shippingGate,
       set: (enabled) => shippingGate.update(() => enabled),
     },
+    nova: createDemoNova(),
+    murmurSwitch: { enabled: murmurSwitch, set: (enabled) => murmurSwitch.update(() => enabled) },
     agentMode: { mode: agentMode, set: (mode) => agentMode.update(() => mode) },
     worktrees: { enabled: worktrees, set: (enabled) => worktrees.update(() => enabled) },
+    keepMain: { enabled: keepMain, set: (enabled) => keepMain.update(() => enabled) },
     agents: {
       state: agents,
       set: (agent, connected) =>
@@ -254,6 +268,15 @@ const leadOf = (terminals: readonly { readonly id: string }[]): string | null =>
 // The agents demo with messages between its agents: handles, who named each terminal,
 // threads in every state, one held for release, and the pause switch.
 export const withMessages = (backend: Backend, now: number): Backend => {
+  // Murmur names a terminal while its Experimental switch is on, or while it is installed, as
+  // with the runner.
+  const murmurOn =
+    (backend.murmurSwitch?.enabled.getSnapshot() ?? true) ||
+    backend.murmur?.state.getSnapshot().installed === true
+  const namingOf = (slot: string) => {
+    const naming = namings[slot]
+    return naming && (naming.source.kind !== "murmur" || murmurOn) ? naming : undefined
+  }
   const seed: WorkspaceSeed = {
     ...backend.seed,
     projects: backend.seed.projects.map((project) => ({
@@ -265,8 +288,8 @@ export const withMessages = (backend: Backend, now: number): Backend => {
           handle: demoHandle(Number(terminalSlot(terminal.id))),
           // The agent that named the checkout review (moth, the session's first) leads it.
           ...(terminalSlot(terminal.id) === "04" ? { ledBy: leadOf(session.terminals) } : {}),
-          ...(namings[terminalSlot(terminal.id)]
-            ? { titleSource: namings[terminalSlot(terminal.id)]!.source }
+          ...(namingOf(terminalSlot(terminal.id))
+            ? { titleSource: namingOf(terminalSlot(terminal.id))!.source }
             : {}),
         })),
       })),
@@ -334,10 +357,11 @@ export const withConversations = (
   backend: Backend,
   transcripts: Readonly<Record<string, DemoTranscript>>,
   turns: DemoTurns,
-  wrap: (conversations: Conversations) => Conversations = (conversations) => conversations,
+  wrap: (conversations: Conversations, chat: DemoChat) => Conversations = (conversations) =>
+    conversations,
 ): Backend => {
   const chat = createDemoChat(backend.seed, transcripts, turns)
-  const conversations = wrap(chat.conversations)
+  const conversations = wrap(chat.conversations, chat)
   const link: DemoAgentLink = {
     conversations,
     opening: chat.opening,
@@ -691,8 +715,7 @@ const plainBackend = (
   const launch = variant === "launch" ? createLaunch(turns, now) : undefined
   // Every agent takes a prompt, works a moment, and finishes, however it is sent; the
   // seeds and the debug panel drive the same turns. The forges are offered here, beside the
-  // worktrees, as one Experimental feature beside the other: not in `demoBackend`, so the
-  // visitor's and the showcase's demos, which have no Experimental tab, don't carry them.
+  // worktrees: not in `demoBackend`, so the visitor's and the showcase's demos don't carry them.
   const shell = demoBackend(createDemoEngine(), {
     welcome:
       variant === "welcome" ||
@@ -740,13 +763,29 @@ const plainBackend = (
     )
   }
   if (launch) {
+    const conversing = withInbox(
+      withConversations(launch.under(backend), launch.transcripts, turns, launch.wrap),
+      turns,
+    )
+    // The Files panel adds a button to the rail, so only where it was asked for (see `launchFiles`).
+    const filesAsked = addressParams().get("files") === "on"
+    if (filesAsked) launchFiles.on = true
     return launch.over(
       withWorks(
         withFeedback(
-          withInbox(
-            withConversations(launch.under(backend), launch.transcripts, turns, launch.wrap),
-            turns,
-          ),
+          launchFiles.on
+            ? withFiles(
+                conversing,
+                turns,
+                createDemoFiles(
+                  now,
+                  undefined,
+                  launchFilesScene.slots.map((slot) => slot.handle),
+                  launchFilesScene,
+                ),
+                launchFilesScene,
+              )
+            : conversing,
           turns,
         ),
         { plans: launchPlans, turns },
@@ -847,15 +886,17 @@ export const createDemoBackend = (terminals?: DemoTerminalSetup): Backend => {
       ),
     ),
   )
-  // `&tourStart=fails` makes its first start fail, as a folder of the person's own does, and
-  // `&tourStart=unlisted` as Codex not signed in yet does. Its agent is played as a runner
+  // `&tourPi=download` has Pi, the tour's agent, not in place as the demo opens (a download plays,
+  // as Nova switched on does), `&tourPi=fails` has the download fail, its retry playing it; else it
+  // is in place. `&tourStart=fails` makes its first start fail, as a folder of the person's own
+  // does, and `&tourStart=tickets` as Nova's model service with no free ticket left does. Its agent is played as a runner
   // would report one: `&tourScreen=startup|sign-in|hooks` holds it at that screen until it's
   // answered (`&tourScreenMs=<n>` answers after n ms), `&tourAgent=quiet` has it never describe
   // itself until nudged, `&tourAgent=permission` has it ask the person's permission first, and
-  // `&tourPatienceMs=<n>` is how long the UI waits before nudging. The lead then asks the sheet and opens its team
-  // and plays the story on: `&tourStory=off` stops it after it names itself, `&tourTeam=quiet`
-  // has it ask and open its team only once nudged again, `&tourModeller=quiet` keeps the
-  // modeller idle until nudged, `&tourMate=asks` has it ask a question of its own,
+  // `&tourPatienceMs=<n>` is how long the UI waits before nudging. The lead then pitches three games
+  // and opens its team and plays the story on: `&tourStory=off` stops it after it names itself,
+  // `&tourTeam=quiet` has it ask and open its team only once nudged again, `&tourMate=quiet`
+  // keeps the first teammate idle until nudged, `&tourMate=asks` has World ask a question of its own,
   // `&tourAgent=shell` has the lead's program end, its shell back, `&tourPage=none` is a computer with neither Node nor
   // Python (no server, no page), and `&tourKeep=fails` makes the first Keep building fail.
   if (isDemoTour(backend.tour)) {
@@ -871,13 +912,15 @@ export const createDemoBackend = (terminals?: DemoTerminalSetup): Backend => {
       ...(positive("tourScreenMs") !== undefined && { screenMs: positive("tourScreenMs")! }),
     })
     if (params.get("tourTeam") === "quiet") backend.tour.goQuietTeam()
-    if (params.get("tourModeller") === "quiet") backend.tour.goQuietModeller()
+    if (params.get("tourMate") === "quiet") backend.tour.goQuietMate()
     if (params.get("tourMate") === "asks") backend.tour.goMateAsks()
     if (params.get("tourAgent") === "shell") backend.tour.goShell()
     if (params.get("tourPage") === "none") backend.tour.goNoPage()
     if (params.get("tourKeep") === "fails") backend.tour.failKeep()
     if (params.get("tourStart") === "fails") backend.tour.failNext()
-    if (params.get("tourStart") === "unlisted") backend.tour.failNext("unlisted")
+    if (params.get("tourStart") === "tickets") backend.tour.failNext("tickets")
+    const piAs = params.get("tourPi")
+    if (piAs === "download" || piAs === "fails") backend.tour.startWithout(piAs)
   }
   if (isDemoInbox(backend.inbox)) {
     const answer = params.get("inboxAnswer")

@@ -30,14 +30,21 @@ export type LeadState =
       readonly answered: boolean
     }
 
-// The parts the story casts by what they do, never by title: the lead and the two teammates it
-// opens, the modeller and the builder.
-export type TourRole = "lead" | "modeller" | "builder"
+// The parts the story casts by what they do, never by title: the lead, and among the teammates it
+// opens (any number, in the order they came up) the one to ring when the story waits on them
+// (`mate`: a quiet one that hasn't said it is polished), the first to write to another teammate
+// (`talker`), the one with a model (`maker`: it showed one, or its work changes the models) and
+// the first whose work has changed a file, whose changes the person can read (`writer`).
+export type TourRole = "lead" | "mate" | "talker" | "maker" | "writer"
 
-// The folders the story's teammates write in, as the run's briefs name them: the modeller's
-// models, and the builder's game.
+// The folder a teammate's models are written in, as the lead's plan names it.
 export const modelsFolder = "models/"
-export const gameFolder = "src/"
+
+// What a teammate writes the lead as its work comes along, as its task words it ("<Role>: first
+// version in", "<Role>: polished"): right after the role's colon, so a message that only mentions
+// polishing to come ("first version in, polished once World lands") counts as no more than it is.
+const firstVersionNote = /^[^:\n]{1,40}:\s*first version/i
+const polishedNote = /^[^:\n]{1,40}:\s*polished\b/i
 
 // The tabs a step looks at in a pane.
 export type PaneTab = "messages" | "page" | "model" | "changes"
@@ -50,8 +57,8 @@ export type TourSignals = {
   // Whether the lead's project and session are the ones on screen: the tour shows only there.
   readonly onScreen: boolean
   // The terminals of the roles found so far, which the stage marks and the nudges go to. The
-  // lead's is the run's; a teammate is the modeller or the builder by what it did, never by its
-  // title (it has none until it describes itself).
+  // lead's is the run's; a teammate is cast by what it did, never by its title (it has none
+  // until it describes itself).
   readonly roles: Readonly<Partial<Record<TourRole, string>>>
   // The teammates the lead opened (terminals it leads), how many have named themselves, and their
   // terminals. A shell the lead opened for the game's server is none of them.
@@ -59,10 +66,19 @@ export type TourSignals = {
     readonly count: number
     readonly named: number
     readonly ids: readonly string[]
-    // How many have written to the lead, as each reports once its part is done (all of them
-    // where the backend has no messages to read), and whether any is at work on a turn now.
-    readonly reported: number
+    // How many have told the lead their first version is in, and how many that it is polished
+    // (all of them where the backend has no messages to read), and whether any is at work on a
+    // turn now.
+    readonly firstIn: number
+    readonly polished: number
     readonly working: boolean
+    // Whether any has asked the person a question of its own, answered or not.
+    readonly asked: boolean
+    // Whether any one's work has changed a file: they are writing, and the Files panel shows it.
+    readonly written: boolean
+    // Whether the works are known: the backend has reported them at least once. A page just
+    // loaded holds none until then, which says nothing of what was written.
+    readonly worksKnown: boolean
   }
   // Whether the lead's request to run a command in a new terminal waits for the person's yes.
   readonly approving: boolean
@@ -74,6 +90,14 @@ export type TourSignals = {
   // person answered or dismissed it: their answer is in the lead's messages, and its entry stays
   // in the Inbox, settled, both through a reload.
   readonly sheet: {
+    readonly asking: boolean
+    readonly row: string | null
+    readonly answered: boolean
+  }
+  // The lead's second question to the person, once its team's first versions are in: where the
+  // game goes next. Whether it waits in the Inbox now, its row there, and whether the person
+  // answered or dismissed it.
+  readonly steer: {
     readonly asking: boolean
     readonly row: string | null
     readonly answered: boolean
@@ -97,11 +121,9 @@ export type TourSignals = {
   // something, as its harness's own permission dialog, or a message held for them: an unsettled
   // Inbox entry of type Unblock, whichever harness raised it. Null while none does.
   readonly permission: { readonly terminalId: string } | null
-  // Whether a teammate's work changes a file of the models, and whether one's changes the game.
-  readonly changed: { readonly models: boolean; readonly game: boolean }
-  // The items agents showed, by role: the id of the lead's page, the modeller's model and the
-  // builder's changes, each null until it is on that agent's bar (the builder's once its work
-  // changes the game, as it is cast).
+  // The items agents showed, by role: the id of the lead's page, the maker's model and the
+  // writer's changes, each null until it is on that agent's bar (the writer's once its work has
+  // changed a file, as it is cast).
   readonly shown: {
     readonly page: ItemId | null
     readonly model: ItemId | null
@@ -110,12 +132,9 @@ export type TourSignals = {
   // What each role's companion pane shows now: the tab at the top of its open pane, named by what
   // it is (Messages, or the item a step is about); null while the pane is shut or shows another.
   readonly open: Readonly<Partial<Record<TourRole, PaneTab | null>>>
-  // Where the modeller and the builder stand, once found: a step waiting on one counts it only
-  // while it is there and quiet.
-  readonly mates: {
-    readonly modeller: LeadState | null
-    readonly builder: LeadState | null
-  }
+  // Where each teammate role stands, once found: a step waiting on one counts it only while it
+  // is there and quiet.
+  readonly mates: Readonly<Partial<Record<Exclude<TourRole, "lead">, LeadState>>>
 }
 
 // What else the signals are read from, where the backend has it.
@@ -124,6 +143,9 @@ export type TourSources = {
   readonly inbox?: InboxState | undefined
   // Every work the backend tracks, where it has them.
   readonly works?: readonly Work[] | undefined
+  // Whether the backend has reported the works at least once (false right after a load); the
+  // works are taken as known where it says nothing.
+  readonly worksReported?: boolean | undefined
   // The approvals waiting on the person, where the backend asks for any.
   readonly approvals?: readonly Approval[] | undefined
 }
@@ -135,28 +157,38 @@ export const noTeam: Pick<
   | "approving"
   | "served"
   | "sheet"
+  | "steer"
   | "askingRow"
   | "teamScreen"
   | "teamLeft"
   | "permission"
-  | "changed"
   | "shown"
   | "open"
   | "mates"
 > = {
   roles: {},
-  team: { count: 0, named: 0, ids: [], reported: 0, working: false },
+  team: {
+    count: 0,
+    named: 0,
+    ids: [],
+    firstIn: 0,
+    polished: 0,
+    working: false,
+    asked: false,
+    written: false,
+    worksKnown: true,
+  },
   approving: false,
   served: false,
   sheet: { asking: false, row: null, answered: false },
+  steer: { asking: false, row: null, answered: false },
   askingRow: null,
   teamScreen: null,
   teamLeft: null,
   permission: null,
-  changed: { models: false, game: false },
   shown: { page: null, model: null, changes: null },
   open: {},
-  mates: { modeller: null, builder: null },
+  mates: {},
 }
 
 // A process that ended; `finished` is a command that ran its course, its shell still there.
@@ -192,15 +224,41 @@ const everyMessage = (messages: MessagesState | undefined) => {
   return [...seen.values()]
 }
 
-// Whether `from` wrote to `to`, in the agents' threads.
-const wrote = (messages: MessagesState | undefined, from: string, to: string): boolean =>
+// Whether `from` wrote to `to` words that match `note`, in the agents' threads.
+const wrote = (
+  messages: MessagesState | undefined,
+  from: string,
+  to: string,
+  note: RegExp,
+): boolean =>
   everyMessage(messages).some(
     (message) =>
       message.from.kind === "agent" &&
       message.from.terminalId === from &&
       message.to.kind === "agent" &&
-      message.to.terminalId === to,
+      message.to.terminalId === to &&
+      note.test(message.text),
   )
+
+// The teammate that first wrote to another teammate, not to the lead: the one the story shows
+// talking to the rest. Null while none has.
+const talkerOf = (
+  messages: MessagesState | undefined,
+  mates: ReadonlySet<string>,
+): string | null => {
+  let first: { readonly id: string; readonly at: number } | null = null
+  for (const { from, to, sentAt } of everyMessage(messages))
+    if (
+      from.kind === "agent" &&
+      to.kind === "agent" &&
+      from.terminalId !== to.terminalId &&
+      mates.has(from.terminalId) &&
+      mates.has(to.terminalId) &&
+      (first === null || sentAt < first.at)
+    )
+      first = { id: from.terminalId, at: sentAt }
+  return first?.id ?? null
+}
 
 // A path with forward slashes, as Windows' are written with the other.
 const slashed = (path: string): string => path.replaceAll("\\", "/")
@@ -222,6 +280,21 @@ const changesIn = (
     (work) =>
       work.terminalId === terminalId &&
       work.files.some(({ path, status }) => status !== "deleted" && isIn(path, folder)),
+  )
+
+// Whether the terminal's work has changed any file: one removed doesn't count.
+const writes = (works: readonly Work[] | undefined, terminalId: string): boolean =>
+  (works ?? []).some(
+    (work) =>
+      work.terminalId === terminalId && work.files.some(({ status }) => status !== "deleted"),
+  )
+
+// Whether the terminal's work has changed a file that isn't in the models' folder: code.
+const writesCode = (works: readonly Work[] | undefined, terminalId: string): boolean =>
+  (works ?? []).some(
+    (work) =>
+      work.terminalId === terminalId &&
+      work.files.some(({ path, status }) => status !== "deleted" && !isIn(path, modelsFolder)),
   )
 
 // The item of `kind` on the terminal's bar, the newest shown first; null where none.
@@ -259,6 +332,27 @@ const answeredOf = (
   everyMessage(messages).some(
     ({ inbox: kind, to }) => kind === "answer" && to.kind === "agent" && from.has(to.terminalId),
   ) || questionsOf(inbox, from).some((entry) => entry.settled && byThePerson.has(entry.settled.how))
+
+// The lead's question where the game goes next, by the subject its brief gives it (no other
+// question of the lead's stands in for it, and it is found whatever else the Inbox has let go):
+// the latest such, and whether the person answered or dismissed it. Its leaving the Inbox once
+// seen waiting is the driver's to tell (`TourMemory.steered`).
+export const steerSubject = /where should it go next/i
+const steerOf = (
+  inbox: InboxState | undefined,
+  leads: ReadonlySet<string>,
+): TourSignals["steer"] => {
+  const entry = questionsOf(inbox, leads)
+    .filter((each) => each.kind === "ask" && steerSubject.test(each.ask.subject))
+    .toSorted((a, b) => a.at - b.at)
+    .at(-1)
+  const asking = entry !== undefined && !entry.settled
+  return {
+    asking,
+    row: asking ? entry.id : null,
+    answered: entry?.settled !== undefined && byThePerson.has(entry.settled.how),
+  }
+}
 
 // The Inbox entry of a question from `from` that waits there, not one already settled.
 const askingRowOf = (inbox: InboxState | undefined, from: ReadonlySet<string>): string | null =>
@@ -325,28 +419,60 @@ export const tourSignals = (
       const teammates = everyTerminal.filter(({ ledBy }) => ledBy === terminalId)
       const mates = new Set(teammates.map(({ id }) => id))
       const items = project.history.flatMap(({ state }) => state.items)
-      // The modeller is the teammate that showed a model or whose work changes the models; the
-      // builder another, whose work changes the game. Not by a `changes` item: every teammate has
-      // one on its bar as soon as its worktree opens, long before it has written anything.
-      const modeller = teammates.find(
+      // The maker is the teammate that showed a model or whose work changes the models.
+      const maker = teammates.find(
         ({ id }) =>
           shownOn(items, id, "model") !== null || changesIn(sources.works, id, modelsFolder),
       )?.id
-      const builder = teammates.find(
-        ({ id }) => id !== modeller && changesIn(sources.works, id, gameFolder),
-      )?.id
+      // The writer is the first teammate whose work has changed a file. Not by a `changes` item:
+      // every teammate has one on its bar as soon as its worktree opens, long before it has
+      // written anything.
+      // One whose changes aren't only in the models' folder is preferred, so the diff shows code.
+      // Not before the works have been reported: a page just loaded knows none.
+      const worksKnown = sources.worksReported !== false
+      const writer = worksKnown
+        ? (
+            teammates.find(({ id }) => writesCode(sources.works, id)) ??
+            teammates.find(({ id }) => writes(sources.works, id))
+          )?.id
+        : undefined
+      const talker = talkerOf(sources.messages, mates) ?? undefined
       const lead = terminalId
       const leads = new Set([lead])
+      // The teammate the story waits on and rings: one that hasn't said it is polished, quiet
+      // before at work (a quiet one is the one to nudge), else any (every one that is polished
+      // has ended its turn, with nothing left to do).
+      const quiet = teammates.filter((each) => {
+        const state = leadState(each)
+        return state.kind === "agent" && !state.working
+      })
+      const unpolished = teammates.filter(
+        ({ id }) => !wrote(sources.messages, id, lead, polishedNote),
+      )
+      const mate = (
+        unpolished.find((each) => quiet.includes(each)) ??
+        unpolished[0] ??
+        quiet[0] ??
+        teammates[0]
+      )?.id
       const shown = {
         page: shownOn(items, lead, "page"),
-        model: shownOn(items, modeller, "model"),
-        changes: shownOn(items, builder, "changes"),
+        model: shownOn(items, maker, "model"),
+        changes: shownOn(items, writer, "changes"),
       }
       const roles = {
         lead,
-        ...(modeller && { modeller }),
-        ...(builder && { builder }),
+        ...(mate && { mate }),
+        ...(talker && { talker }),
+        ...(maker && { maker }),
+        ...(writer && { writer }),
       }
+      const stateOf = (id: string | undefined): LeadState | undefined =>
+        id === undefined ? undefined : leadState(teammates.find((each) => each.id === id))
+      const told = (note: RegExp): number =>
+        sources.messages
+          ? teammates.filter(({ id }) => wrote(sources.messages, id, lead, note)).length
+          : teammates.length
       const sheetRow = askingRowOf(sources.inbox, leads)
       return {
         lead: leadState(terminal),
@@ -357,13 +483,15 @@ export const tourSignals = (
           count: teammates.length,
           named: teammates.filter(({ titleSource }) => titleSource?.kind === "agent").length,
           ids: teammates.map(({ id }) => id),
-          reported: sources.messages
-            ? teammates.filter(({ id }) => wrote(sources.messages, id, lead)).length
-            : teammates.length,
+          firstIn: told(firstVersionNote),
+          polished: told(polishedNote),
           working: teammates.some((each) => {
             const state = leadState(each)
             return state.kind === "agent" && state.working
           }),
+          asked: questionsOf(sources.inbox, mates).length > 0,
+          written: writer !== undefined,
+          worksKnown,
         },
         approving: (sources.approvals ?? []).some(
           ({ from, action }) => action.type === "run" && from === lead,
@@ -376,22 +504,23 @@ export const tourSignals = (
           row: sheetRow,
           answered: answeredOf(sources.messages, sources.inbox, leads),
         },
+        steer: steerOf(sources.inbox, leads),
         askingRow: askingRowOf(sources.inbox, mates),
         teamScreen: heldOf(teammates),
         teamLeft: leftOf(teammates),
         permission: permissionOf(sources.inbox, new Set([lead, ...mates])),
-        changed: {
-          models: teammates.some(({ id }) => changesIn(sources.works, id, modelsFolder)),
-          game: teammates.some(({ id }) => changesIn(sources.works, id, gameFolder)),
-        },
         shown,
         open: Object.fromEntries(
           Object.entries(roles).map(([role, id]) => [role, openTab(project, id, shown)]),
         ),
-        mates: {
-          modeller: modeller ? leadState(teammates.find(({ id }) => id === modeller)) : null,
-          builder: builder ? leadState(teammates.find(({ id }) => id === builder)) : null,
-        },
+        mates: Object.fromEntries(
+          [
+            ["mate", mate],
+            ["talker", talker],
+            ["maker", maker],
+            ["writer", writer],
+          ].flatMap(([role, id]) => (id === undefined ? [] : [[role, stateOf(id)]])),
+        ),
       }
     }
   return { lead: { kind: "gone" }, onScreen: false, ...noTeam }

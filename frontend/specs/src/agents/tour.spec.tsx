@@ -1,8 +1,8 @@
-import { beforeEach, onTestFinished } from "vitest"
+import { onTestFinished } from "vitest"
 import { cleanup } from "vitest-browser-react"
 import { page, userEvent, type Locator } from "vitest/browser"
 
-import { helpButton, switchTourOn, takeTourFromHelp } from "../support/help"
+import { helpButton, takeTourFromHelp } from "../support/help"
 import { closePreferences, openPreferencesOn, preferencesDialog } from "../support/keyboard"
 import { workspaceSwitcher } from "../support/sessions"
 import { consent } from "../support/tour"
@@ -25,21 +25,9 @@ const expectTourOpen = async (): Promise<void> => {
   await expectSelected(terminalTabNames()[0]!)
 }
 
-// Offers the tour from the footer's Help menu; with `connect`, Claude Code is connected first,
-// in Preferences' Agents (the demo starts with none).
-const offerFromHelp = async ({ connect = true } = {}): Promise<void> => {
-  if (connect) {
-    await openPreferencesOn("Agents")
-    const claude = preferencesDialog().getByRole("switch", { name: "Claude Code" })
-    await claude.click()
-    await expect.element(claude).toHaveAttribute("aria-checked", "true")
-    await closePreferences()
-  }
-  await takeTourFromHelp()
-}
-
-// The footer offers the tour only with its own switch on, in Preferences → Experimental.
-beforeEach(switchTourOn)
+// Offers the tour from the footer's Help menu; the demo has Pi in place, unless its address says
+// otherwise (`&tourPi=`).
+const offerFromHelp = (): Promise<void> => takeTourFromHelp()
 
 describe("The tour", () => {
   it("is offered only with Experimental on, from the footer's Help menu", async () => {
@@ -47,28 +35,34 @@ describe("The tour", () => {
     await expect.element(helpButton()).not.toBeInTheDocument()
   })
 
-  it("is offered only with its own switch on, which Preferences → Experimental turns on", async () => {
-    localStorage.removeItem("novadeck.preferences")
+  it("is offered only with Nova on, which Preferences → Experimental turns off and on", async () => {
     await openWorkspace(offered)
-    // Its Experimental tab shows: the flag is on, and the switch, off, holds Help back. The
-    // Help menu holds the tour alone, so with its switch off there is no Help at all.
+    // The demo's tour starts with Nova on and in place; its one switch holds the tour too. The
+    // Help menu holds the tour alone, so with Nova off there is no Help at all.
+    await expect.element(helpButton()).toBeVisible()
     await openPreferencesOn("Experimental")
-    const tourSwitch = preferencesDialog().getByRole("switch", { name: "Onboarding tour" })
-    await expect.element(tourSwitch).toHaveAttribute("aria-checked", "false")
+    const novaSwitch = preferencesDialog().getByRole("switch", { name: "Nova" })
+    await expect.element(novaSwitch).toHaveAttribute("aria-checked", "true")
+    expect(preferencesDialog().getByRole("switch", { name: "Onboarding tour" }).query()).toBeNull()
+    await novaSwitch.click()
+    await expect.element(novaSwitch).toHaveAttribute("aria-checked", "false")
     expect(helpButton().query()).toBeNull()
-    await tourSwitch.click()
-    await expect.element(tourSwitch).toHaveAttribute("aria-checked", "true")
+    await novaSwitch.click()
+    await expect.element(novaSwitch).toHaveAttribute("aria-checked", "true")
     await closePreferences()
     await expect.element(helpButton()).toBeVisible()
   })
 
-  it("is offered nowhere where the backend has no tour, its switch not available", async () => {
+  it("is offered nowhere where the backend has no tour, whatever Nova says", async () => {
     // The showcase demo follows the experimental channel and has no tour.
     await openWorkspace("/?demo=showcase&channel=experimental")
     await openPreferencesOn("Experimental")
-    const tourSwitch = preferencesDialog().getByRole("switch", { name: "Onboarding tour" })
-    await expect.element(tourSwitch).toBeDisabled()
-    await expect.element(preferencesDialog().getByText("Not available here.").first()).toBeVisible()
+    const novaSwitch = preferencesDialog().getByRole("switch", { name: "Nova" })
+    await novaSwitch.click()
+    await expect.element(novaSwitch).toHaveAttribute("aria-checked", "true")
+    expect(
+      preferencesDialog().getByRole("tabpanel", { name: "Experimental" }).element().textContent,
+    ).not.toContain("short tour")
     await closePreferences()
     await expect.element(page.getByRole("button", { name: "Feedback", exact: true })).toBeVisible()
     expect(helpButton().query()).toBeNull()
@@ -87,43 +81,38 @@ describe("The tour", () => {
     it("asks first, saying what it runs, where, and how to stop it", async () => {
       await openWorkspace(offered)
       await offerFromHelp()
-      await consentSays(
-        "Your own agent leads a small team that builds a little browser game you choose.",
-      )
+      await consentSays("Pi agents lead a small team that builds a little browser game you choose.")
       await consentSays(
         "You answer a question or two, approve one command, and play the game at the end.",
       )
       await consentSays(
-        "Runs three Claude Code agents on its cheapest model, on your own account, for about 5 minutes.",
+        "Runs four Nova agents, a lead on GPT-6.1 Terra and its team on GPT-6 Luna, free and paid by Novadeck, for about 8 minutes.",
+      )
+      await consentSays(
+        "What the agents read and write goes through novadeck.dev to OpenRouter and Microsoft Azure, which runs OpenAI's models.",
       )
       await consentSays(
         "Works in a sandbox repo under ~/.novadeck, made fresh each time. A game you finish is yours to keep.",
       )
+      await consentSays("Downloads Pi, Novadeck's own agent, once: about 50–60 MB.")
       await consentSays("Close the tour's terminal to stop it at any time.")
       await expect.element(start()).toHaveFocus()
     })
 
-    it("offers a choice of agent only where more than one can run it", async () => {
+    it("offers no choice of agent, whichever others are connected", async () => {
       await openWorkspace(offered)
-      await offerFromHelp()
-      await consentSays("Runs three Claude Code agents")
-      const picker = consent().getByRole("radiogroup", { name: "Agent for the tour" })
-      expect(picker.query()).toBeNull()
-      await consent().getByRole("button", { name: "Not now" }).click()
-      await expect.element(consent()).not.toBeInTheDocument()
       await openPreferencesOn("Agents")
       const codex = preferencesDialog().getByRole("switch", { name: "Codex" })
       await codex.click()
       await expect.element(codex).toHaveAttribute("aria-checked", "true")
       await closePreferences()
-      await takeTourFromHelp()
-      await expect.element(picker).toBeVisible()
-      await expect.element(picker.getByRole("radio", { name: "Claude Code" })).toBeVisible()
-      await expect.element(picker.getByRole("radio", { name: "Codex" })).toBeVisible()
-      expect(picker.getByRole("radio", { name: "Antigravity" }).query()).toBeNull()
+      await offerFromHelp()
+      await consentSays("Runs four Nova agents")
+      expect(consent().getByRole("radiogroup").query()).toBeNull()
+      expect(consent().getByRole("radio").query()).toBeNull()
     })
 
-    it("opens the Tour project with its agent starting on its cheapest model", async () => {
+    it("opens the Tour project with Pi starting on the tour's model", async () => {
       await openWorkspace(offered)
       const before = terminalTabNames()
       await offerFromHelp()
@@ -142,13 +131,31 @@ describe("The tour", () => {
       expect(terminalTabNames()).toEqual(before)
     })
 
-    it("says to connect an agent first where none is", async () => {
-      await openWorkspace(offered)
-      await offerFromHelp({ connect: false })
-      await consentSays("Install and connect Claude Code, Codex or Antigravity")
-      expect(start().query()).toBeNull()
-      await consent().getByRole("button", { name: "Close" }).click()
-      await expect.element(consent()).not.toBeInTheDocument()
+    it("says how far Pi's download is, as Nova switched on plays it, and starts once it is in place", async () => {
+      await openWorkspace(`${offered}&tourPi=download`)
+      await offerFromHelp()
+      await consentSays("Downloading Pi")
+      await consentSays("MB")
+      const waiting = consent().getByRole("button", { name: "Waiting for Pi…" })
+      await expect.element(waiting).toHaveAttribute("aria-disabled", "true")
+      await expect.element(start(), { timeout: 15_000 }).toBeVisible()
+      expect(consent().query()?.textContent).not.toContain("Downloading Pi")
+      await start().click()
+      await expectTourOpen()
+    })
+
+    it("says why Pi's download failed, with a Try again that downloads it again", async () => {
+      await openWorkspace(`${offered}&tourPi=fails`)
+      await offerFromHelp()
+      await consentSays("Couldn't reach github.com. Check your connection.")
+      const waiting = consent().getByRole("button", { name: "Start the tour" })
+      await expect.element(waiting).toHaveAttribute("aria-disabled", "true")
+      await consent().getByRole("button", { name: "Try again" }).click()
+      await consentSays("Downloading Pi")
+      await expect.element(start(), { timeout: 15_000 }).not.toHaveAttribute("aria-disabled")
+      expect(consent().getByRole("button", { name: "Try again" }).query()).toBeNull()
+      await start().click()
+      await expectTourOpen()
     })
 
     it("says why it couldn't start, staying open to try again", async () => {
@@ -174,14 +181,13 @@ describe("The tour", () => {
     })
   })
 
-  it("offers to start an agent that hasn't listed its models yet", async () => {
-    await openWorkspace(`${offered}&tourStart=unlisted`)
+  it("shows Nova's model service's own sentence where it has no free ticket to give, staying open", async () => {
+    await openWorkspace(`${offered}&tourStart=tickets`)
     await offerFromHelp()
     await start().click()
-    await consentSays("hasn't listed its models here yet")
-    await consent().getByRole("button", { name: "Start Claude Code" }).click()
-    await expect.element(consent()).not.toBeInTheDocument()
-    await expectSelected("claude")
+    await consentSays("You've used today's free Nova tickets. Try again tomorrow.")
+    await start().click()
+    await expectTourOpen()
   })
 })
 

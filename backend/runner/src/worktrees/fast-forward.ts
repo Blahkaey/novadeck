@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 
 import { git as realGit, gitScope, type Run } from "../checkouts/git.js"
-import { behindMain } from "../checkouts/repository.js"
+import { behindMain, mainBranch } from "../checkouts/repository.js"
 import { logs } from "../log.js"
 import { said } from "./repo.js"
 
@@ -58,9 +58,50 @@ export const refusal = (run: Extract<Run, { ok: false }>): string => {
   return named !== "" ? `${plain}: ${named}` : plain || said(run)
 }
 
+/** The most lines of git's own words a refusal carries, and the longest each may be (the contract's). */
+const printedLines = 20
+const printedWidth = 300
+
+/**
+ * What git printed when it refused, line by line (the card shows it as git said it): the lines
+ * that name files, which git indents, indented again, each cut to the contract's width after that;
+ * `more` is how many lines past the limit there were. Undefined where it printed nothing.
+ */
+export const printed = (
+  run: Extract<Run, { ok: false }>,
+): { readonly git: string[]; readonly more?: number } | undefined => {
+  const all = run.err ?? []
+  if (all.length === 0) return undefined
+  const git = all
+    .slice(0, printedLines)
+    .map((line) =>
+      (/^(error|fatal|hint|warning|please|aborting)\b/i.test(line) || line.endsWith(":")
+        ? line
+        : `    ${line}`
+      ).slice(0, printedWidth),
+    )
+  return all.length > printedLines ? { git, more: all.length - printedLines } : { git }
+}
+
 export type Forwarded =
-  | { readonly ok: true; readonly moved: boolean }
-  | { readonly ok: false; readonly said: string }
+  | { readonly ok: true; readonly moved: false }
+  /**
+   * Moved from the commit HEAD was at to the one main is at; `ref` where the checkout was on
+   * another branch, so only the local main branch moved and no file did.
+   */
+  | {
+      readonly ok: true
+      readonly moved: true
+      readonly from: string
+      readonly to: string
+      readonly ref?: true
+    }
+  | {
+      readonly ok: false
+      readonly said: string
+      readonly git?: string[]
+      readonly more?: number
+    }
 
 /** Why the checkout can't move now: an operation in progress or a lock, else undefined. */
 export const operationIn = async (
@@ -101,15 +142,85 @@ export const trackedChanges = async (
 }
 
 /**
+ * The folder of the worktree (the repository's own checkout included) that has `branch` checked
+ * out, or undefined where none has; also undefined where git can't tell, which the caller's
+ * guarded move then settles.
+ */
+export const heldBy = async (
+  home: string,
+  branch: string,
+  run: typeof realGit = realGit,
+): Promise<string | undefined> => {
+  const listed = await run(home, ["worktree", "list", "--porcelain"], patient)
+  if (!listed.ok) return undefined
+  let folder: string | undefined
+  for (const each of listed.out.split("\n")) {
+    if (each.startsWith("worktree ")) folder = each.slice("worktree ".length).trim()
+    else if (each.trim() === `branch refs/heads/${branch}`) return folder
+  }
+  return undefined
+}
+
+/**
+ * Moves the local main branch to the remote's main while the checkout is on another branch (or
+ * on no branch): only the branch ref moves, checked against the commit it was read at, so no
+ * file, index or HEAD changes. Only where local main is strictly behind and no worktree has it
+ * checked out. Hooks off (a reference-transaction hook included).
+ */
+const moveMainRef = async (home: string, options: FastForward): Promise<Forwarded> => {
+  const run = options.run ?? realGit
+  const main = await mainBranch(home)
+  if (main === undefined || !main.name.startsWith("origin/")) return { ok: true, moved: false }
+  const branch = main.name.slice("origin/".length)
+  const local = await run(
+    home,
+    ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`],
+    small,
+  )
+  if (!local.ok) return { ok: true, moved: false }
+  const was = local.out.trim()
+  if (was === "" || was === main.commit) return { ok: true, moved: false }
+  const held = await run(home, ["merge-base", "--is-ancestor", was, main.commit], small)
+  if (!held.ok) return { ok: true, moved: false }
+  const holder = await heldBy(home, branch, run)
+  if (holder !== undefined) return { ok: false, said: `${branch} is checked out in ${holder}.` }
+  const hooks = await options.hooks()
+  const moved = await run(
+    home,
+    [
+      "-c",
+      `core.hooksPath=${hooks}`,
+      "update-ref",
+      "-m",
+      "novadeck: fast-forward to origin",
+      `refs/heads/${branch}`,
+      main.commit,
+      was,
+    ],
+    { cap: 4096, env: options.env ?? {} },
+  )
+  return moved.ok
+    ? { ok: true, moved: true, from: was, to: main.commit, ref: true }
+    : // update-ref's words are not those of the `git fetch .` the card shows for this move: only
+      // Novadeck's own are sent.
+      { ok: false, said: refusal(moved) }
+}
+
+const gitSaid = (
+  run: Extract<Run, { ok: false }>,
+): { readonly git?: string[]; readonly more?: number } => printed(run) ?? {}
+
+/**
  * Moves the repository's own checkout (`home`, never a linked worktree) to the remote's main
  * when it is on the branch main is and strictly behind it, with `git merge --ff-only` to the
  * very commit that was checked, hooks off. Without `allowChanges` it also waits for a checkout
- * with no tracked changes and no operation in progress. Never throws.
+ * with no tracked changes and no operation in progress. Where the checkout is on another
+ * branch, local main is moved as a ref alone (`moveMainRef`). Never throws.
  */
 export const fastForward = async (home: string, options: FastForward): Promise<Forwarded> => {
   const run = options.run ?? realGit
   const behind = await behindMain(home)
-  if (behind === undefined) return { ok: true, moved: false }
+  if (behind === undefined) return moveMainRef(home, options)
   const working = await run(home, ["rev-parse", "--is-inside-work-tree"], small)
   if (!working.ok || working.out.trim() !== "true") return { ok: true, moved: false }
   const operation = await operationIn(home, run)
@@ -163,5 +274,7 @@ export const fastForward = async (home: string, options: FastForward): Promise<F
         data: { home, was: behind.branch, now: after.ok ? after.out.trim() : "detached" },
       },
     )
-  return merged.ok ? { ok: true, moved: true } : { ok: false, said: refusal(merged) }
+  return merged.ok
+    ? { ok: true, moved: true, from: behind.head, to: behind.commit }
+    : { ok: false, said: refusal(merged), ...gitSaid(merged) }
 }

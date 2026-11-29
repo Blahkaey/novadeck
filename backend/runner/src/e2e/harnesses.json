@@ -1,12 +1,12 @@
 {
   "claude": {
     "package": "@anthropic-ai/claude-code",
-    "version": "2.1.329",
+    "version": "2.1.331",
     "bin": "claude"
   },
   "codex": {
     "package": "@openai/codex",
-    "version": "0.171.0",
+    "version": "0.172.0",
     "bin": "codex"
   },
   "opencode": {
@@ -14,30 +14,63 @@
     "version": "1.19.6",
     "bin": "opencode"
   },
+  "pi": {
+    "package": "@earendil-works/pi-coding-agent",
+    "version": "1.6.0",
+    "bin": "pi",
+    "tools": {
+      "fd": {
+        "version": "10.5.2",
+        "bin": "fd",
+        "releases": {
+          "linux-x64": {
+            "archive": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz",
+            "sha512": "754228082e6c4171d805dd10cb182d53d42995bc368b0e2bbcf86ca99eb2c8aa4ff01bf57b5222b09c91f9ac0c63c8889549ce93ab0456b8766296f9132cfbe0",
+            "member": "fd-v10.5.2-x86_64-unknown-linux-musl/fd"
+          },
+          "darwin-arm64": {
+            "archive": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-aarch64-apple-darwin.tar.gz",
+            "sha512": "893b14d103153630fd07feffd91ca36b6b4020a207b67d226cf86ba3ea05c35a5986c4c23d8348fd0562acad119dca8a9ea69a0e8a12836a36dcccb34c3b12bc",
+            "member": "fd-v10.5.2-aarch64-apple-darwin/fd"
+          },
+          "darwin-x64": {
+            "archive": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-apple-darwin.tar.gz",
+            "sha512": "f54d405270501ca1af9952e083fafbda25826edcbf1472aa798592dfa865ea531576ca732207bc283636b2e9b7488b878d0d056bcb9028ba5af2e6a93471fbab",
+            "member": "fd-v10.5.2-x86_64-apple-darwin/fd"
+          },
+          "win32-x64": {
+            "archive": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip",
+            "sha512": "fe3d8b1e08ab371ad88c46efc2894450c97cfd5f6a5867a81efd2daeef14b155d985d5936ab01ce2554337cc0e0dfdf8617577cc6a7933047fa56289d785d63e",
+            "member": "fd-v10.5.2-x86_64-pc-windows-msvc/fd.exe"
+          }
+        }
+      }
+    }
+  },
   "agy": {
-    "version": "1.5.13",
+    "version": "1.5.16",
     "bin": "agy",
     "releases": {
       "linux-x64": {
-        "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.13-5999302598852608/linux-x64/cli_linux_x64.tar.gz",
-        "sha512": "014b37387703acab1f47cd532c8bb60167a6a3537b0f9891de03f1b1ffa9614307bc83c4b2f7551273b0877d722716b0cd9e26782f6b2a50705db4f05e18c68f",
+        "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.16-5250855658717184/linux-x64/cli_linux_x64.tar.gz",
+        "sha512": "3dee9f26e298156db673f6ce2a0f5dfed5b30006e04ceb9809c68070e7b717587b33a3da0f8bc2eda45af81a50bc8b14c82b28ae5832bcfe3e7fd49397117b31",
         "manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
         "member": "antigravity"
       },
       "win32-x64": {
-        "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.13-5999302598852608/windows-x64/cli_windows_x64.exe",
-        "sha512": "6b80a17a2bc34a969ed9ba31500a8201b0b4aad3e7fe061374022d161fec8bd7de49b6dc069a6ac67a90632e8671bbe860a7e94309bc5adbc536d27a75a86b58",
+        "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.16-5250855658717184/windows-x64/cli_windows_x64.exe",
+        "sha512": "058a85911c40a0beba24d0ae4e3227ea5060388060d4746aa6b48722ff43516c16fbffe6d30e31e2c266d5b47495a7886f072cc4e0143b26eb3cd9a007578c83",
         "manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json"
       },
       "darwin-arm64": {
-        "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.13-5999302598852608/darwin-arm/cli_mac_arm64.tar.gz",
-        "sha512": "d9825ebce6954df6b7841970fd7ef3d37acdfe628993f14c396ec73b20ed06bbe95e7b7be047e7c0b0baaf009f75fe95ce051b9f4af5e84b002da15bda4a1f45",
+        "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.16-5250855658717184/darwin-arm/cli_mac_arm64.tar.gz",
+        "sha512": "33f5617dc74fea606d47b2483c6d271c850c9f3c9c55b724c664c3c0d4b82100d819fbcf55714f851765f6628d4296883ac8939b4fdeb55d5e6b9ce923135d18",
         "manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json",
         "member": "antigravity"
       },
       "darwin-x64": {
-        "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.13-5999302598852608/darwin-x64/cli_mac_x64.tar.gz",
-        "sha512": "6a7087eb847029bead89d496a6c4a5d3ec8552f351a486b3917948fee2a9a72ec6e2be7eae866b975b8ed3fc2a1827cf176b5bd45d6eb9970424fec4352d3930",
+        "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.16-5250855658717184/darwin-x64/cli_mac_x64.tar.gz",
+        "sha512": "b3eae073ee633032e9d473cdc7725c30bdfe2e09436bc36cfb3422e7e5fa3733de9591a7f78d02362294e7bf87e345d70e5d839689e526129a6f3fc041857a05",
         "manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_amd64.json",
         "member": "antigravity"
       }

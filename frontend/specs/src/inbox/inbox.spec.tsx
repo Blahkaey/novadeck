@@ -85,6 +85,23 @@ const press = async (open: ReturnType<typeof sheet>, name: RegExp | string): Pro
   await cardStill()
   await answer(open, name).click()
 }
+// Presses a row as `press` does, and again while what it brings hasn't shown: the card holds a
+// click back for a moment (`movedGuardMs`) after the context over it moves it, and on a loaded
+// runner the context can come in after the card stood still for as long as the spec watched, so
+// the press is taken for one aimed at where the card was, as a person would press again. Only a
+// press that brings nothing is repeated, so a row that needs two presses gets them one at a time.
+const pressUntil = async (
+  open: ReturnType<typeof sheet>,
+  name: RegExp | string,
+  brings: () => Promise<void>,
+  triesLeft = 3,
+): Promise<void> => {
+  await press(open, name)
+  await brings().catch((error: unknown) => {
+    if (triesLeft === 1) throw error
+    return pressUntil(open, name, brings, triesLeft - 1)
+  })
+}
 // A row that takes the person's own words: the field in its place, named by the row's words.
 const ownWords = (open: ReturnType<typeof sheet>, name: string) =>
   open.getByRole("textbox", { name, exact: true })
@@ -154,7 +171,7 @@ describe("The Inbox's list", () => {
     await expect.element(rows()).toHaveLength(settledRows)
     await expect
       .element(rows().filter({ hasText: "Seems stuck" }))
-      .toMatchTextContent(/Seems stuck: the same failure 3 times[\s\S]*7m[\s\S]*api-service/)
+      .toMatchTextContent(/Seems stuck: the same failure 3 times[\s\S]*api-service[\s\S]*7m/)
     // Newest first: the held message (3m) before the stuck agent (7m) before the login (11m).
     const order = (): string[] =>
       Array.from(document.querySelectorAll("[data-inbox-row]")).map(
@@ -489,12 +506,13 @@ describe("An Inbox entry's sheet", () => {
 
       await expect.element(open).toMatchTextContent("Hard to undo: This sets the database schema")
       await expect.element(open.getByText("its pick")).toBeVisible()
-      await press(open, /Our own retries/)
-      await expect.element(answer(open, /Our own retries/)).toMatchTextContent("↵ again to send it")
+      await pressUntil(open, /Our own retries/, () =>
+        expect.element(answer(open, /Our own retries/)).toMatchTextContent("↵ again to send it"),
+      )
       await expectStaysAbsent(confirmation())
-      await press(open, /Our own retries/)
-
-      await expect.element(confirmation()).toMatchTextContent("Reply queued for @fox.")
+      await pressUntil(open, /Our own retries/, () =>
+        expect.element(confirmation()).toMatchTextContent("Reply queued for @fox."),
+      )
     })
 
     it("keeps a reply it has not sent as a draft on the row", async () => {
@@ -518,15 +536,24 @@ describe("An Inbox entry's sheet", () => {
   context("when a reply fails", () => {
     it("keeps the sheet and says why, and shows no receipt", async () => {
       await openInbox(`${inbox}&inboxAnswer=failed`)
+      // The list is still filling in, and a row that lands above this one moves its sheet.
+      await lookAway()
+      await expect.element(rows()).toHaveLength(settledRows)
       await row("How should failed payment webhooks retry").click()
       const open = sheet("Dev server")
-      await press(open, /Our own retries/)
-      await press(open, /Our own retries/)
-      await expect.element(open.getByRole("alert")).toMatchTextContent("Try again")
+      await pressUntil(open, /Our own retries/, () =>
+        expect.element(answer(open, /Our own retries/)).toMatchTextContent("↵ again to send it"),
+      )
+      await pressUntil(open, /Our own retries/, () =>
+        expect.element(open.getByRole("alert")).toMatchTextContent("Try again"),
+      )
       await expectStaysAbsent(confirmation())
-      await press(open, /Our own retries/)
-      await press(open, /Our own retries/)
-      await expect.element(confirmation()).toMatchTextContent("Reply queued for @fox.")
+      await pressUntil(open, /Our own retries/, () =>
+        expect.element(answer(open, /Our own retries/)).toMatchTextContent("↵ again to send it"),
+      )
+      await pressUntil(open, /Our own retries/, () =>
+        expect.element(confirmation()).toMatchTextContent("Reply queued for @fox."),
+      )
     })
 
     it("says a stale ask is no longer available, keeping the words", async () => {
@@ -681,6 +708,9 @@ describe("The Inbox's history", () => {
   it("offers no Mark all read", async () => {
     await openInbox()
     await lookAway()
+    // The list is still filling in, and a row that lands above this one moves its buttons
+    // from under the pointer.
+    await expect.element(rows()).toHaveLength(settledRows)
     await rows().filter({ hasText: "webhooks" }).hover()
     await dismissButton("webhooks").click()
 
@@ -792,7 +822,7 @@ describe("Dismissing an ask", () => {
     await expect.element(resolved).toHaveAttribute("data-settled", "dismissed")
     await expect.element(dismissButton("webhooks")).not.toBeInTheDocument()
     await row("webhooks").click()
-    await expect.element(page.getByRole("dialog")).toMatchTextContent("You dismissed this ask")
+    await expect.element(page.getByRole("dialog")).toMatchTextContent("You dismissed this entry")
   })
 
   it("dismisses on Delete, with the keyboard on to the next row", async () => {
@@ -834,6 +864,21 @@ describe("Snoozing a row", () => {
     page.getByRole("button", { name: new RegExp(`^${name}: .*${subject}`) })
   const box = (element: Element): DOMRect => element.getBoundingClientRect()
 
+  it("keeps a long project clear of the buttons that come in, with no wait to make room", async () => {
+    await openInbox()
+    await lookAway()
+    await expect.element(rows()).toHaveLength(settledRows)
+    // An open ask: both buttons, and no wait while its agent works on.
+    const ask = rows().filter({ has: button("Dismiss", "preview") })
+    ask.element().querySelector(".inbox-row-project")!.textContent = "customer-portal-frontend"
+    await ask.hover()
+    const snooze = button("Snooze", "preview").element()
+    await expect.poll(() => getComputedStyle(snooze).transform).toBe("none")
+    await expect.poll(() => getComputedStyle(snooze).opacity).toBe("1")
+    const words = ask.element().querySelector(".inbox-row-words")!
+    expect(box(words).right).toBeLessThanOrEqual(box(snooze).left)
+  })
+
   it("puts the unsnooze button where the dismiss button was, and the row isn't dismissed until it is back", async () => {
     await openInbox()
     await lookAway()
@@ -843,20 +888,26 @@ describe("Snoozing a row", () => {
     await expect.element(button("Dismiss", "webhooks")).toBeVisible()
     await button("Snooze", "webhooks").click()
 
-    // The pointer is still on the row: the button is over the bell-off, at the top right.
+    // The pointer is still on the row: the button fades in over the bell-off, which slides
+    // out, at the end of the detail line.
     await expect.element(webhooks).toHaveAttribute("data-snoozed", "true")
     await webhooks.hover()
     await expect.element(button("Unsnooze", "webhooks")).toBeVisible()
     await expect.element(button("Dismiss", "webhooks")).not.toBeInTheDocument()
-    const at = box(button("Unsnooze", "webhooks").element())
-    const wait = webhooks.element().querySelector(".inbox-row-wait")!
+    const unsnooze = button("Unsnooze", "webhooks").element()
+    const wait = webhooks.element().querySelector<HTMLElement>(".inbox-row-wait")!
+    await expect.poll(() => getComputedStyle(unsnooze).transform).toBe("none")
+    await expect.poll(() => getComputedStyle(unsnooze).opacity).toBe("1")
+    await expect.poll(() => getComputedStyle(wait).opacity).toBe("0")
+    const at = box(unsnooze)
+    // Where the bell-off stands at rest, without the slide that moves it out.
+    wait.style.transform = "none"
     const mark = box(wait.querySelector("svg")!)
-    expect(getComputedStyle(wait).visibility).toBe("hidden")
-    const whole = box(webhooks.element())
+    wait.style.removeProperty("transform")
     expect(at.top).toBeLessThan(mark.top)
     expect(at.bottom).toBeGreaterThan(mark.bottom)
-    expect(Math.abs((at.left + at.right) / 2 - (mark.left + mark.right) / 2)).toBeLessThan(2)
-    expect((at.top + at.bottom) / 2).toBeLessThan((whole.top + whole.bottom) / 2)
+    // Within the 2px the buttons' inset (8px, a tab's) differs from the line's (10px) by.
+    expect(Math.abs((at.left + at.right) / 2 - (mark.left + mark.right) / 2)).toBeLessThanOrEqual(2)
     row("webhooks").element().focus()
     await userEvent.keyboard("{Delete}")
     await expectStaysAbsent({

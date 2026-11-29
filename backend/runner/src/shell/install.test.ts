@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { buildFor } from "@novadeck/harness-nova/pin"
 import { vi } from "vitest"
 
 import { agyPreToolUse, setAgyPreToolUse } from "../shipping/hooks.js"
@@ -120,7 +121,9 @@ describe("the Windows shims", () => {
       cmdShimDir: "C:\\data\\agy-cmd",
     }).filter((file) => file.path.endsWith(".cmd") && file.path.startsWith(paths.bin))
     expect(shims.map((file) => file.path).toSorted()).toEqual(
-      ["agy.cmd", "claude.cmd", "codex.cmd", "opencode.cmd"].map((name) => join(paths.bin, name)),
+      ["agy.cmd", "claude.cmd", "codex.cmd", "nova.cmd", "opencode.cmd", "pi.cmd"].map((name) =>
+        join(paths.bin, name),
+      ),
     )
     for (const { content } of shims) {
       expect(content).toContain("\r\n")
@@ -133,6 +136,43 @@ describe("the Windows shims", () => {
     const shims = shellFiles(paths, "linux").filter((file) => file.path.startsWith(paths.bin))
     expect(shims.length).toBeGreaterThan(0)
     for (const { content } of shims) expect(content).not.toContain("\r")
+  })
+})
+
+describe("Nova's launcher", () => {
+  it("starts the build fetched into Novadeck's data folder, beside the shell folder, on its own agent folder", () => {
+    const paths = shellPaths(join("/data", "shell"), "linux")
+    const launcher = shellFiles(paths, "linux").find((file) => file.path === paths.nova.launcher)
+    expect(paths.nova).toEqual({
+      launcher: join("/data", "shell", "nova", "nova"),
+      data: join("/data"),
+      on: join("/data", "shell", "nova", "on"),
+    })
+    expect(launcher?.mode).toBe(0o700)
+    expect(launcher?.content).toContain(`'${join("/data", "nova", "agent")}'`)
+    const build = buildFor("linux", process.arch === "arm64" ? "arm64" : "x64")
+    if (!build) throw new Error("no Linux build")
+    expect(launcher?.content).toContain(
+      `novadeck_program='${join("/data", "nova", `1.6.0-${build.sha256.slice(0, 12)}`, "pi", "pi")}'`,
+    )
+    expect(launcher?.content).toContain(`'${paths.relay}' fetch nova`)
+    expect(launcher?.content).toContain(`-e '${join(paths.plugins.pi, "novadeck.mjs")}'`)
+  })
+
+  it("is nova in the shims' folder too, while Nova is on", () => {
+    const paths = shellPaths(join("/data", "shell"), "linux")
+    expect(paths.nova.on).toBe(join("/data", "shell", "nova", "on"))
+    const nova = shellFiles(paths, "linux").find((file) => file.path === join(paths.bin, "nova"))
+    expect(nova?.mode).toBe(0o700)
+    expect(nova?.content).toContain(`[ -f '${paths.nova.on}' ] && exec '${paths.nova.launcher}'`)
+  })
+
+  it("is a cmd file with CRLF line endings on Windows", () => {
+    const paths = shellPaths("C:\\data\\shell", "win32")
+    const launcher = shellFiles(paths, "win32").find((file) => file.path === paths.nova.launcher)
+    expect(paths.nova.launcher.endsWith(join("nova", "nova.cmd"))).toBe(true)
+    expect(launcher?.content).toContain("\r\n")
+    expect(launcher?.content).not.toMatch(/(?<!\r)\n/)
   })
 })
 

@@ -3,6 +3,7 @@ import type { FilesExclude, ProjectFiles } from "@novadeck/core/files"
 import { activeProject } from "@novadeck/core/state"
 import { useCallback, useMemo } from "react"
 
+import { syncFeedOf, type TerminalFollower } from "../sidebar/files-sync"
 import { latestTurnEnd } from "../sidebar/files-turns"
 import { filesOfWorks } from "../sidebar/files-works"
 import { FilesPanel } from "../sidebar/FilesPanel"
@@ -17,6 +18,7 @@ import {
   sameWorks,
   savingFirst,
 } from "./files-feed"
+import { followTerminal } from "./files-terminals"
 import { usePanelOpen, usePanelShowing } from "./panels-shown"
 import { currentState, sameItems } from "./selectors"
 import { useWorktreesShown } from "./use-worktrees-shown"
@@ -27,19 +29,39 @@ const sameHandles = (a: ReadonlyMap<string, string>, b: ReadonlyMap<string, stri
 // The Files panel, wired to where the backend reads the projects' files. It reads when an agent's
 // turn last ended itself, to read its folders again, so that wakes no other panel.
 export const FilesSection = ({ files }: { readonly files: ProjectFiles }): React.JSX.Element => {
-  const { commands, backend, ui } = useWorkspaceServices()
+  const { commands, backend, ui, workspace: workspaceStore } = useWorkspaceServices()
   const projectId = useWorkspaceState((workspace) => workspace.activeProjectId)
   const turn = useWorkspaceState((workspace) => latestTurnEnd(activeProject(workspace)!))
   const filesProject = useStoreSelector(files.state, (state) => state.projects[projectId])
   const list = useCallback((folder: string) => files.list(projectId, folder), [files, projectId])
-  const { checkout: readCheckout, update } = files
-  const checkout = useMemo(
-    () =>
-      readCheckout && update
-        ? { read: () => readCheckout(projectId), update: () => update(projectId) }
-        : undefined,
-    [readCheckout, update, projectId],
-  )
+  // How the project's repositories stand against their origins, as the rail and the notices follow
+  // them too.
+  const sync = useMemo(() => syncFeedOf(files, projectId), [files, projectId])
+  // The terminals a Files card's command runs in: opened beside the person's own without taking
+  // the view, shown on Show it, and followed while they go.
+  const terminals = useMemo(() => {
+    // One follower for each terminal, which keeps where it got to while no card shows it.
+    const followers = new Map<string, TerminalFollower>()
+    return {
+      run: ({ directory, command }: { directory: string | undefined; command: string }) => {
+        const id = commands.add({
+          command,
+          title: command,
+          quiet: true,
+          ...(directory !== undefined && { directory }),
+        })
+        // Followed from now on, whether or not a card shows it.
+        followers.set(id, followTerminal(workspaceStore, id, Date.now()))
+        return id
+      },
+      show: (id: string) => commands.reveal(id, "terminals"),
+      follow: (id: string, since: number) => {
+        const known = followers.get(id) ?? followTerminal(workspaceStore, id, since)
+        followers.set(id, known)
+        return known
+      },
+    }
+  }, [commands, workspaceStore])
   // What hides files from it: the person's patterns for every project, and the project's own where
   // the backend keeps them.
   const exclude = useUiState((state) => state.preferences.filesExclude)
@@ -164,7 +186,8 @@ export const FilesSection = ({ files }: { readonly files: ProjectFiles }): React
       entries={entries}
       onMoved={onMoved}
       turn={turn}
-      checkout={checkout}
+      sync={sync}
+      terminals={terminals}
       watch={watchWorks}
       onOpenFile={onOpenFile}
       onOpenFolder={onOpenFolder}

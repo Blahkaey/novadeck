@@ -30,6 +30,8 @@ export const lists: ShapeLists = {
     // What a hook injected: Novadeck's standing notices ride on a prompt this way (probed
     // 2026-11-20, 1.5.13); text with none of its notices is read for nothing.
     "step:SYSTEM_SDK/EPHEMERAL_MESSAGE",
+    // The same from 1.5.18, in the wrapper of a system message (probed 2026-11-27, 1.5.18).
+    "step:SYSTEM_SDK/SYSTEM_MESSAGE",
     "tag:USER_REQUEST",
     // The Inbox reply tag, typed by the doorbell as the person's own prompt.
     "tag:novadeck-reply",
@@ -40,6 +42,11 @@ export const lists: ShapeLists = {
   skipped: [
     // Subagents' messages and hooks' continuations.
     "step:SYSTEM/SYSTEM_MESSAGE",
+    // A model call that failed, retried or the turn's last, its `error` the API's ("API
+    // error (attempt 1): … HTTP 503 …", or a 429), with no content: its own state, as Claude
+    // Code's `record:system` is; a failed turn's error comes from its Stop hook (seen from
+    // 2026-11-18 locally, and on CI's 1.5.13, 2026-11-24).
+    "step:SYSTEM/ERROR_MESSAGE",
     // An image a tool read shows as the text beside it.
     "media:MODEL/GENERIC",
   ],

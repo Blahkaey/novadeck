@@ -9,6 +9,7 @@ import type { TerminalKey } from "@novadeck/core/port"
 import { waitingAgents } from "@novadeck/core/terminals/ending"
 import { nextWaitingChange } from "@novadeck/core/terminals/waiting"
 import type { TerminalMetadata, Workspace } from "@novadeck/core/types"
+import { useRenderAt } from "@novadeck/toolkit/useRenderAt"
 import { useTourBusy, useTourOffer } from "@novadeck/tour/TourProvider"
 import {
   memo,
@@ -31,13 +32,15 @@ import {
 import { SubscriptionUsage } from "../shell/SubscriptionUsage"
 import { WorkspaceFooter } from "../shell/WorkspaceFooter"
 import { programIcon } from "../terminals/processes/profiles"
-import { useRenderAt } from "../terminals/useRenderAt"
 import { chatOfferDue, selectedAgentCanChat } from "./chat-offer"
 import { useUiState, useWorkspaceServices, useWorkspaceState } from "./controller/context"
 import { useAccounts } from "./controller/footer-accounts"
+import { FooterAwakeCup } from "./FooterAwakeCup"
+import { useShownMurmur } from "./murmur-shown"
 import { crashLoopQuestion, currentState, shallowEqual } from "./selectors"
-import { chatViewOn, dismissWhatsNew, onboardingTourOn } from "./ui-store"
+import { chatViewOn, dismissWhatsNew, keepAwakeOn } from "./ui-store"
 import { useBusyTerminals } from "./use-busy-terminals"
+import { useFailingOrigins } from "./use-failing-origins"
 import { useOfferNews } from "./use-offer-news"
 
 // Every terminal of every session of every project, in their order: the same array while none
@@ -68,10 +71,17 @@ export const FooterSection = memo((): React.JSX.Element => {
     [store],
   )
   const crashes = useUiState((state) => state.crashLoop)
-  // The Help menu offers the onboarding tour, an experimental feature: it shows only while
-  // IS_EXPERIMENTAL and the tour's own switch are on, and where the backend has a tour, which
-  // its one item offers.
-  const tourOn = useUiState(onboardingTourOn)
+  // The coffee cup shows while Keep awake is on, where the app takes a wish and says whether it holds.
+  const awakeOn = useUiState(keepAwakeOn)
+  const { keepAwakeFor, keepAwakeHolding } = backend
+  // The Help menu offers the onboarding tour, which runs on Nova, an experimental feature: it
+  // shows only while IS_EXPERIMENTAL and Nova's switch are on, and where the backend has a tour,
+  // which its one item offers.
+  const novaOn = useSyncExternalStore(
+    backend.nova?.enabled.subscribe ?? always,
+    () => backend.nova?.enabled.getSnapshot() ?? false,
+  )
+  const tourOn = useUiState((state) => state.flags.IS_EXPERIMENTAL) && novaOn
   const tour = useTourOffer()
   const helpItems = useMemo(
     () => (tour ? [{ value: "tour", label: "Take the tour", onSelect: () => tour.offer() }] : []),
@@ -82,6 +92,7 @@ export const FooterSection = memo((): React.JSX.Element => {
   const whatsNew = useUiState((state) => state.whatsNew)
   const sandbox = useUiState((state) => state.sandbox)
   const sandboxOpen = useUiState((state) => state.sandboxOpen)
+  const origin = useFailingOrigins()
   const portableState = useUiState((state) => state.portable)
   const portable = portableState?.portable === true
   // A desktop app that can say it is portable has not yet: the sandbox chip waits, so it does not
@@ -129,8 +140,9 @@ export const FooterSection = memo((): React.JSX.Element => {
     canChat,
     touring: tourBusy,
   })
-  const murmurState = useSyncExternalStore(backend.murmur?.state.subscribe ?? always, () =>
-    backend.murmur?.state.getSnapshot(),
+  const murmur = useShownMurmur(backend)
+  const murmurState = useSyncExternalStore(murmur?.state.subscribe ?? always, () =>
+    murmur?.state.getSnapshot(),
   )
   // A downloaded update the person can restart into now: not a portable copy, which has its
   // own chip, and only from a desktop app that can.
@@ -344,10 +356,10 @@ export const FooterSection = memo((): React.JSX.Element => {
           : undefined
       }
       murmur={
-        backend.murmur && murmurState
+        murmur && murmurState
           ? {
               state: murmurState,
-              actions: backend.murmur,
+              actions: murmur,
               blocked: asking || welcome || sandboxOpen || (portable && portableCardOpen),
               returnFocus: () => {
                 const { selected, view } = currentState(store.getSnapshot())
@@ -367,7 +379,11 @@ export const FooterSection = memo((): React.JSX.Element => {
             }
           : undefined
       }
+      origin={origin}
       usage={<SubscriptionUsage accounts={accounts} onMove={move} />}
+      awake={
+        awakeOn && keepAwakeFor && keepAwakeHolding && <FooterAwakeCup holding={keepAwakeHolding} />
+      }
       feedback={
         backend.feedback && (
           <FeedbackButton feedback={backend.feedback} titleOf={titleOf} iconOf={programIcon} />

@@ -4,16 +4,19 @@ import {
   type FilesExclude,
   type FolderListing,
   type FilesProject,
+  type RepoSync,
 } from "@novadeck/core/files"
 import { panelLabels } from "@novadeck/core/types"
 import { ConfirmDialog } from "@novadeck/toolkit/ConfirmDialog"
 import { ContextMenu } from "@novadeck/toolkit/ContextMenu"
 import { clipboardOf, isElement } from "@novadeck/toolkit/realm"
+import { Sheet } from "@novadeck/toolkit/Sheet"
 import { SubjectBar, SubjectDetail, SubjectName, SubjectSide } from "@novadeck/toolkit/SubjectBar"
 import { Tooltip } from "@novadeck/toolkit/Tooltip"
 import { ChevronsDownUp, EyeOff, File, Folder, RefreshCw, X } from "lucide-react"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from "react"
 
+import { workspaceBox } from "../interaction/dom"
 import {
   currentPlatform,
   filesShortcutBindings,
@@ -50,6 +53,17 @@ import { exactPattern, hiddenUnder, hidesOf, hidingPattern } from "./files-exclu
 import { textWidth } from "./files-fonts"
 import { filesMenu } from "./files-menu"
 import {
+  behindStanding,
+  asksLook,
+  hidesLook,
+  lookKey,
+  rootRepo,
+  type DependencyRun,
+  type SyncFeed,
+  type SyncTerminals,
+  type RepoRun,
+} from "./files-sync"
+import {
   buildTree,
   chipsOf,
   estimateChipWidth,
@@ -72,12 +86,12 @@ import {
   type FilesRow,
 } from "./files-tree"
 import { placesOf, rowHeight, scrollToLine, windowOf } from "./files-window"
-import { CheckoutLine, useCheckout, type Checkout } from "./FilesCheckout"
 import { FilesExcludeDialog } from "./FilesExcludeDialog"
 import { NameRow } from "./FilesNameRow"
 import { FilesStrip } from "./FilesStrip"
+import { SyncCard, SyncLine, cardLabel, type SyncCardKind } from "./FilesSync"
 import { NoteRow, TreeRow, type Pointed } from "./FilesTreeRows"
-import { usePanelView } from "./panel-host"
+import { usePanelHost, usePanelView } from "./panel-host"
 import { SidebarPanel } from "./SidebarPanel"
 import { useFilesClipboard, type PasteChanges } from "./useFilesClipboard"
 import { useFilterMotion } from "./useFilterMotion"
@@ -89,6 +103,7 @@ import {
   type ProjectExcludeSource,
 } from "./useProjectExclude"
 import { usePulses } from "./usePulses"
+import { useRepoSync } from "./useRepoSync"
 import { useShowingNow } from "./useShowingNow"
 import { useSystemFilesPaste } from "./useSystemFilesPaste"
 import { useTreeMeasure } from "./useTreeMeasure"
@@ -140,6 +155,59 @@ type Landing = {
   readonly was: { readonly selected: string | null; readonly stop: string | null }
 }
 
+// A repository's row as the tree draws it now on the panel's page, or, for the project's own, the
+// line over the tree.
+const rowOf = (path: string, page: Document): HTMLElement | null =>
+  path === ""
+    ? page.querySelector<HTMLElement>(".files-sync-line")
+    : (page
+        .querySelector<HTMLElement>(`.files-row-select[data-path="${CSS.escape(path)}"]`)
+        ?.closest<HTMLElement>(".files-row") ?? null)
+
+// Where focus goes back to from a repository's card: its row's button in the tree, or, for the
+// project's own repository, the mark on the line over the tree that opened it.
+const returnOf = (row: HTMLElement, path: string, page: Document): HTMLElement | null => {
+  const at = row.isConnected ? row : rowOf(path, page)
+  return (
+    at?.querySelector<HTMLElement>(".files-row-select") ??
+    at?.querySelector<HTMLElement>(`[data-sync-mark="${CSS.escape(path)}"]`) ??
+    at?.querySelector<HTMLElement>("button") ??
+    // The line went with what it said (a push that landed): the tree's Tab stop.
+    page.querySelector<HTMLElement>(".files-row-select[tabindex='0']") ??
+    null
+  )
+}
+
+// What a card opened from a repository's menu entry hangs off: its mark, else its row.
+const markOf = (path: string, page: Document): HTMLElement =>
+  page.querySelector<HTMLElement>(`[data-sync-mark="${CSS.escape(path)}"]`) ??
+  page.querySelector<HTMLElement>(`.files-row-select[data-path="${CSS.escape(path)}"]`) ??
+  page.body
+
+// What Tab moves between in a card, in order.
+const tabbablesIn = (root: HTMLElement): HTMLElement[] =>
+  Array.from(
+    root.querySelectorAll<HTMLElement>("button:not([disabled]), [href], [tabindex='0']"),
+  ).filter((each) => each.tabIndex >= 0)
+
+// How long after a step's terminal ends the repositories are read again: past the runner's few
+// seconds of keeping how each stands, so the second read is newer than the step.
+const stepReadAgainMs = 6000
+
+// The steps a card runs in a terminal for main's commits origin lacks: put them on top of origin's
+// (where origin moved too), and push them.
+type Step = "pull" | "push"
+const stepCommand = (repo: RepoSync, step: Step): string | undefined =>
+  step === "push" ? repo.outgoing?.command : repo.outgoing?.pull
+
+// What a step was run on: the commits main had to send, by its newest, and the command.
+const stepKey = (repo: RepoSync, step: Step): string | undefined => {
+  const command = stepCommand(repo, step)
+  return repo.outgoing && command !== undefined
+    ? `${repo.outgoing.commits[0]?.commit ?? ""}\0${command}`
+    : undefined
+}
+
 // A line's key among the slots, and its slot's data-line.
 const lineKey = (line: FilesRow | FilesNote | FilesNaming): string =>
   isNote(line) ? `${line.path}\0${line.note}` : isNaming(line) ? "\0naming" : line.node.path
@@ -175,7 +243,8 @@ const FilesPanelView = ({
   entries,
   onMoved,
   turn,
-  checkout,
+  sync,
+  terminals,
   watch,
   onOpenFile,
   onOpenFolder,
@@ -207,8 +276,10 @@ const FilesPanelView = ({
   onMoved?: ((from: string, to: string) => void) | undefined
   // When an agent's turn last ended in the project, which has the folders read again.
   turn: number
-  // The project's own checkout against its remote's main, where the backend has one to move.
-  checkout?: Checkout | undefined
+  // How the project's git repositories stand against their origins' main, where the backend tells.
+  sync?: SyncFeed | undefined
+  // Opens, shows and follows the terminal a card's command runs in, where the app can.
+  terminals?: SyncTerminals | undefined
   // Follows the works `project` comes from until the returned release is called, where it
   // comes from them.
   watch?: (() => () => void) | undefined
@@ -332,9 +403,172 @@ const FilesPanelView = ({
     if (!showing) return
     for (const folder of wanted) if (!listings.has(folder) && !isReading(folder)) read(folder)
   }, [showing, wanted, listings, read, isReading])
-  // The backend moved the checkout to main: the files on disk changed, so what is on screen is
-  // read again, added and removed files with it.
-  const checkoutState = useCheckout(checkout, showing, turn, () => wantedNow.current.forEach(read))
+  // The repositories against their origins. Shown, or shown again, or an agent's turn ended: asked
+  // again now. The backend moved a checkout to main, or the person's own pull or commit moved it:
+  // the files on disk changed, so what is on screen is read again, added and removed files with it.
+  const repos = useRepoSync(sync)
+  // The dots whose ring has flared, by path and what they were about: a row the tree draws again
+  // (scrolled back into view, unfolded) doesn't flare its dot once more.
+  // The feed keeps which have flared, so switching projects and back flares none again.
+  const rings = (repo: RepoSync): boolean => sync?.rang(repo.path) !== lookKey(repo)
+  const rang = (repo: RepoSync) => (): void => sync?.ring(repo.path, lookKey(repo))
+  // Shown, the repositories are asked of faster than when only the rail and the notices follow them.
+  useEffect(() => (showing ? sync?.retain(true) : undefined), [showing, sync])
+  useEffect(() => {
+    if (showing) sync?.refresh()
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A turn's end asks again.
+  }, [showing, turn, sync])
+  const standing = repos
+    .map(({ path, moved: moves, head }) => `${path}\0${moves}\0${head}`)
+    .join("\n")
+  const lastStanding = useRef(standing)
+  useEffect(() => {
+    const before = lastStanding.current
+    lastStanding.current = standing
+    if (showing && before !== "" && before !== standing) wantedNow.current.forEach(read)
+  }, [standing, showing, read])
+  const repoAt = useMemo(
+    () => new Map(repos.flatMap((repo) => (repo.path === "" ? [] : [[repo.path, repo] as const]))),
+    [repos],
+  )
+  // A folder row's dot: its repository's, or, closed, that of one it hides (`hidden`: its icon
+  // then folds the row as any folder's does, as the card it would open isn't what the dot is about).
+  const dotOf = (
+    line: FilesRow,
+  ): { dot: boolean; hidden: boolean; ring: boolean; onRang?: () => void } => {
+    if (!line.node.folder) return { dot: false, hidden: false, ring: false }
+    const repo = repoAt.get(line.node.path)
+    if (repo && asksLook(repo))
+      return { dot: true, hidden: false, ring: rings(repo), onRang: rang(repo) }
+    const hidesOne = !line.open && hidesLook(line.node.path, repos)
+    return { dot: hidesOne, hidden: hidesOne, ring: false }
+  }
+  // The card a mark opened: what landed as it was when the person opened it, or what is behind as
+  // it stands. `row` is the row it points at: the repository's in the tree, or the line over a
+  // tree that starts inside one.
+  const [card, setCard] = useState<
+    { readonly kind: SyncCardKind; readonly repo: RepoSync; readonly row: HTMLElement } | undefined
+  >()
+  // What Run did to each repository's main (the git command the card shows): under way, a refusal
+  // (which stands while that repository stands as it did when it was refused) or a move (until the
+  // card closes). One for each repository, so one runs while another is run.
+  const [runs, setRuns] = useState<ReadonlyMap<string, RepoRun>>(new Map())
+  const setRun = (path: string, run: RepoRun | undefined): void =>
+    setRuns((known) => {
+      const next = new Map(known)
+      if (run) next.set(path, run)
+      else next.delete(path)
+      return next
+    })
+  const runOf = (path: string): RepoRun | undefined => {
+    const known = runs.get(path)
+    if (known?.run.state !== "refused") return known
+    const repo = repos.find((each) => each.path === path)
+    return repo?.behind && behindStanding(repo) === known.standing ? known : undefined
+  }
+  const live = card && repos.find((repo) => repo.path === card.repo.path)
+  const cardMoved = card !== undefined && runOf(card.repo.path)?.run.state === "ok"
+  // Behind, the card follows the repository as it stands; once Run moved main, it is the one it
+  // was opened on, with the move done.
+  const cardRepo = card?.kind === "behind" && !cardMoved ? live : card?.repo
+  const cardOpen =
+    card !== undefined &&
+    cardRepo !== undefined &&
+    (card.kind !== "behind" || cardMoved || !!live?.behind)
+  const update = (repo: RepoSync): void => {
+    const command = repo.behind?.command
+    if (!sync || command === undefined || runs.get(repo.path)?.run.state === "running") return
+    const behindAt = behindStanding(repo)
+    const wasRef = command.startsWith("git fetch .")
+    setRun(repo.path, { command, standing: behindAt, run: { state: "running" } })
+    void sync.update(repo.path).then((done) => {
+      if (!done.ok)
+        return setRun(repo.path, {
+          command,
+          standing: behindAt,
+          run: {
+            state: "refused",
+            said: done.said,
+            ...(done.git && { git: done.git }),
+            ...(done.more !== undefined && { more: done.more }),
+          },
+        })
+      // Nothing moved, or what moved wasn't what the command says (the branch changed since the
+      // card was drawn): no check for it; the read that follows shows how main stands.
+      const other = done.moved !== undefined && (done.ref === true) !== wasRef
+      if (done.moved === false || other) return setRun(repo.path, undefined)
+      return setRun(repo.path, { command, standing, run: { state: "ok" } })
+    })
+  }
+  // The terminal a landing's dependency command was run in, by repository: what the card follows.
+  const [dependencyRuns, setDependencyRuns] = useState<ReadonlyMap<string, DependencyRun>>(
+    new Map(),
+  )
+  const runDependency = (repo: RepoSync): void => {
+    const dependencies = repo.landing?.dependencies
+    if (!terminals || !repo.landing || dependencies?.dir === undefined) return
+    const { command, dir } = dependencies
+    const id = terminals.run({ directory: dir, command })
+    setDependencyRuns((known) =>
+      new Map(known).set(repo.path, {
+        key: `${repo.landing!.to}\0${command}`,
+        id,
+        startedAt: Date.now(),
+      }),
+    )
+  }
+  // The terminal each repository's steps were run in (by path and step), for the commits they were
+  // run on: what its card follows.
+  const [stepRuns, setStepRuns] = useState<ReadonlyMap<string, DependencyRun>>(new Map())
+  const runStep = (repo: RepoSync, step: Step): void => {
+    const key = stepKey(repo, step)
+    const command = stepCommand(repo, step)
+    if (!terminals || key === undefined || command === undefined) return
+    const id = terminals.run({ directory: repo.home, command })
+    setStepRuns((known) =>
+      new Map(known).set(`${repo.path}\0${step}`, { key, id, startedAt: Date.now() }),
+    )
+  }
+  // When a step's terminal ends, how main stands is asked at once, whether or not its card shows,
+  // and again once the runner's own word of it (kept a few seconds) is newer than the step.
+  useEffect(() => {
+    if (!terminals || !sync || stepRuns.size === 0) return undefined
+    const timers: ReturnType<typeof setTimeout>[] = []
+    const stops = [...stepRuns.values()].map((run) => {
+      const followed = terminals.follow(run.id, run.startedAt)
+      let ended = followed.get().phase !== "running"
+      return followed.subscribe(() => {
+        const now = followed.get().phase !== "running"
+        if (now && !ended) {
+          sync.refresh()
+          timers.push(setTimeout(() => sync.refresh(), stepReadAgainMs))
+        }
+        ended = now
+      })
+    })
+    return () => {
+      stops.forEach((stop) => stop())
+      timers.forEach(clearTimeout)
+    }
+  }, [stepRuns, terminals, sync])
+  const stepOf = (repo: RepoSync, step: Step): DependencyRun | undefined => {
+    const known = stepRuns.get(`${repo.path}\0${step}`)
+    return known && known.key === stepKey(repo, step) ? known : undefined
+  }
+  const dependencyOf = (repo: RepoSync): DependencyRun | undefined => {
+    const known = dependencyRuns.get(repo.path)
+    const landing = repo.landing
+    return known &&
+      landing?.dependencies &&
+      known.key === `${landing.to}\0${landing.dependencies.command}`
+      ? known
+      : undefined
+  }
+  // Whether a repository's dependency command is still running in its terminal.
+  const installing = (repo: RepoSync): boolean => {
+    const run = dependencyOf(repo)
+    return run !== undefined && terminals?.follow(run.id, run.startedAt).get().phase === "running"
+  }
   const [selected, setSelected] = useState<string | null>(null)
   // The row the menu was last asked on; undefined for the tree's empty space.
   const [menuRow, setMenuRow] = useState<FilesRow | undefined>()
@@ -355,6 +589,7 @@ const FilesPanelView = ({
   const [drawnKey, setDrawnKey] = useState(0)
   // The window the panel is drawn in, the page's or its own.
   const panelView = usePanelView()
+  const host = usePanelHost()
   const {
     width: treeWidth,
     height: treeHeight,
@@ -465,7 +700,46 @@ const FilesPanelView = ({
     return indices.toSorted((a, b) => a - b)
   }, [view, stopLine, treeHeight, naming, keyOf])
 
-  const { pulses, end: endPulses } = usePulses(project?.changes, viewRows, open, showing, hides)
+  const {
+    pulses,
+    end: endPulses,
+    add: pulse,
+  } = usePulses(project?.changes, viewRows, open, showing, hides)
+  // A mark opens its card; opening what landed pulses the files that came in once in the tree.
+  const openCard = (repo: RepoSync, kind: SyncCardKind, anchor: HTMLElement): void => {
+    const same = card?.repo.path === repo.path && card.kind === kind
+    // Another card open is closed first, which has what it showed seen; the open one's mark
+    // closes it.
+    closeCard()
+    if (same) return
+    const row = anchor.closest<HTMLElement>(".files-row, .files-sync-line") ?? anchor
+    // Only where the checkout's files changed: a main that moved as a branch alone changed none.
+    if (kind === "new" && repo.landing && repo.landing.ref !== true) pulse(repo.landing.files)
+    setCard({ kind, repo, row })
+  }
+  // Closing the card from inside it (Escape, close, Tab past its end) gives focus back to where it
+  // was opened from.
+  const leaveCard = (): void => {
+    const back = card && returnOf(card.row, card.repo.path, panelView.document)
+    closeCard()
+    back?.focus()
+  }
+  // Closing the card of what landed is seeing it: the mark goes, for every window. A landing newer
+  // than the one the card showed stays.
+  const closeCard = (): void => {
+    // What landed is seen once the card closes, unless its install is still running: the card
+    // stays to be opened on it, and the mark until it is.
+    // A card about main behind, or commits to push, shows a catch-up's install as its last step:
+    // it sees that catch-up too.
+    if (
+      card?.repo.landing &&
+      (card.kind === "new" || card.repo.landing.dependencies) &&
+      !installing(card.repo)
+    )
+      sync?.seen(card.repo.path, card.repo.landing.to)
+    if (cardMoved) setRun(card.repo.path, undefined)
+    setCard(undefined)
+  }
   // Hiding the panel ends the pulses, and showing it again starts the trails over so each reads
   // its true age: a hidden panel's animations restart at full brightness when it shows.
   const [wasShowing, setWasShowing] = useState(showing)
@@ -1006,13 +1280,80 @@ const FilesPanelView = ({
         </>
       }
     >
-      {checkoutState.state && (
-        <CheckoutLine
-          state={checkoutState.state}
-          updating={checkoutState.updating}
-          refused={checkoutState.refused}
-          onUpdate={checkoutState.update}
-        />
+      {card && (
+        <Sheet
+          label={cardLabel(card.kind, card.repo)}
+          open={cardOpen}
+          // Its row as drawn now: the tree draws a row again as it scrolls back into view.
+          page={panelView.document}
+          anchor={() =>
+            card.row.isConnected ? card.row : rowOf(card.repo.path, panelView.document)
+          }
+          // The workspace, where the panel is in the page's window; else the window it is in.
+          boundary={() => (panelView === window ? workspaceBox() : null) ?? panelView.document.body}
+          // Out of the sidebar its rows may span the window, with no room beside them.
+          overlap={host.place !== "sidebar"}
+          anchorKey={`${card.kind}:${card.repo.path}`}
+          // Its row moves as the tree scrolls, or as rows come and go above it.
+          placeKey={`${rows.findIndex((row) => row.node.path === card.repo.path)}:${scroll.top}`}
+          // A press on a mark, or on the card's own row bar its twisty, is theirs: it opens its
+          // card, or closes the open one, and a double click's second press leaves it open.
+          onInteractOutside={(event) => {
+            if (!isElement(event.target)) return
+            const row = event.target.closest<HTMLElement>(".files-row-select")
+            const own =
+              row?.dataset["path"] === card.repo.path && !event.target.closest(".files-twisty")
+            if (own || event.target.closest("[data-sync-mark]")) event.preventDefault()
+          }}
+          onDismiss={closeCard}
+          // Escape anywhere in the card goes back to its row; so does Tab past its last control,
+          // and Shift+Tab before its first, which leaves it open, as the Inbox's sheet does.
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault()
+              event.stopPropagation()
+              leaveCard()
+              return
+            }
+            if (event.key !== "Tab") return
+            const stops = tabbablesIn(event.currentTarget)
+            const focused = panelView.document.activeElement
+            const first = stops[0]
+            const inStops = stops.includes(focused as HTMLElement)
+            if (event.shiftKey && (focused === first || !inStops)) {
+              event.preventDefault()
+              returnOf(card.row, card.repo.path, panelView.document)?.focus()
+            } else if (!event.shiftKey && focused === stops.at(-1)) {
+              event.preventDefault()
+              leaveCard()
+            }
+          }}
+          className="files-card"
+        >
+          {cardRepo && (
+            <SyncCard
+              key={`${card.repo.path}:${card.kind}`}
+              kind={card.kind}
+              repo={cardRepo}
+              run={runOf(card.repo.path)}
+              onUpdate={() => update(cardRepo)}
+              dependency={dependencyOf(cardRepo)}
+              follow={terminals?.follow}
+              onRunDependency={() => runDependency(cardRepo)}
+              push={stepOf(cardRepo, "push")}
+              onPush={() => runStep(cardRepo, "push")}
+              pull={stepOf(cardRepo, "pull")}
+              onPull={() => runStep(cardRepo, "pull")}
+              onClose={leaveCard}
+              onShowTerminal={(id) => {
+                // The terminal comes forward, so the card gives way; the run is kept and the card
+                // shows it again where it is opened.
+                closeCard()
+                terminals?.show(id)
+              }}
+            />
+          )}
+        </Sheet>
       )}
       {failed && (
         <div className="sidebar-refusal files-failure" role="alert">
@@ -1042,6 +1383,19 @@ const FilesPanelView = ({
           onKeyDown={onEscape}
         />
       )}
+      {(() => {
+        const root = rootRepo(repos)
+        return (
+          <SyncLine
+            repo={root}
+            open={cardOpen && card.repo.path === ""}
+            dot={root !== undefined && asksLook(root)}
+            ring={root !== undefined && rings(root)}
+            onRang={root ? rang(root) : () => undefined}
+            onOpen={openCard}
+          />
+        )
+      })()}
       {rootRead !== undefined && (
         <ContextMenu
           label={menuRow ? `${menuRow.node.name} actions` : "Project folder actions"}
@@ -1052,6 +1406,9 @@ const FilesPanelView = ({
             onCopy: copy,
             onRefresh: refresh,
             onOpenFolder: onOpenFolder && openFolder,
+            repo: menuRow?.node.folder ? repoAt.get(menuRow.node.path) : undefined,
+            onSync: (repo: RepoSync, kind: SyncCardKind) =>
+              openCard(repo, kind, markOf(repo.path, panelView.document)),
             ...(editing && { onHide: hideIn(editing) }),
             ...(entries?.create && { onNew: startNew }),
             ...(clipActions && {
@@ -1162,9 +1519,16 @@ const FilesPanelView = ({
                               }
                               busy={clipboard.busy(line.node.path)}
                               onActivate={activate}
-                              onOpenFolder={onOpenFolder && openFolder}
                               onFocus={setStop}
                               onLight={setHovered}
+                              sync={line.node.folder ? repoAt.get(line.node.path) : undefined}
+                              syncOpen={
+                                cardOpen && card.repo.path === line.node.path
+                                  ? card.kind
+                                  : undefined
+                              }
+                              {...dotOf(line)}
+                              onSync={openCard}
                             />
                           )}
                         </div>

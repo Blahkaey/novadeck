@@ -49,9 +49,15 @@ const setup = (
   options: {
     wanted?: Set<string>
     connected?: boolean
+    /** The harnesses' connections as `Harnesses` follows them; none when omitted. */
+    connections?: boolean
+    /** Every session held by another terminal: a wake is refused as `in-use`. */
+    taken?: boolean
     done?: boolean
     turnAt?: number
     restorable?: () => Promise<boolean>
+    /** The transcript of a session that is Nova's (`Claims.isNova`). */
+    own?: string
     create?: (row: ListedTerminal) => Promise<unknown>
   } = {},
 ) => {
@@ -59,6 +65,23 @@ const setup = (
   const resting = new Map<string, { agent: AgentName; sessionId: string }>()
   const held = new Set<string>()
   const wanted = options.wanted ?? new Set<string>()
+  // Whether the harness is connected now, which a test changes; and who follows it.
+  const harness = { connected: options.connected ?? true }
+  const followers = new Set<
+    (change: { agent: AgentName; connected: boolean; lost: boolean }) => void
+  >()
+  // Lost outside Novadeck unless `own`, the person's own switch.
+  const connect = (connected: boolean, own = false) => {
+    harness.connected = connected
+    for (const follower of followers)
+      follower({ agent: "claude", connected, lost: !connected && !own })
+  }
+  // Nova's switch, which a test turns, and who follows it.
+  const nova = { on: true, followers: new Set<() => void>() }
+  const switchNova = (on: boolean) => {
+    nova.on = on
+    for (const follower of nova.followers) follower()
+  }
   const host = {
     messaging: () => ({
       rest: (id: string, _scope: unknown, _handle: string, _led: unknown, on: never) => {
@@ -69,6 +92,8 @@ const setup = (
       wakesWanted: () => wanted,
       wakeWanted: (id: string) => wanted.has(id),
       wakeFailed: (id: string, why: string) => calls.push(`failed ${id}: ${why}`),
+      stuck: (id: string, why: string | null) =>
+        calls.push(why === null ? `unstuck ${id}` : `stuck ${id}: ${why}`),
       wakeEnded: (id: string, why: string) => calls.push(`ended ${id}: ${why}`),
       shownAgent: () => undefined,
       unregister: (id: string, _good: boolean, why?: string) => {
@@ -89,8 +114,32 @@ const setup = (
       reports: () => ({ tell: null, done: options.done ? { subject: "x", at: 5 } : null }),
       lastTurnAt: () => options.turnAt ?? null,
     }),
-    claims: () => new Claims({ boundElsewhere: () => false }),
-    connected: () => Promise.resolve(options.connected ?? true),
+    claims: () =>
+      new Claims({
+        boundElsewhere: () => options.taken === true,
+        nova: {
+          owns: (agent: AgentName, transcript: string | undefined) =>
+            agent === "pi" && transcript === options.own,
+          starts: () => nova.on,
+          followSwitch: (listener: () => void) => {
+            nova.followers.add(listener)
+            return () => nova.followers.delete(listener)
+          },
+        },
+      }),
+    connected: () => Promise.resolve(harness.connected),
+    ...(options.connections && {
+      connections: {
+        disconnected: () => !harness.connected,
+        strand: (agent: AgentName) => calls.push(`strand ${agent}`),
+        follow: (
+          listener: (change: { agent: AgentName; connected: boolean; lost: boolean }) => void,
+        ) => {
+          followers.add(listener)
+          return () => followers.delete(listener)
+        },
+      },
+    }),
     restorable: options.restorable ?? (() => Promise.resolve(true)),
     resumes: () => true,
     projectOf: () => "p",
@@ -105,7 +154,16 @@ const setup = (
     changed: (each: ListedTerminal) => calls.push(`changed ${each.id}`),
     ended: (id: string) => calls.push(`ended stream ${id}`),
   } as unknown as SleepersHost
-  return { sleepers: new Sleepers(host), calls, resting, held }
+  return {
+    sleepers: new Sleepers(host),
+    calls,
+    resting,
+    held,
+    connect,
+    followers,
+    switchNova,
+    nova,
+  }
 }
 
 describe("sleepers", () => {
@@ -181,11 +239,188 @@ describe("sleepers", () => {
   it("leaves a wake that can't resume asleep and fails the messages that asked for it", async () => {
     const { sleepers, calls } = setup(
       [row("a", "claude", { claude: { sessionId: "one", seq: 1 } })],
-      { wanted: new Set(["a"]), connected: false },
+      { wanted: new Set(["a"]), taken: true },
     )
     sleepers.start()
     await vi.waitFor(() => expect(calls.some((call) => call.startsWith("failed a"))).toBe(true))
     expect(sleepers.asleep("a")).toBe(true)
+  })
+
+  it("keeps the messages of a wake its harness isn't connected for, says why, and wakes it once it is", async () => {
+    const { sleepers, calls, connect } = setup(
+      [row("a", "claude", { claude: { sessionId: "one", seq: 1 } })],
+      { wanted: new Set(["a"]), connected: false, connections: true },
+    )
+    sleepers.start()
+    await vi.waitFor(() => expect(sleepers.stuckOn("a")).toBe(true))
+    expect(calls).toContain(
+      "stuck a: Novadeck isn't connected to Claude Code (the user connects it again in Novadeck's Preferences, under Agents)",
+    )
+    // The person is told the harness is lost; nothing is gone, and it sleeps on.
+    expect(calls).toContain("strand claude")
+    expect(calls.some((call) => call.startsWith("failed a"))).toBe(false)
+    expect(sleepers.asleep("a")).toBe(true)
+    // Asked again while still disconnected, it is told once.
+    const strands = calls.filter((call) => call === "strand claude").length
+    sleepers.ask("a")
+    await vi.waitFor(() =>
+      expect(calls.filter((call) => call === "strand claude").length).toBeGreaterThan(strands),
+    )
+    expect(calls.filter((call) => call.startsWith("stuck a"))).toHaveLength(1)
+    connect(true)
+    await vi.waitFor(() => expect(sleepers.asleep("a")).toBe(false))
+    expect(sleepers.stuckOn("a")).toBe(false)
+    expect(calls).toContain("unstuck a")
+    expect(calls.some((call) => call.startsWith("failed a"))).toBe(false)
+  })
+
+  it("wakes nothing once connected again for a stuck sleeper no message waits for any more", async () => {
+    const wanted = new Set(["a"])
+    const { sleepers, calls, connect } = setup(
+      [row("a", "claude", { claude: { sessionId: "one", seq: 1 } })],
+      { wanted, connected: false, connections: true },
+    )
+    sleepers.start()
+    await vi.waitFor(() => expect(sleepers.stuckOn("a")).toBe(true))
+    wanted.clear()
+    connect(true)
+    expect(sleepers.stuckOn("a")).toBe(false)
+    expect(calls).toContain("unstuck a")
+    expect(sleepers.asleep("a")).toBe(true)
+  })
+
+  it("makes every sleeper of a harness lost outside Novadeck stuck at once, before any message", async () => {
+    const { sleepers, calls, connect } = setup(
+      [
+        row("a", "claude", { claude: { sessionId: "one", seq: 1 } }),
+        row("b", "codex", { codex: { sessionId: "two", seq: 1 } }),
+      ],
+      { connections: true },
+    )
+    sleepers.start()
+    await Promise.resolve()
+    expect(sleepers.stuckOn("a")).toBe(false)
+    connect(false)
+    expect(sleepers.stuckOn("a")).toBe(true)
+    expect(sleepers.stuckOn("b")).toBe(false)
+    expect(calls).toContain("strand claude")
+    expect(calls.some((call) => call.startsWith("failed"))).toBe(false)
+  })
+
+  it("leaves sleepers alone when the person disconnects their harness, which forgets them instead", async () => {
+    const { sleepers, calls, connect } = setup(
+      [row("a", "claude", { claude: { sessionId: "one", seq: 1 } })],
+      { connections: true },
+    )
+    sleepers.start()
+    await Promise.resolve()
+    connect(false, true)
+    expect(sleepers.stuckOn("a")).toBe(false)
+    expect(calls).not.toContain("strand claude")
+  })
+
+  it("makes the sleepers of a harness disconnected before the runner started stuck from the start", async () => {
+    const { sleepers, calls } = setup(
+      [row("a", "claude", { claude: { sessionId: "one", seq: 1 } })],
+      { connected: false, connections: true },
+    )
+    sleepers.start()
+    await vi.waitFor(() => expect(sleepers.stuckOn("a")).toBe(true))
+    expect(calls).toContain("strand claude")
+  })
+
+  it("puts no agent to sleep whose harness was last found disconnected", () => {
+    const { sleepers, connect } = setup(
+      [row("a", "claude", { claude: { sessionId: "one", seq: 1 } })],
+      { connections: true },
+    )
+    const running = {
+      summary: { id: "a", sessionId: "s" },
+      agents: { claude: { sessionId: "one", seq: 1 } },
+    }
+    expect(sleepers.restable(running, "claude")).toBe(true)
+    connect(false)
+    expect(sleepers.restable(running, "claude")).toBe(false)
+  })
+
+  it("keeps Nova's sleepers wakeable and restable without the person's pi", async () => {
+    const own = "/data/nova/agent/sessions/--t--/1_one.jsonl"
+    const theirs = "/home/p/.pi/agent/sessions/--t--/1_two.jsonl"
+    const { sleepers, calls } = setup(
+      [
+        row("a", "pi", { pi: { sessionId: "one", seq: 1, transcript: own } }),
+        row("b", "pi", { pi: { sessionId: "two", seq: 1, transcript: theirs } }),
+      ],
+      { connected: false, connections: true, own, wanted: new Set(["a"]) },
+    )
+    sleepers.start()
+    // The person's pi's sleeper waits for their pi; Novadeck's own wakes.
+    await vi.waitFor(() => expect(sleepers.stuckOn("b")).toBe(true))
+    await vi.waitFor(() => expect(sleepers.asleep("a")).toBe(false))
+    expect(sleepers.stuckOn("a")).toBe(false)
+    expect(calls.some((call) => call.startsWith("stuck a") || call.startsWith("failed a"))).toBe(
+      false,
+    )
+    const running = (transcript: string) => ({
+      summary: { id: "a", sessionId: "s" },
+      agents: { pi: { sessionId: "one", seq: 1, transcript } },
+    })
+    expect(sleepers.restable(running(own), "pi")).toBe(true)
+    expect(sleepers.restable(running(theirs), "pi")).toBe(false)
+  })
+
+  it("keeps the messages of a sleeping Nova while Nova is off, and wakes it once it is on", async () => {
+    const own = "/data/nova/agent/sessions/--t--/1_one.jsonl"
+    const { sleepers, calls, switchNova, nova } = setup(
+      [row("a", "pi", { pi: { sessionId: "one", seq: 1, transcript: own } })],
+      { connected: false, connections: true, own, wanted: new Set(["a"]) },
+    )
+    nova.on = false
+    sleepers.start()
+    // Its launcher would refuse: it sleeps on, its messages kept, and the person's pi isn't
+    // said to be lost.
+    await vi.waitFor(() => expect(sleepers.stuckOn("a")).toBe(true))
+    expect(calls).toContain(
+      "stuck a: Nova is switched off (the user turns it on in Novadeck's Preferences > Experimental)",
+    )
+    expect(calls).not.toContain("strand pi")
+    expect(calls.some((call) => call.startsWith("failed a"))).toBe(false)
+    expect(sleepers.asleep("a")).toBe(true)
+    switchNova(true)
+    await vi.waitFor(() => expect(sleepers.asleep("a")).toBe(false))
+    expect(sleepers.stuckOn("a")).toBe(false)
+    expect(calls).toContain("unstuck a")
+  })
+
+  it("puts no Nova to sleep while Nova is off, as it couldn't be woken", () => {
+    const own = "/data/nova/agent/sessions/--t--/1_one.jsonl"
+    const { sleepers, nova } = setup(
+      [row("a", "pi", { pi: { sessionId: "one", seq: 1, transcript: own } })],
+      { connected: false, connections: true, own },
+    )
+    const running = {
+      summary: { id: "a", sessionId: "s" },
+      agents: { pi: { sessionId: "one", seq: 1, transcript: own } },
+    }
+    expect(sleepers.restable(running, "pi")).toBe(true)
+    nova.on = false
+    expect(sleepers.restable(running, "pi")).toBe(false)
+  })
+
+  it("stops following Nova's switch once it stops", () => {
+    const { sleepers, nova } = setup([])
+    sleepers.start()
+    expect(nova.followers.size).toBe(1)
+    sleepers.stop()
+    expect(nova.followers.size).toBe(0)
+  })
+
+  it("stops following the harnesses' connections once it stops", () => {
+    const { sleepers, followers } = setup([], { connections: true })
+    sleepers.start()
+    expect(followers.size).toBe(1)
+    sleepers.stop()
+    expect(followers.size).toBe(0)
   })
 
   const waking = () =>
@@ -400,5 +635,22 @@ describe("sleepers", () => {
   it("holds no keys where the resume went as an argument, as on Windows cmd", () => {
     const { sleepers } = setup([])
     expect(sleepers.holdsKeys({ woken: Date.now(), resumeFile: undefined })).toBe(false)
+  })
+})
+
+describe("Nova in a sleeper's summary", () => {
+  it("is set for a pi sleeper under Nova's folder, and not for the person's pi or another agent", () => {
+    const own = "/data/nova/agent/sessions/--t--/1_one.jsonl"
+    const theirs = "/home/p/.pi/agent/sessions/--t--/1_two.jsonl"
+    const rows = [
+      row("a", "pi", { pi: { sessionId: "one", seq: 1, transcript: own } }),
+      row("b", "pi", { pi: { sessionId: "two", seq: 1, transcript: theirs } }),
+      row("c", "claude", { claude: { sessionId: "three", seq: 1, transcript: own } }),
+    ]
+    const { sleepers } = setup(rows, { own })
+    sleepers.start()
+    expect(sleepers.summaryOf(rows[0]!)).toMatchObject({ restingAgent: "pi", nova: true })
+    expect(sleepers.summaryOf(rows[1]!).nova).toBeUndefined()
+    expect(sleepers.summaryOf(rows[2]!).nova).toBeUndefined()
   })
 })

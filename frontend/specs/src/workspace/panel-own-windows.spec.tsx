@@ -604,19 +604,12 @@ describe("a sidebar panel in a window of its own", () => {
     })
 
     it("closes as agent worktrees turn off", async () => {
-      // An app with updates (`?update=ready`, a stable launch) has agent worktrees off, and on in
-      // Preferences' Experimental tab.
-      await openWorkspace("/?update=ready")
-      const experimental = () => preferencesDialog().getByRole("switch", { name: "Experimental" })
-      await openPreferencesOn("About")
-      await experimental().click()
-      await preferencesDialog().getByRole("tab", { name: "Experimental" }).click()
-      await preferencesDialog().getByRole("switch", { name: "Agent worktrees" }).click()
-      await closePreferences()
+      await openWorkspace()
       const view = await openOwnWindow("Worktrees")
 
-      await openPreferencesOn("About")
-      await experimental().click()
+      // Agent worktrees, which bring the panel, turn off on Preferences' Agents page.
+      await openPreferencesOn("Agents")
+      await preferencesDialog().getByRole("switch", { name: "Agent worktrees" }).click()
       await closePreferences()
 
       await expect.poll(() => view.closed).toBe(true)

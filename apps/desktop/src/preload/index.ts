@@ -1,5 +1,6 @@
 import {
   desktopBadgeOf,
+  parseKeepAwakeWish,
   parsePortableState,
   parseProjectWindowShown,
   windowKeyOf,
@@ -42,6 +43,9 @@ import {
   webglContextsArgumentPrefix,
   appearanceChannel,
   scaleChannel,
+  keepAwakeChannel,
+  keepAwakeHoldingChannel,
+  keepAwakeHoldingRequestChannel,
   badgeChannel,
   directoryPickerChannel,
   filesClipboardChannel,
@@ -283,6 +287,27 @@ const bridge = {
   // Only a number crosses; the main process clamps it.
   showScale: (scale) => {
     ipcRenderer.send(scaleChannel, typeof scale === "number" ? scale : undefined)
+  },
+  // Only a boolean crosses; the main process drops anything else.
+  keepAwake: (on) => {
+    ipcRenderer.send(keepAwakeChannel, on === true)
+  },
+  // Only a valid wish crosses; the main process checks it again.
+  keepAwakeFor: (wish) => {
+    const checked = parseKeepAwakeWish(wish)
+    if (checked) ipcRenderer.send(keepAwakeChannel, checked)
+  },
+  // Only a boolean comes back; the request makes the main process answer with the current one, as
+  // the page may have started listening after it last changed, or loaded again.
+  onKeepAwake: (listener) => {
+    const relay = (_event: unknown, holding: unknown): void => {
+      if (typeof holding === "boolean") listener(holding)
+    }
+    ipcRenderer.on(keepAwakeHoldingChannel, relay)
+    ipcRenderer.send(keepAwakeHoldingRequestChannel)
+    return () => {
+      ipcRenderer.removeListener(keepAwakeHoldingChannel, relay)
+    }
   },
   beforeQuit: (save) => {
     beforeQuit = save

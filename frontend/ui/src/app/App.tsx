@@ -48,6 +48,7 @@ import { FooterSection } from "./FooterSection"
 import { HeaderSection } from "./HeaderSection"
 import { dropWords } from "./history-drops"
 import { InboxHost } from "./InboxHost"
+import { MainSyncNotices } from "./MainSyncNotices"
 import { MoveSessionsProvider } from "./move-to"
 import { OwnWindows } from "./OwnWindows"
 import { PanelInstances } from "./PanelInstances"
@@ -57,6 +58,7 @@ import { currentContext, currentState, currentTarget, sameItems, shallowEqual } 
 import { SidebarSection } from "./SidebarSection"
 import { previewTeamFold, toggleTeamFold, useFoldedLeads } from "./team-fold"
 import { TourRoot } from "./TourRoot"
+import { useFilesNews } from "./use-files-news"
 import { useWorktreesShown, useLeaveHiddenWorktrees } from "./use-worktrees-shown"
 import { useInboxBadge } from "./useInboxBadge"
 import { useSessionMarks } from "./useSessionMarks"
@@ -64,6 +66,12 @@ import { VisitorBar, VisitorCover } from "./Visitor"
 import { WorkspaceOverlays } from "./WorkspaceOverlays"
 import { WorkspaceProvider } from "./WorkspaceProvider"
 import { WorkspaceStage } from "./WorkspaceStage"
+import {
+  createWorktreesWireStore,
+  worktreesFoldContext,
+  WorktreesWireContext,
+  type WorktreesWireStore,
+} from "./worktrees-wire"
 
 /** A panel beside the workspace, as the content preview's debug panel is. */
 export type WorkspacePanel = ComponentType<{
@@ -220,6 +228,7 @@ const TeamWireSection = ({
   )
   return (
     <TeamWire
+      rowAttribute="data-terminal-tab-id"
       teams={teams}
       levels={levels}
       chains={chains}
@@ -235,6 +244,52 @@ const TeamWireSection = ({
     />
   )
 }
+
+// The Worktrees panel's teams on the rail's border, as the Terminals list's (TeamWireSection):
+// a worktree heading to another open worktree's branch hangs under it, lit for the selected
+// worktree's, folded from the gutter beside a lead. The panel lends its list and teams
+// (worktrees-wire.ts); one list's wire shows at a time, as they share the list's scroll timeline.
+const WorktreesWireSection = ({
+  shown,
+  store,
+}: {
+  shown: boolean
+  store: WorktreesWireStore
+}): React.JSX.Element | null => {
+  const wire = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const { ui } = useWorkspaceServices()
+  const projectId = useWorkspaceState((workspace) => workspace.activeProjectId)
+  const context = worktreesFoldContext(projectId)
+  const folded = useUiState((state) => state.foldedTeams[context] ?? noLeads)
+  const unfolding = useUiState((state) =>
+    state.unfolding?.context === context ? state.unfolding.lead : undefined,
+  )
+  const onFold = useCallback((lead: string) => toggleTeamFold(ui, context, lead), [ui, context])
+  const onPreview = useCallback(
+    (lead: string | null) => previewTeamFold(ui, lead === null ? null : { context, lead }),
+    [ui, context],
+  )
+  if (!wire) return null
+  return (
+    <TeamWire
+      rowAttribute="data-worktrees-row"
+      kind="worktrees"
+      teams={wire.teams}
+      levels={wire.levels}
+      chains={wire.chains}
+      lit={wire.lit}
+      above={wire.above}
+      selected={wire.selected}
+      shown={shown}
+      list={wire.list}
+      folded={folded}
+      unfolding={unfolding}
+      onFold={onFold}
+      onPreview={onPreview}
+    />
+  )
+}
+const noLeads: readonly string[] = []
 
 // What a backend without worktrees made: none.
 const noneMade = createStore<WorksMade>(new Map())
@@ -252,6 +307,7 @@ const RailWithBadge = (
     | "lastDrop"
     | "sessionsAsk"
     | "worksMade"
+    | "filesNews"
     | "todosLeft"
     | "detached"
     | "ownWindows"
@@ -266,6 +322,7 @@ const RailWithBadge = (
   const madeIn = useCallback((counts: WorksMade) => counts.get(projectId) ?? 0, [projectId])
   const made = useStoreSelector(backend.works?.made ?? noneMade, madeIn)
   const worksMade = useMemo(() => ({ count: made, projectId }), [made, projectId])
+  const filesNews = useFilesNews(backend, projectId)
   const left = useCallback((state: NotesState) => todosLeft(state.notes, projectId), [projectId])
   const toDo = useStoreSelector(backend.notes?.state ?? noneNoted, left)
   const detached = usePanelsAway()
@@ -280,6 +337,7 @@ const RailWithBadge = (
       lastDrop={lastDrop ? dropWords(lastDrop) : undefined}
       sessionsAsk={elsewhereSessionsText(marks, openId)}
       worksMade={worksMade}
+      filesNews={filesNews}
       todosLeft={toDo}
       detached={detached}
       ownWindows={ownWindows}
@@ -330,6 +388,8 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
   // Where each panel is drawn once and shown from, by the sidebar.
   const [panelNodes] = useState(createPanelNodes)
   const inboxShowing = usePanelShowing("inbox")
+  // The Worktrees panel's list and teams, which their wire draws beside.
+  const [worktreesWire] = useState(createWorktreesWireStore)
   const voice = useDictationController(services)
   useKeyboard(voice?.dictation)
   const { backend } = services
@@ -394,77 +454,91 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
             <VisitorBar />
             {!besideSidebar && <HeaderSection />}
             <TabListContext.Provider value={tabList}>
-              <MoveSessionsProvider>
-                <PanelNodesContext value={panelNodes}>
-                  <div
-                    className="workspace-body relative flex min-h-0 flex-1"
-                    data-titlebar={besideSidebar || undefined}
-                    // Open only where the sidebar sits beside the rail: on a narrow screen it
-                    // is a drawer over the page, and the header keeps clear of the buttons.
-                    data-sidebar={desktop && !zen && !sidebarCollapsed ? "open" : "closed"}
-                  >
-                    {sidebarRail()}
-                    {besideSidebar && <div className="rail-titlebar" aria-hidden="true" />}
-                    <TeamWireSection
-                      // Beside the rail, so only while the sidebar holds the list and shows it.
-                      shown={
-                        !zen &&
-                        !sidebarCollapsed &&
-                        shell.sidebarVisible &&
-                        sidebarPanel === "terminals" &&
-                        sidebarDocked
-                      }
-                      tabList={tabList}
-                    />
-                    <WorkspacePanels
-                      collapsed={zen || sidebarCollapsed}
-                      mobileOpen={!zen && sidebar}
-                      onMobileOpenChange={(open) => {
-                        if (!open) hideSidebar()
-                      }}
-                      mobileRail={sidebarRail(true)}
-                      mobileLabel={panelLabels[sidebarPanel]}
-                      // The Inbox's list and the Todo board's three columns take the whole width;
-                      // the note on one in a window doesn't.
-                      mobileWide={
-                        sidebarDocked && (sidebarPanel === "inbox" || sidebarPanel === "todo")
-                      }
-                      mobileFinalFocusEl={() => sidebarToggle(sidebarPanel)}
-                      sidebar={<SidebarSection />}
-                      titlebar={besideSidebar}
+              <WorktreesWireContext.Provider value={worktreesWire}>
+                <MoveSessionsProvider>
+                  <PanelNodesContext value={panelNodes}>
+                    <div
+                      className="workspace-body relative flex min-h-0 flex-1"
+                      data-titlebar={besideSidebar || undefined}
+                      // Open only where the sidebar sits beside the rail: on a narrow screen it
+                      // is a drawer over the page, and the header keeps clear of the buttons.
+                      data-sidebar={desktop && !zen && !sidebarCollapsed ? "open" : "closed"}
                     >
-                      {besideSidebar ? (
-                        <div className="workspace-column flex h-full min-h-0 min-w-0 flex-1 flex-col">
-                          <HeaderSection />
-                          <WorkspaceStage canvas={canvas} />
-                        </div>
-                      ) : (
-                        <WorkspaceStage canvas={canvas} />
-                      )}
-                    </WorkspacePanels>
-                    {/* Before the panels, so a window of its own holds its panel before the
-                        panel's own effects ask which window it is in. */}
-                    <OwnWindows />
-                    <PanelInstances />
-                    {zen && (
-                      <ZenDockWithBadge
-                        view={view}
-                        enabledViews={enabledViews}
-                        onCreate={() => add()}
-                        onViewChange={(next) => {
-                          if (next !== view) changeView(next)
-                        }}
-                        onInbox={() => toggleSidebar("inbox")}
-                        onExit={exitZen}
+                      {sidebarRail()}
+                      {besideSidebar && <div className="rail-titlebar" aria-hidden="true" />}
+                      <TeamWireSection
+                        // Beside the rail, so only while the sidebar holds the list and shows it.
+                        shown={
+                          !zen &&
+                          !sidebarCollapsed &&
+                          shell.sidebarVisible &&
+                          sidebarPanel === "terminals" &&
+                          sidebarDocked
+                        }
+                        tabList={tabList}
                       />
-                    )}
-                  </div>
-                </PanelNodesContext>
-              </MoveSessionsProvider>
+                      <WorktreesWireSection
+                        // Beside the rail too, so only while the sidebar holds the Worktrees list.
+                        shown={
+                          !zen &&
+                          !sidebarCollapsed &&
+                          shell.sidebarVisible &&
+                          sidebarPanel === "worktrees" &&
+                          sidebarDocked
+                        }
+                        store={worktreesWire}
+                      />
+                      <WorkspacePanels
+                        collapsed={zen || sidebarCollapsed}
+                        mobileOpen={!zen && sidebar}
+                        onMobileOpenChange={(open) => {
+                          if (!open) hideSidebar()
+                        }}
+                        mobileRail={sidebarRail(true)}
+                        mobileLabel={panelLabels[sidebarPanel]}
+                        // The Inbox's list and the Todo board's three columns take the whole width;
+                        // the note on one in a window doesn't.
+                        mobileWide={
+                          sidebarDocked && (sidebarPanel === "inbox" || sidebarPanel === "todo")
+                        }
+                        mobileFinalFocusEl={() => sidebarToggle(sidebarPanel)}
+                        sidebar={<SidebarSection />}
+                        titlebar={besideSidebar}
+                      >
+                        {besideSidebar ? (
+                          <div className="workspace-column flex h-full min-h-0 min-w-0 flex-1 flex-col">
+                            <HeaderSection />
+                            <WorkspaceStage canvas={canvas} />
+                          </div>
+                        ) : (
+                          <WorkspaceStage canvas={canvas} />
+                        )}
+                      </WorkspacePanels>
+                      {/* Before the panels, so a window of its own holds its panel before the
+                        panel's own effects ask which window it is in. */}
+                      <OwnWindows />
+                      <PanelInstances />
+                      {zen && (
+                        <ZenDockWithBadge
+                          view={view}
+                          enabledViews={enabledViews}
+                          onCreate={() => add()}
+                          onViewChange={(next) => {
+                            if (next !== view) changeView(next)
+                          }}
+                          onInbox={() => toggleSidebar("inbox")}
+                          onExit={exitZen}
+                        />
+                      )}
+                    </div>
+                  </PanelNodesContext>
+                </MoveSessionsProvider>
+              </WorktreesWireContext.Provider>
             </TabListContext.Provider>
             <FooterSection />
             <WorkspaceOverlays />
             <HistoryDropSection />
+            <MainSyncNotices />
             {voice && <DictationOverlay controller={voice} keys={dictationKeys()} />}
             <PanelSection panel={panel} />
           </main>

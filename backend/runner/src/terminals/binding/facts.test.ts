@@ -852,3 +852,104 @@ describe("the shipping gate in a terminal's summary", () => {
     expect(shipping.cardsOf("t1")).toEqual([])
   })
 })
+
+describe("the agent a terminal starts, in its summary", () => {
+  // What the startup watch told, with no session bound yet.
+  const starting = (shown?: AgentName) => {
+    const { bindings: facts } = bindings(shown)
+    const launched = record({ expecting: "codex" })
+    ;(launched as { bound: Record["bound"] }).bound = null
+    return { facts, launched }
+  }
+
+  it("keeps what the startup watch told until its prompt shows or a session binds", () => {
+    const { facts, launched } = starting()
+    facts.publishAgent(launched, false)
+    expect(launched.summary.expecting).toBe("codex")
+  })
+
+  it("is none once its prompt shows, before a session", () => {
+    const { facts, launched } = starting("codex")
+    facts.publishAgent(launched, false)
+    expect(launched.summary).toMatchObject({ ready: "codex", expecting: null })
+  })
+
+  it("is none once a session binds", () => {
+    const { facts } = starting()
+    const bound = record({ expecting: "claude" })
+    facts.publishAgent(bound, false)
+    expect(bound.summary.expecting).toBeNull()
+  })
+})
+
+describe("Nova in the summary", () => {
+  const own = "/data/nova/agent/sessions/--t--/1_one.jsonl"
+  const theirs = "/home/p/.pi/agent/sessions/--t--/1_two.jsonl"
+
+  /** A terminal with a pi session bound, as `transcript` names it, and bindings that tell Nova's. */
+  const piOf = (transcript: string | null) => {
+    const announce = vi.fn<(record: Record) => void>()
+    const host = {
+      messaging: () => ({ shownAgent: () => undefined, deliveredAt: () => new Map() }),
+      turns: () => ({ inbox: noReports, redactor: undefined }),
+      typing: () => ({ dialogsChanged: () => {}, receiptsChanged: () => {} }),
+      rebound: () => {},
+      companion: () => ({ shelled: () => {} }),
+      looked: () => {},
+      announce,
+      detailed: () => {},
+      isNova: (agent: AgentName, path: string | undefined) => agent === "pi" && path === own,
+    } as unknown as BindingsHost
+    const bound = record({ agentRan: true })
+    bound.bound = {
+      binding: { agent: "pi", sessionId: "one", instance: "1" },
+      activity: started(0),
+      telemetry: null,
+    } as Record["bound"]
+    bound.transcript = transcript
+    return { ends: new Bindings(host), bound, announce }
+  }
+
+  it("is set for a pi session under Nova's own folder, and not for the person's pi", () => {
+    const nova = piOf(own)
+    nova.ends.publishAgent(nova.bound, false)
+    expect(nova.bound.summary).toMatchObject({ agent: "pi", nova: true })
+    const person = piOf(theirs)
+    person.ends.publishAgent(person.bound, false)
+    expect(person.bound.summary.agent).toBe("pi")
+    expect(person.bound.summary.nova).toBeUndefined()
+  })
+
+  it("is announced once the transcript that tells it is known", () => {
+    const { ends, bound, announce } = piOf(null)
+    ends.publishAgent(bound, false)
+    expect(bound.summary.nova).toBeUndefined()
+    bound.transcript = null
+    ends.learnTranscript(bound, "one", own)
+    expect(bound.summary.nova).toBe(true)
+    expect(announce).toHaveBeenCalledTimes(2)
+  })
+
+  it("goes when the agent leaves", () => {
+    const { ends, bound } = piOf(own)
+    ends.publishAgent(bound, false)
+    expect(bound.summary.nova).toBe(true)
+    ends.endBinding(bound)
+    expect(bound.summary.nova).toBeUndefined()
+  })
+
+  it("isn't kept for the person's pi bound in the same terminal after Nova's", () => {
+    const { ends, bound } = piOf(own)
+    ends.publishAgent(bound, false)
+    expect(bound.summary.nova).toBe(true)
+    bound.bound = {
+      binding: { agent: "pi", sessionId: "two", instance: "2" },
+      activity: started(0),
+      telemetry: null,
+    } as Record["bound"]
+    bound.transcript = theirs
+    ends.publishAgent(bound, false)
+    expect(bound.summary).toMatchObject({ agent: "pi" })
+    expect(bound.summary.nova).toBeUndefined()
+  })
+})

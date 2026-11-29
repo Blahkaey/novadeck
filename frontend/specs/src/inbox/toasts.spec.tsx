@@ -39,10 +39,14 @@ const toastTexts = (): string[] => toasts().map((each) => each.textContent ?? ""
 // The pill counting the rest: "+1 more" at rest, "1 more in the Inbox" once the pointer is
 // over the stack and it fans out.
 const more = () => page.getByRole("button", { name: /^\+\d+ more$/ })
-const inboxRow = (subject: RegExp | string) =>
-  page.getByRole("list", { name: "Messages from your agents" }).getByRole("button", {
-    name: typeof subject === "string" ? new RegExp(subject) : subject,
+// A row's own button, by its words: not the buttons beside it that name it too (Dismiss,
+// Snooze, Unsnooze).
+const inboxRow = (subject: RegExp | string) => {
+  const words = typeof subject === "string" ? new RegExp(subject) : subject
+  return page.getByRole("list", { name: "Messages from your agents" }).getByRole("button", {
+    name: new RegExp(`^(?!(?:Dismiss|Snooze|Unsnooze): ).*(?:${words.source})`, words.flags),
   })
+}
 
 const open = async (extra?: string): Promise<void> => {
   await openWorkspace(route(extra))
@@ -243,9 +247,9 @@ describe("The Inbox's toasts", () => {
     it("rings no toast, and no OS notice", async () => {
       await open()
       await page.getByRole("button", { name: "Workspace preferences" }).click()
-      await preferencesDialog().getByRole("tab", { name: "General" }).click()
+      await preferencesDialog().getByRole("tab", { name: "Notifications" }).click()
       const toggle = preferencesDialog().getByRole("switch", {
-        name: "Notify when an agent needs you",
+        name: "When an agent needs you",
       })
       await toggle.click()
       await expect.element(toggle).toHaveAttribute("aria-checked", "false")

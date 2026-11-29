@@ -1,324 +1,217 @@
+import type { LitTeams, Team } from "@novadeck/core/derivations"
 import { panelLabels } from "@novadeck/core/types"
 import type { Work, WorkClosing } from "@novadeck/core/works"
 import { ConfirmDialog } from "@novadeck/toolkit/ConfirmDialog"
-import { SidebarItem, sidebarListClasses } from "@novadeck/toolkit/SidebarItem"
+import { ContextMenu, type ContextMenuItem } from "@novadeck/toolkit/ContextMenu"
+import { NeedMark } from "@novadeck/toolkit/NeedMark"
+import { PhaseGlyph } from "@novadeck/toolkit/PhaseGlyph"
+import { SidebarItem, SidebarItemHandle, sidebarListClasses } from "@novadeck/toolkit/SidebarItem"
 import { SubjectBar, SubjectDetail, SubjectName, SubjectSide } from "@novadeck/toolkit/SubjectBar"
-import { Tooltip } from "@novadeck/toolkit/Tooltip"
+import { isFolded, rowFold, type RowFold } from "@novadeck/toolkit/team-fold"
 import {
-  ChevronDown,
-  ChevronRight,
-  CircleCheck,
-  CircleX,
-  FilePenLine,
-  GitBranch,
-  GitCompare,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
-  LoaderCircle,
-  RefreshCw,
-  Trash2,
-  TriangleAlert,
-  Upload,
-  X,
-  type LucideIcon,
-} from "lucide-react"
-import { useEffect, useMemo, useState, memo } from "react"
+  listedFoldRows,
+  teamFoldRowClasses,
+  TeamFoldMore,
+  TeamFoldRow,
+  TeamFoldRows,
+} from "@novadeck/toolkit/TeamFoldRows"
+import { Tooltip } from "@novadeck/toolkit/Tooltip"
+import { ChevronLeft, ExternalLink, GitBranch, GitCompare, Trash2, X } from "lucide-react"
+import { useEffect, useLayoutEffect, useMemo, useState, memo, type ReactNode } from "react"
 
 import { SidebarPanel } from "./SidebarPanel"
 import {
-  changeRows,
-  groups,
-  originOf,
+  chainOf,
+  descendantsOf,
+  litOf,
+  roleOf,
+  worktreeTeams,
   ownerOpen,
   selectedRoot,
-  type ChangeRow,
-  type Fact,
-  type FileView,
-  type Group,
+  stateGlyphs,
+  worktreeRows,
+  type ChecksBar,
   type PullMark,
-  type Standing,
+  type WorktreeRow,
+  type WorktreeTeams,
 } from "./worktree-rows"
 
-// A count of lines, as a diff says it: what was added, what was removed; a side with none
-// says nothing.
-const Lines = ({ added, removed }: { added: number; removed: number }): React.JSX.Element => (
-  <>
-    {added > 0 && <span className="diff-added">+{added}</span>}
-    {removed > 0 && <span className="diff-removed">−{removed}</span>}
-  </>
-)
-
-const FileName = ({ file, title }: { file: FileView; title?: boolean }): React.JSX.Element => (
-  <span
-    className="worktrees-file truncate"
-    data-conflict={file.conflict || undefined}
-    {...(title ? { title: file.path } : {})}
-  >
-    {file.name}
-  </span>
-)
-
-// The files under the row, a branch each, as a tab's subagents unfold under it (tabs.css). A file
-// opens in the project window, as a preview of what the works merge to.
-const Branches = ({
-  row,
-  canOpen,
-  onOpenFile,
-}: {
-  row: ChangeRow
-  canOpen: (work: Work, path: string) => boolean
-  onOpenFile: (work: Work, path: string) => void
-}): React.JSX.Element => (
-  <span className="terminal-tab-branches worktrees-branches grid min-w-0">
-    <span className="terminal-tab-branches-fold min-h-0 overflow-hidden">
-      <span className="flex min-w-0 flex-col pt-1 pr-2.5 pb-2 pl-8 text-caption leading-[18px]">
-        {row.branches.map((branch, index) => {
-          const glyph = (
-            <span aria-hidden className="terminal-tab-branch shrink-0">
-              {index === row.branches.length - 1 ? "└" : "├"}
-            </span>
-          )
-          if (branch.kind === "more")
-            return (
-              <span
-                key="more"
-                aria-hidden
-                className="flex min-w-0 items-center gap-1.5 whitespace-nowrap"
-              >
-                {glyph}
-                <span className="truncate">{branch.text}</span>
-              </span>
-            )
-          const { file } = branch
-          const body = (
-            <>
-              {glyph}
-              <FileName file={file} title />
-              <span className="terminal-tab-wait-trail worktrees-trail">
-                <Lines added={file.added} removed={file.removed} />
-              </span>
-            </>
-          )
-          return canOpen(row.work, file.path) ? (
-            <button
-              key={file.path}
-              type="button"
-              className="worktrees-file-open flex min-w-0 items-center gap-1.5 whitespace-nowrap"
-              aria-label={`Preview ${file.path} with every agent's work merged`}
-              onClick={() => onOpenFile(row.work, file.path)}
-            >
-              {body}
-            </button>
-          ) : (
-            <span
-              key={file.path}
-              aria-hidden
-              className="flex min-w-0 items-center gap-1.5 whitespace-nowrap"
-            >
-              {body}
-            </span>
-          )
-        })}
-      </span>
-    </span>
-  </span>
-)
-
-// The work's total lines in words, for the row's accessible label: "85 lines added, 18 removed".
-const linesWords = (work: Work): string | undefined => {
-  const parts = [
-    work.added > 0 && `${work.added} ${work.added === 1 ? "line" : "lines"} added`,
-    work.removed > 0 && `${work.removed} removed`,
-  ].filter(Boolean)
-  return parts.length > 0 ? parts.join(", ") : undefined
-}
-
-// What the trash button says, when it is not available.
+// What the trash button says, when it waits.
 const busyTip = "Its agent is working in this worktree. Close it once the turn ends."
 
-const closeTip = (row: ChangeRow): string =>
-  row.close === "busy" ? busyTip : `Close the ${row.branch} worktree`
+const plural = (count: number, one: string, many: string): string =>
+  `${count} ${count === 1 ? one : many}`
 
-// The row's detail line: its owner's handle, then its branch, then, where its work belongs on
-// another branch than main, "→ home", quiet and cut at its end where it is long (the branch gives way first).
-const BranchLine = ({ row }: { row: ChangeRow }): React.JSX.Element => (
-  <>
-    {row.handle && <span className="worktrees-handle shrink-0">{row.handle}</span>}
-    <span className="worktrees-branch min-w-0 truncate" title={row.branch}>
-      {row.branch}
+// What the trash button says: a safe worktree goes at once; any other asks first, saying what it
+// holds as far as the row knows.
+const closeTip = (row: WorktreeRow): string => {
+  if (row.close === "busy") return busyTip
+  if (row.safe) return "Trash it: nothing in it lives only here"
+  const { uncommitted = 0, unpushed = 0, pullRequest } = row.work
+  const holds = [
+    uncommitted > 0 && `${plural(uncommitted, "file", "files")} not committed`,
+    unpushed > 0 && `${plural(unpushed, "commit", "commits")} not pushed`,
+    (pullRequest?.state === "open" || pullRequest?.state === "draft") && "an open pull request",
+  ].filter(Boolean)
+  return `Close it, after a confirm: it holds ${holds.length > 0 ? holds.join(", ") : `work ${row.target} lacks`}`
+}
+
+// The pull request's number, tinted by its state, with its checks and review as a bar under it,
+// as wide as the number. Inside the row's select button, so no control: its page opens from the
+// row's actions.
+const PullNumber = ({
+  mark,
+  bar,
+}: {
+  mark: PullMark
+  bar: ChecksBar | undefined
+}): React.JSX.Element => (
+  <Tooltip content={bar ? `${mark.label}: ${bar.words}` : mark.label}>
+    <span className="worktrees-pr" data-state={mark.state} aria-hidden>
+      {mark.text}
+      {bar && (
+        <span className="worktrees-checks">
+          {bar.segments.map((segment) => (
+            <i key={segment.key} data-check={segment.state} style={{ flexGrow: segment.weight }} />
+          ))}
+          {bar.review && <b data-review={bar.review} />}
+        </span>
+      )}
     </span>
-    {row.home && (
-      <span
-        className="worktrees-home truncate"
-        title={`Its home is ${row.home}: the branch its work belongs on`}
-      >
-        <span aria-hidden>→ </span>
-        {row.home}
-      </span>
-    )}
-  </>
+  </Tooltip>
 )
 
-// The row's icon: where it stands, its most telling fact. A working agent's spinner is the
-// Terminals panel's own (tabs.css), turning while the row's phase says running.
-const standingIcons: Readonly<Record<Exclude<Standing, "working">, LucideIcon>> = {
-  conflict: TriangleAlert,
-  "ci-failing": CircleX,
-  merged: GitMerge,
-  closed: GitPullRequestClosed,
-  ready: GitPullRequest,
-  draft: GitPullRequestDraft,
-  branch: GitBranch,
-}
-
-const StandingIcon = ({ standing }: { standing: Standing }): React.JSX.Element => {
-  if (standing === "working")
-    return <span aria-hidden className="terminal-glyph inline-block w-[1ch] text-center" />
-  const Icon = standingIcons[standing]
-  return <Icon size={14} strokeWidth={1.5} aria-hidden />
-}
-
-const factGlyphs: Readonly<Record<NonNullable<Fact["glyph"]>, LucideIcon>> = {
-  "ci-passed": CircleCheck,
-  "ci-failing": CircleX,
-  "ci-running": LoaderCircle,
-  unpushed: Upload,
-  uncommitted: FilePenLine,
-}
-
-// What the row says under its branch: each fact in words, in its tone, the pull request's state
-// followed by its number, a link to its page. The first fact's glyph is the row's icon already,
-// so it goes without. It stands outside the row's select button, so the link is no control in a
-// control (the button's label says it all); a click beside the link selects the row as the
-// button would, for the pointer.
-const Facts = ({
-  row,
-  onSelect,
-}: {
-  row: ChangeRow
-  onSelect: () => void
-}): React.JSX.Element | null =>
-  row.facts.length === 0 ? null : (
-    <div
-      className="worktrees-facts"
-      onClick={(event) => {
-        if (!(event.target as Element).closest("a")) onSelect()
-      }}
-    >
-      {row.facts.map((fact, index) => {
-        // The icon says the first fact already, unless it is only the branch's.
-        const said = index === 0 && row.standing !== "branch"
-        const Glyph = !said && fact.glyph ? factGlyphs[fact.glyph] : undefined
-        return (
-          <span key={fact.text} className="worktrees-fact" data-tone={fact.tone}>
-            {Glyph && <Glyph size={11} strokeWidth={1.75} aria-hidden />}
-            <span aria-hidden>{fact.text}</span>
-            {fact.pull && row.pullRequest && <PullMarkLink mark={row.pullRequest} />}
-          </span>
-        )
-      })}
-    </div>
-  )
-
-// The glyph of a pull request's state, as the forges draw them.
-const pullGlyphs: Readonly<Record<PullMark["state"], LucideIcon>> = {
-  draft: GitPullRequestDraft,
-  open: GitPullRequest,
-  merged: GitMerge,
-  closed: GitPullRequestClosed,
-}
-
-// The work's pull request, "#812" after its state's glyph: a link to its page at the end of the
-// row's detail line, among the row's actions rather than in its select button (a link inside it
-// would be a control in a control), so it is reached by Tab and a click does not select the row.
-const PullMarkLink = ({ mark }: { mark: PullMark }): React.JSX.Element => {
-  const Glyph = pullGlyphs[mark.state]
-  const body = (
+// The row's detail line, a tab's: the worktree's glyph, where its work goes ("main ‹ branch", the
+// branch giving way first), its need mark, and at the end, where a tab holds its @handle, its
+// owner's handle, which the actions fade in over.
+const RouteLine = ({ row }: { row: WorktreeRow }): React.JSX.Element => {
+  const glyph = stateGlyphs[row.state]
+  return (
     <>
-      <Glyph size={12} strokeWidth={1.5} aria-hidden />
-      <span className="worktrees-pr-text">{mark.text}</span>
+      <PhaseGlyph phase={glyph.phase} failed={glyph.failed ?? false} wait={glyph.wait} />
+      <span className="worktrees-target truncate">{row.target}</span>
+      <ChevronLeft
+        className="worktrees-route-mark shrink-0"
+        size={11}
+        strokeWidth={1.75}
+        aria-hidden
+      />
+      <span className="worktrees-branch truncate" data-unread={row.unread || undefined}>
+        {row.branch}
+      </span>
+      {row.need && (
+        <Tooltip content={row.need.why}>
+          <span className="worktrees-need inline-flex shrink-0">
+            <NeedMark need={row.need.need} hidden />
+          </span>
+        </Tooltip>
+      )}
+      {row.handle ? (
+        <SidebarItemHandle handle={row.handle} />
+      ) : (
+        <span className="handle-chip handle-plain sidebar-item-handle sidebar-item-end">
+          no agent
+        </span>
+      )}
     </>
   )
-  return mark.url ? (
-    <a
-      className="worktrees-pr"
-      href={mark.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      aria-label={mark.label}
-      data-state={mark.state}
-    >
-      {body}
-    </a>
-  ) : (
-    <span className="worktrees-pr" role="img" aria-label={mark.label} data-state={mark.state}>
-      {body}
-    </span>
-  )
 }
 
-const ChangeItem = ({
+const WorktreeItem = ({
   row,
   selected,
+  team,
+  fold,
+  foldedRows,
+  foldedCount,
+  foldTeam,
   onSelect,
-  canOpen,
-  onOpenFile,
   onClose,
 }: {
-  row: ChangeRow
+  row: WorktreeRow
   selected: boolean
+  // Its place in the selected worktree's tree of teams, and how it stands in its leads' folds
+  // (the toolkit's team-rows.css, as a terminal's tab).
+  team: "lead" | "worker" | undefined
+  fold: RowFold | undefined
+  // A folded lead's members, under its line, and how many fold away into it, which its label says.
+  foldedRows: ReactNode
+  foldedCount: number
+  // On a lead: its menu's way to fold its members into its row or show them again, which the
+  // keyboard, touch and a narrow window, where the rail's gutter isn't drawn, reach.
+  foldTeam:
+    | { readonly count: number; readonly folded: boolean; readonly onToggle: () => void }
+    | undefined
   onSelect: (work: Work) => void
-  canOpen: (work: Work, path: string) => boolean
-  onOpenFile: (work: Work, path: string) => void
-  onClose: (row: ChangeRow) => void
+  onClose: (row: WorktreeRow) => void
 }): React.JSX.Element => {
   const { work } = row
-  const count = work.files.length
-  const files = `${count}${work.truncated ? "+" : ""} ${count === 1 && !work.truncated ? "file" : "files"} changed`
-  const label = [
-    row.title,
-    row.handle,
-    row.branch,
-    row.home && `its home is ${row.home}`,
-    files,
-    linesWords(work),
-    // Lowercased to run on in the label, but not an initialism ("CI failing", "PR closed").
-    ...row.facts.map((fact) =>
-      fact.text.replace(/^[A-Z](?![A-Z])/, (first) => first.toLowerCase()),
-    ),
+  const url = row.pullRequest?.url
+  const level = row.above.length
+  // Its menu, as a terminal's tab's: its pull request's page, its team's fold, and closing it.
+  const menu: ContextMenuItem[] = [
+    ...(url
+      ? [
+          {
+            value: "open-pull-request",
+            label: `Open ${row.pullRequest!.text} in the browser`,
+            icon: <ExternalLink size={14} strokeWidth={1.5} />,
+            onSelect: () => void window.open(url, "_blank", "noopener,noreferrer"),
+          },
+        ]
+      : []),
+    ...(foldTeam
+      ? [
+          {
+            value: "fold-team",
+            label: `${foldTeam.folded ? "Show" : "Fold"} ${foldTeam.count} ${foldTeam.count === 1 ? "worktree" : "worktrees"}`,
+            onSelect: foldTeam.onToggle,
+          },
+        ]
+      : []),
+    {
+      value: "close",
+      label: "Close worktree",
+      icon: <Trash2 size={14} strokeWidth={1.5} />,
+      disabled: row.close === "busy",
+      separated: url !== undefined || foldTeam !== undefined,
+      onSelect: () => onClose(row),
+    },
   ]
-    .filter(Boolean)
-    .join(", ")
-  return (
+  const item = (
     <SidebarItem
       role="listitem"
-      className={`terminal-tab worktrees-row${selected ? " selected" : ""}`}
-      name={row.title}
-      icon={<StandingIcon standing={row.standing} />}
-      detail={<BranchLine row={row} />}
-      after={
-        <>
-          <Facts row={row} onSelect={() => onSelect(work)} />
-          <Branches row={row} canOpen={canOpen} onOpenFile={onOpenFile} />
-        </>
-      }
-      badge={
-        work.added + work.removed > 0 ? (
-          <span className="terminal-tab-kinds worktrees-size">
-            <Lines added={work.added} removed={work.removed} />
-          </span>
-        ) : undefined
-      }
+      className={`terminal-tab worktrees-row ${teamFoldRowClasses}${selected ? " selected" : ""}`}
+      name={row.name}
+      icon={<GitBranch size={13} strokeWidth={1.5} aria-hidden />}
+      detail={<RouteLine row={row} />}
+      {...(foldedRows ? { below: foldedRows } : {})}
+      {...(row.pullRequest ? { badge: <PullNumber mark={row.pullRequest} bar={row.bar} /> } : {})}
       selected={selected}
-      selectLabel={label}
+      selectLabel={
+        foldedCount > 0
+          ? `${row.label}, ${foldedCount} ${foldedCount === 1 ? "worktree" : "worktrees"} folded under it`
+          : row.label
+      }
       actions={
-        <div className="terminal-tab-actions flex items-center">
+        <div className="worktrees-slot sidebar-item-slot flex items-center">
+          {url && (
+            <Tooltip content={`Open ${row.pullRequest!.text}`}>
+              <a
+                className="worktrees-action icon-button small dim quiet"
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Open ${row.pullRequest!.text} in the browser`}
+              >
+                <ExternalLink size={14} strokeWidth={1.5} />
+              </a>
+            </Tooltip>
+          )}
           <Tooltip content={closeTip(row)}>
             <button
-              className="terminal-tab-action icon-button small dim quiet terminal-tab-revealed"
-              aria-label={`Close the ${row.branch} worktree of ${row.title}`}
+              className="worktrees-action worktrees-trash icon-button small dim quiet"
+              aria-label={`Close the ${row.branch} worktree, ${row.name}`}
               // Kept focusable so its tooltip says why it waits.
               aria-disabled={row.close === "busy" || undefined}
               onClick={() => {
@@ -331,45 +224,150 @@ const ChangeItem = ({
         </div>
       }
       onSelect={() => onSelect(work)}
-      data-terminal-phase={row.standing === "working" ? "running" : "idle"}
       data-worktrees-row={work.root}
-      data-standing={row.standing}
-      data-conflict={row.conflict || undefined}
-      data-merged={row.merged || undefined}
+      data-state={row.state}
+      {...(row.state === "over" ? { "data-ended": true } : {})}
+      {...(row.untitled ? { "data-untitled": true } : {})}
+      {...(row.need ? { "data-need": row.need.need } : {})}
       data-safe={row.safe || undefined}
       data-pull-request={row.pullRequest?.state}
+      {...(team ? { "data-team": team } : {})}
+      {...(fold ? { "data-team-fold": fold } : {})}
+      {...(level ? { "data-team-level": Math.min(level, 3) } : {})}
+      // Room for its actions: one button, or two with its pull request's page.
+      style={{ "--_sidebar-actions-space": url ? "52px" : "26px" } as React.CSSProperties}
+    />
+  )
+  return (
+    <ContextMenu
+      label={`${row.name} actions`}
+      items={menu}
+      trigger={<div className="contents">{item}</div>}
     />
   )
 }
 
+// A folded lead's members, under its line (the toolkit's TeamFoldRows, as a folded lead's tab
+// draws its teammates): each one's glyph, title and need, the worktrees it folds away with it,
+// and past four, a last row counting the rest with what any of them needs. A click shows the
+// member as its own row's would; the last row unfolds the team.
+const FoldedWorktrees = ({
+  lead,
+  teams,
+  rows,
+  selected,
+  entering,
+  onOpen,
+  onUnfold,
+}: {
+  lead: string
+  teams: WorktreeTeams
+  rows: ReadonlyMap<string, WorktreeRow>
+  selected: string | undefined
+  entering: boolean
+  onOpen: (row: WorktreeRow) => void
+  onUnfold: () => void
+}): React.JSX.Element | null => {
+  const members = teams.teams.find((team) => team.lead === lead)?.workers ?? []
+  if (!members.length) return null
+  const listed = members.length > listedFoldRows ? members.slice(0, listedFoldRows - 1) : members
+  const rest = members.length - listed.length
+  const need = (root: string) => {
+    const mark = rows.get(root)?.need
+    return mark ? <NeedMark key={root} need={mark.need} /> : null
+  }
+  const shownBelow = new Set(listed.flatMap((root) => descendantsOf(teams, root)))
+  return (
+    <TeamFoldRows entering={entering}>
+      {listed.map((root, index) => {
+        const row = rows.get(root)
+        if (!row) return null
+        const glyph = stateGlyphs[row.state]
+        const below = descendantsOf(teams, root)
+        return (
+          <TeamFoldRow
+            key={root}
+            id={root}
+            index={index}
+            last={!rest && index === listed.length - 1}
+            phase={glyph.phase}
+            failed={glyph.failed ?? false}
+            name={row.name}
+            sleeping={row.state === "dormant"}
+            selected={root === selected}
+            below={below.length}
+            needs={
+              <>
+                {need(root)}
+                {below.map(need)}
+              </>
+            }
+            onOpen={() => onOpen(row)}
+          />
+        )
+      })}
+      {rest > 0 && (
+        <TeamFoldMore
+          count={rest}
+          needs={descendantsOf(teams, lead)
+            .filter((root) => !listed.includes(root) && !shownBelow.has(root))
+            .map(need)}
+          onUnfold={onUnfold}
+        />
+      )}
+    </TeamFoldRows>
+  )
+}
+
+// What the team wire on the rail's border needs of the list (app's WorktreesWire): the list's
+// element, its teams of worktrees (by root) with each one's level and the leads above it, what
+// lights for the selected worktree, and that one.
+export type WorktreesWire = {
+  readonly list: HTMLElement | null
+  readonly teams: readonly Team[]
+  readonly levels: readonly number[]
+  readonly chains: readonly string[]
+  readonly lit: LitTeams
+  readonly above: readonly string[]
+  readonly selected: string
+}
+
+// The context its folds are kept by: one per panel, as the leads are worktrees' roots.
+const foldContext = "worktrees"
+
 const noHandles: ReadonlyMap<string, string> = new Map()
+const noLeads: readonly string[] = []
 
 // Trash N safe's dialog: the safe rows it closes.
-const sweepBar = (safe: readonly ChangeRow[]): React.JSX.Element => (
+const sweepBar = (safe: readonly WorktreeRow[]): React.JSX.Element => (
   <SubjectBar>
     <SubjectSide>
       <Trash2 size={14} strokeWidth={1.5} aria-hidden="true" />
-      <SubjectName>Done</SubjectName>
+      <SubjectName>Safe to trash</SubjectName>
     </SubjectSide>
     <SubjectDetail end>{safe.length} safe</SubjectDetail>
   </SubjectBar>
 )
 
-const sweepDescription = (safe: readonly ChangeRow[]): string =>
+const sweepDescription = (safe: readonly WorktreeRow[]): string =>
   safe.length === 1
-    ? "Its folder is removed. It is merged or its pull request closed, and nothing in it lives only here. Its branch stays."
-    : "Their folders are removed. Each is merged or its pull request closed, and nothing in it lives only here. Their branches stay."
+    ? "Its folder is removed. It landed or its pull request closed, and nothing in it lives only here. Its branch stays."
+    : "Their folders are removed. Each landed or its pull request closed, and nothing in it lives only here. Their branches stay."
 
-const sweepBody = (safe: readonly ChangeRow[]): React.JSX.Element => (
+// A row by its name and branch, as a notice names it.
+const named = (row: WorktreeRow): string =>
+  row.untitled ? row.branch : `${row.name} (${row.branch})`
+
+const sweepBody = (safe: readonly WorktreeRow[]): React.JSX.Element => (
   <ul className="worktrees-kept text-control">
     {safe.map((row) => (
-      <li key={row.work.root}>{`${row.title} (${row.branch})`}</li>
+      <li key={row.work.root}>{named(row)}</li>
     ))}
   </ul>
 )
 
 // What the dialog asks about: a worktree the runner said holds something, and what.
-type Asking = { readonly row: ChangeRow; readonly holds: string }
+type Asking = { readonly row: WorktreeRow; readonly holds: string }
 
 // What the dialog says is kept. A detached worktree has no branch to keep commits on.
 const keptNotes = ({ row }: Asking): readonly string[] => [
@@ -377,9 +375,6 @@ const keptNotes = ({ row }: Asking): readonly string[] => [
   "Uncommitted work, and commits only a detached HEAD reaches, are kept on a ref under refs/novadeck/kept/ in the repository.",
   "Ignored files, such as .env, are not kept.",
 ]
-
-// A row by its owner and branch, as a notice names it.
-const named = (row: ChangeRow): string => `${row.title} (${row.branch})`
 
 const closeDescription = ({ holds }: Asking): string =>
   `It holds ${holds}. Closing removes its folder.`
@@ -396,33 +391,14 @@ const closeBar = ({ row }: Asking): React.JSX.Element => (
   <SubjectBar>
     <SubjectSide>
       <GitCompare size={14} strokeWidth={1.5} aria-hidden="true" />
-      <SubjectName>{row.title}</SubjectName>
+      <SubjectName>{row.name}</SubjectName>
     </SubjectSide>
     <SubjectDetail end>{row.branch}</SubjectDetail>
   </SubjectBar>
 )
 
-// Where Done's fold is kept for the next time, in this browser only.
-const doneFoldKey = "novadeck.worktrees.done-folded"
-
-const readDoneFolded = (): boolean => {
-  try {
-    return localStorage.getItem(doneFoldKey) === "true"
-  } catch {
-    return false
-  }
-}
-
-const keepDoneFolded = (folded: boolean): void => {
-  try {
-    localStorage.setItem(doneFoldKey, String(folded))
-  } catch {
-    // Not kept: it folds as it is told until the panel comes back.
-  }
-}
-
-// The time, to the minute, so the origin line's age keeps up while nothing else changes. It may
-// read a minute young, as the age is said to the minute or hour.
+// The time, to the minute, so a row's dormancy keeps up while nothing else changes. It may read a
+// minute young.
 const useMinute = (): number => {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -432,112 +408,15 @@ const useMinute = (): number => {
   return now
 }
 
-// The panel's top line: how old the remote's main is, which conflicts and merges are measured
-// against, amber once an hour old, and Fetch, which fetches it now.
-const OriginLine = ({
-  origin,
-  onFetch,
-}: {
-  origin: { readonly text: string; readonly stale: boolean }
-  onFetch: (() => Promise<void>) | undefined
-}): React.JSX.Element => {
-  const [fetching, setFetching] = useState(false)
-  // Why the last fetch failed, until the next one: the age stays as it was.
-  const [failed, setFailed] = useState<string | null>(null)
-  return (
-    <div className="worktrees-origin" data-stale={origin.stale || undefined}>
-      <RefreshCw size={11} strokeWidth={1.75} aria-hidden />
-      <span className="min-w-0 truncate" {...(failed ? { title: failed } : {})}>
-        {origin.text}
-        {failed && " · fetch failed"}
-      </span>
-      {onFetch && (
-        <button
-          type="button"
-          className="worktrees-fetch"
-          disabled={fetching}
-          onClick={() => {
-            setFetching(true)
-            setFailed(null)
-            onFetch()
-              .catch((error: unknown) =>
-                setFailed(error instanceof Error ? error.message : "Novadeck could not fetch."),
-              )
-              .finally(() => setFetching(false))
-          }}
-        >
-          {fetching ? "Fetching…" : failed ? "Retry" : "Fetch"}
-        </button>
-      )}
-    </div>
-  )
-}
-
-// A group's heading: its name and count; Done's folds, and holds Trash N safe.
-const GroupHeading = ({
-  group,
-  title,
-  count,
-  folded,
-  onFold,
-  safe,
-  onTrashSafe,
-}: {
-  group: Group
-  title: string
-  count: number
-  folded: boolean | undefined
-  onFold: (() => void) | undefined
-  safe: number
-  onTrashSafe: () => void
-}): React.JSX.Element => {
-  const id = `worktrees-group-${group}`
-  const words = (
-    <>
-      <span>{title}</span>
-      <span className="worktrees-group-count">{count}</span>
-    </>
-  )
-  return (
-    <div className="worktrees-group-heading" data-group={group}>
-      <h3 id={id} className="worktrees-group-title">
-        {onFold ? (
-          <button
-            type="button"
-            className="worktrees-group-fold"
-            aria-expanded={!folded}
-            onClick={onFold}
-          >
-            {words}
-            {folded ? (
-              <ChevronRight size={12} strokeWidth={2} aria-hidden />
-            ) : (
-              <ChevronDown size={12} strokeWidth={2} aria-hidden />
-            )}
-          </button>
-        ) : (
-          words
-        )}
-      </h3>
-      {safe > 0 && (
-        <button type="button" className="worktrees-sweep" onClick={onTrashSafe}>
-          <Trash2 size={12} strokeWidth={1.75} aria-hidden />
-          Trash {safe} safe
-        </button>
-      )}
-    </div>
-  )
-}
-
 // The sidebar's Worktrees panel: the open project's works, each a git worktree Novadeck tracks,
-// against main, drawn as the Terminals panel's tabs and named by the terminal that owns it (or
-// "No owner"), grouped by what the person would do next: Needs you, In progress, In review and
-// Done (groups.ts order), newest first within each. A row's icon says where it stands, and the
-// line under its handle and branch says it in words: red only for what needs the person, amber
-// for what lives only here, green for what is safe to trash. A click shows the work on its
-// owner's bar. The trash button asks the runner to close the worktree, which says what it holds
-// when the person should confirm first, and waits while its owner's agent is working in it; on a
-// safe row it shows at rest, and Done's Trash N safe closes every safe one after one confirm.
+// in one flat list, newest first, each drawn as a terminal's tab: its title (its branch where it
+// has none) and its pull request's number over its checks and review; then what the worktree
+// does, in the tab's glyphs, where its work goes ("main ‹ branch"), `!` or `?` where it needs the
+// person, and its owner's handle. A click shows the work on its owner's bar. Under the pointer the
+// handle gives way to its pull request's page and its trash, full strength where nothing in it
+// lives only here; any other asks the runner, which says what it holds for the person to confirm,
+// and it waits while its owner's agent is working in it. The header's Trash N trashes every safe
+// one after one confirm.
 const WorktreesPanelView = ({
   works,
   reported,
@@ -548,12 +427,14 @@ const WorktreesPanelView = ({
   showing,
   onClose,
   onSelect,
-  canOpenFile,
-  onOpenFile,
   onCloseWork,
   handles = noHandles,
-  forges = true,
-  onFetch,
+  folded = noLeads,
+  preview,
+  unfolding,
+  folding,
+  onFold,
+  onWire,
 }: {
   // The open project's works.
   works: readonly Work[]
@@ -574,19 +455,22 @@ const WorktreesPanelView = ({
   // Shows a work on the bar of the terminal named (its owner, or where it has none, or its
   // owner is closed, the selected one); rejects with why it can't.
   onSelect: (work: Work, on: string | undefined) => Promise<void>
-  // Whether a file of a work can be opened so: main has it.
-  canOpenFile: (work: Work, path: string) => boolean
-  // Opens a file of a work in the project window, as a preview of what the works merge to.
-  onOpenFile: (work: Work, path: string) => void
   // Closes a work's worktree; rejects with the backend's reason when it refuses, and with code
   // NOT_FOUND once it is closed already.
   onCloseWork: (root: string, force: boolean) => Promise<WorkClosing>
-  // Each terminal's handle as people see it ("@moth"), by id, where it has one.
+  // Each terminal's handle, bare ("moth"), by id, where it has one.
   handles?: ReadonlyMap<string, string>
-  // Whether pull requests are looked for (a forge is on): while none is, rows say nothing of one.
-  forges?: boolean
-  // Fetches origin now for the open project; absent where the backend can't.
-  onFetch?: () => Promise<void>
+  // The leads (worktrees' roots) whose teams the person folded into them, the one whose gutter
+  // they point at, and the one they just unfolded or folded, as the Terminals list's are kept.
+  folded?: readonly string[]
+  preview?: string | undefined
+  unfolding?: string | undefined
+  folding?: string | undefined
+  // Folds a lead's team or shows it again; without it, no team folds.
+  onFold?: (lead: string) => void
+  // Takes what the team wire draws on the rail, as it changes; null with the list it lent, as
+  // that list goes.
+  onWire?: (wire: WorktreesWire | null, list?: HTMLElement | null) => void
 }): React.JSX.Element => {
   const [last, setLast] = useState<{ root: string; on: string | undefined } | undefined>()
   // What the dialog asks about, and what went wrong last, as one line under a name.
@@ -598,14 +482,15 @@ const WorktreesPanelView = ({
   } | null>(null)
   useEffect(() => (showing ? watch() : undefined), [showing, watch])
   const now = useMinute()
+  const teams = useMemo(() => worktreeTeams(works), [works])
   const rows = useMemo(
-    () => changeRows(works, titles, now, handles, forges),
-    [works, titles, now, handles, forges],
+    () => worktreeRows(works, titles, now, handles, teams),
+    [works, titles, now, handles, teams],
   )
-  const origin = originOf(works, now)
-  const [doneFolded, setDoneFolded] = useState(readDoneFolded)
+  const byRoot = useMemo(() => new Map(rows.map((row) => [row.work.root, row])), [rows])
+  const [list, setList] = useState<HTMLElement | null>(null)
   // The safe rows Trash N safe would close, while its dialog asks.
-  const [sweeping, setSweeping] = useState<readonly ChangeRow[] | null>(null)
+  const [sweeping, setSweeping] = useState<readonly WorktreeRow[] | null>(null)
   // The rows Trash N safe is closing now.
   const [sweepingRoots, setSweepingRoots] = useState<ReadonlySet<string>>(() => new Set())
   // Both go with their row: once another project is open, or the worktree closed meanwhile,
@@ -619,9 +504,63 @@ const WorktreesPanelView = ({
     if (sweeping && !sweeping.some((row) => listed(row.work.root))) setSweeping(null)
   }
   const selected = selectedRoot(works, selectedId, last)
+  // The wire on the rail joins each lead to its members, lit for the selected worktree's teams.
+  const fresh = useMemo((): WorktreesWire => {
+    const chains = teams.teams.map(({ lead }) => chainOf(teams, lead))
+    return {
+      list,
+      teams: teams.teams,
+      levels: chains.map((chain) => chain.length),
+      chains: chains.map((chain) => chain.join(" ")),
+      lit: litOf(teams, selected),
+      above: selected === undefined ? noLeads : chainOf(teams, selected),
+      selected: selected ?? "",
+    }
+  }, [list, teams, selected])
+  // Kept the same while its teams and lights are, so each change of the works doesn't measure the
+  // wire afresh; settled during render, as the rows' own state is.
+  const [wire, setWire] = useState(fresh)
+  // The list is compared as an element; the rest by value.
+  const sameWire =
+    wire.list === fresh.list &&
+    JSON.stringify({ ...wire, list: null }) === JSON.stringify({ ...fresh, list: null })
+  if (!sameWire) setWire(fresh)
+  const lent = sameWire ? wire : fresh
+  useLayoutEffect(() => {
+    onWire?.(lent)
+  }, [onWire, lent])
+  // Taken back as its list goes, unless another panel's list is lent by then.
+  useEffect(
+    () => () => {
+      onWire?.(null, list)
+    },
+    [onWire, list],
+  )
+  // How each row stands in its leads' folds (the toolkit's rowFold), as a terminal's tab does.
+  const foldOf = (row: WorktreeRow): RowFold | undefined => {
+    const root = row.work.root
+    const selectedChain = selected === undefined ? noLeads : chainOf(teams, selected)
+    const at = selected === undefined ? -1 : row.above.indexOf(selected)
+    return rowFold({
+      folded: { [foldContext]: folded },
+      context: foldContext,
+      above: row.above,
+      kept: selected === root || selectedChain.includes(root),
+      underSelected: at < 0 ? noLeads : row.above.slice(0, at + 1),
+      selectedAbove: at < 0 ? noLeads : selectedChain,
+      preview: preview === undefined ? null : { context: foldContext, lead: preview },
+      unfolding: unfolding === undefined ? null : { context: foldContext, lead: unfolding },
+    })
+  }
+  const foldsIn = (lead: string) =>
+    onFold !== undefined && isFolded({ [foldContext]: folded }, foldContext, lead)
+  // A row whose agent is working waits, as its own trash button does.
+  const safe = rows.filter(
+    (row) => row.safe && row.close !== "busy" && !sweepingRoots.has(row.work.root),
+  )
   // Asks the runner to close the worktree. Unforced, it may answer with what the worktree holds,
   // which the person confirms before it is asked again with force: nothing is forced unasked.
-  const close = (row: ChangeRow, force: boolean): void => {
+  const close = (row: WorktreeRow, force: boolean): void => {
     setRefusal(null)
     onCloseWork(row.work.root, force).then(
       (closing) => {
@@ -639,18 +578,18 @@ const WorktreesPanelView = ({
     )
   }
   // Closes every safe row, unforced: the runner closes a safe worktree without asking. While they
-  // close they leave Trash N safe, so a second click doesn't close them again. Any that stopped
-  // being safe since stay, named together above the list with the first one's reason.
-  const sweep = (safe: readonly ChangeRow[]): void => {
+  // close they leave Trash N, so a second click doesn't close them again. Any that stopped being
+  // safe since stay, named together above the list with the first one's reason.
+  const sweep = (each: readonly WorktreeRow[]): void => {
     setRefusal(null)
-    const roots = safe.map((row) => row.work.root)
+    const roots = each.map((row) => row.work.root)
     setSweepingRoots((was) => new Set([...was, ...roots]))
     void Promise.all(
-      safe.map((row) =>
+      each.map((row) =>
         onCloseWork(row.work.root, false).then(
-          (closing): { row: ChangeRow; why: string } | undefined =>
+          (closing): { row: WorktreeRow; why: string } | undefined =>
             closing.closed ? undefined : { row, why: `it holds ${closing.holds}` },
-          (error: unknown): { row: ChangeRow; why: string } | undefined =>
+          (error: unknown): { row: WorktreeRow; why: string } | undefined =>
             (error as { code?: unknown } | null)?.code === "NOT_FOUND"
               ? undefined
               : {
@@ -670,7 +609,7 @@ const WorktreesPanelView = ({
       })
     })
   }
-  const show = (work: Work, row: ChangeRow): void => {
+  const show = (work: Work, row: WorktreeRow): void => {
     // The owner's bar, but a closed owner (in History) has none: the selected terminal's.
     const on = ownerOpen(work.terminalId, titles) ? work.terminalId! : selectedId
     setLast({ root: work.root, on })
@@ -689,6 +628,21 @@ const WorktreesPanelView = ({
       count={reported || works.length > 0 ? works.length : undefined}
       active={active}
       onClose={onClose}
+      actions={
+        safe.length > 0 && (
+          <Tooltip content="Trash the worktrees safe to trash">
+            <button
+              type="button"
+              className="worktrees-sweep"
+              aria-label={`Trash ${safe.length} safe ${safe.length === 1 ? "worktree" : "worktrees"}`}
+              onClick={() => setSweeping(safe)}
+            >
+              <Trash2 size={13} strokeWidth={1.5} aria-hidden />
+              {safe.length}
+            </button>
+          </Tooltip>
+        )
+      }
     >
       {refusal && (
         <div className="sidebar-refusal worktrees-refusal" role="alert">
@@ -704,67 +658,64 @@ const WorktreesPanelView = ({
           </button>
         </div>
       )}
-      {origin && rows.length > 0 && <OriginLine origin={origin} onFetch={onFetch} />}
       {rows.length === 0 ? (
         reported && (
           <div className="worktrees-empty">
             <h3 className="text-body">No worktrees</h3>
             <p className="text-control">
-              When an agent opens or takes a git worktree in this project, it shows up here with its
+              When an agent opens or takes a git worktree in this project, it appears here with its
               branch, and you can close it.
             </p>
           </div>
         )
       ) : (
-        <div className={`worktrees-list ${sidebarListClasses}`}>
-          {groups.map(({ key, title }) => {
-            const members = rows.filter((row) => row.group === key)
-            if (members.length === 0) return null
-            // A row whose agent is working waits, as its own trash button does.
-            const safe = members.filter(
-              (row) => row.safe && row.close !== "busy" && !sweepingRoots.has(row.work.root),
-            )
-            const folded = key === "done" ? doneFolded : undefined
-            return (
-              <section
-                key={key}
-                className="worktrees-group"
-                aria-labelledby={`worktrees-group-${key}`}
-              >
-                <GroupHeading
-                  group={key}
-                  title={title}
-                  count={members.length}
-                  folded={folded}
-                  onFold={
-                    key === "done"
-                      ? () => {
-                          keepDoneFolded(!doneFolded)
-                          setDoneFolded(!doneFolded)
-                        }
-                      : undefined
-                  }
-                  safe={safe.length}
-                  onTrashSafe={() => setSweeping(safe)}
-                />
-                {!folded && (
-                  <div className="worktrees-group-rows" role="list" aria-label={title}>
-                    {members.map((row) => (
-                      <ChangeItem
-                        key={row.work.root}
-                        row={row}
-                        selected={row.work.root === selected}
-                        onSelect={(work) => show(work, row)}
-                        canOpen={canOpenFile}
-                        onOpenFile={onOpenFile}
-                        onClose={(each) => close(each, false)}
-                      />
-                    ))}
-                  </div>
-                )}
-              </section>
-            )
-          })}
+        <div
+          ref={setList}
+          className={`worktrees-list ${sidebarListClasses}`}
+          role="list"
+          aria-label={panelLabels.worktrees}
+        >
+          {rows.map((row) => (
+            <WorktreeItem
+              key={row.work.root}
+              row={row}
+              selected={row.work.root === selected}
+              team={roleOf(teams, row.work.root, selected)}
+              fold={foldOf(row)}
+              foldedRows={
+                foldsIn(row.work.root) && (
+                  <FoldedWorktrees
+                    lead={row.work.root}
+                    teams={teams}
+                    rows={byRoot}
+                    selected={selected}
+                    entering={folding === row.work.root}
+                    onOpen={(each) => show(each.work, each)}
+                    onUnfold={() => onFold?.(row.work.root)}
+                  />
+                )
+              }
+              foldedCount={
+                foldsIn(row.work.root)
+                  ? descendantsOf(teams, row.work.root).filter((root) => {
+                      const member = byRoot.get(root)
+                      return member !== undefined && foldOf(member) === "away"
+                    }).length
+                  : 0
+              }
+              foldTeam={
+                onFold && teams.teams.some((each) => each.lead === row.work.root)
+                  ? {
+                      count: descendantsOf(teams, row.work.root).length,
+                      folded: foldsIn(row.work.root),
+                      onToggle: () => onFold(row.work.root),
+                    }
+                  : undefined
+              }
+              onSelect={(work) => show(work, row)}
+              onClose={(each) => close(each, false)}
+            />
+          ))}
         </div>
       )}
       <ConfirmDialog

@@ -4,12 +4,14 @@ import { access, realpath, stat } from "node:fs/promises"
 import { delimiter, dirname, isAbsolute, join, resolve as resolvePath, win32 } from "node:path"
 
 import type { Install } from "@novadeck/harness-core/harness"
+import { novaStartup } from "@novadeck/harness-nova/startup"
 import type { AgentName } from "@novadeck/protocol"
 import { TerminalError } from "@novadeck/terminal"
 import type { RunSpec, Terminal } from "@novadeck/terminal/host"
 import { pathKey, refreshPath, startsCommands, type ShellLaunch } from "@novadeck/terminal/shell"
 
 import { DomainError } from "../errors.js"
+import type { Nova } from "../harnesses/nova.js"
 import { agents, harnesses } from "../harnesses/registry.js"
 import { locate } from "../harnesses/service.js"
 import { captureVariable, prepareCaptureFolder } from "../shell/capture.js"
@@ -114,18 +116,30 @@ export class Launcher {
     readonly host: LauncherHost,
   ) {}
 
-  /** Listens for agent reports once the shell files are written; shells start plainly without. */
-  integrate(shellFiles: Promise<InstalledShell | undefined> | undefined): void {
-    this.integration = this.listen(shellFiles)
+  /**
+   * Listens for agent reports once the shell files are written; shells start plainly without.
+   * A launcher of Nova has `nova` fetch it; none is fetched without it.
+   */
+  integrate(
+    shellFiles: Promise<InstalledShell | undefined> | undefined,
+    nova?: Pick<Nova, "fetch">,
+  ): void {
+    this.integration = this.listen(shellFiles, nova)
   }
 
   private async listen(
     shellFiles: Promise<InstalledShell | undefined> | undefined,
+    nova: Pick<Nova, "fetch"> | undefined,
   ): Promise<Integration | undefined> {
     try {
       const paths = await shellFiles
       if (!paths) return undefined
-      const reports = await listenForReports(this.host.handlers)
+      const reports = await listenForReports({
+        ...this.host.handlers,
+        ...(nova && {
+          fetch: (name, progress) => nova.fetch(name, progress),
+        }),
+      })
       if (!this.host.stopping()) return { paths, reports }
       await reports.close()
     } catch (error) {
@@ -259,6 +273,12 @@ export class Launcher {
     const { cols, rows } = input
     const id = input.id ?? input.terminalId ?? ""
     const token = randomBytes(24).toString("hex")
+    // Nova starts by its word, which runs its launcher in this shell's form.
+    const command =
+      startup &&
+      (integration
+        ? novaStartup(startup.command, shell, integration.paths.nova.launcher)
+        : startup.command)
     const launch = (withStartup: boolean): ShellLaunch =>
       integration
         ? shellLaunch(shell, integration.paths, base, {
@@ -268,7 +288,7 @@ export class Launcher {
               startup &&
               this.options.shellArgs === undefined && {
                 startup: {
-                  command: startup.command,
+                  command: command!,
                   file: join(integration.paths.resume, randomUUID()),
                 },
               }),
@@ -278,7 +298,7 @@ export class Launcher {
     // The shell reads the command from a file only it and the runner can read.
     if (launched.resumeFile)
       try {
-        writeFileSync(launched.resumeFile, startup!.command, {
+        writeFileSync(launched.resumeFile, command!, {
           mode: 0o600,
           flag: "wx",
         })

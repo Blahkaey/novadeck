@@ -1,3 +1,4 @@
+import type { AgentName } from "@novadeck/core/harnesses"
 import type { InboxEntry } from "@novadeck/core/inbox"
 import { HandleChip } from "@novadeck/toolkit/HandleChip"
 import { NovaMark } from "@novadeck/toolkit/NovaLogo"
@@ -9,6 +10,7 @@ import {
   Folder,
   Info,
   Terminal,
+  Unplug,
   type LucideIcon,
 } from "lucide-react"
 import { useEffect, useMemo } from "react"
@@ -85,7 +87,23 @@ export type ToldBoard = {
   readonly close: () => void
 }
 
-// A toast is an Inbox entry's, an agent's wish to show something, a move the person made, a refused window, or
+// An agent that is no longer connected: what the toast says, and the ways out of it, which
+// each take the toast away.
+export type LostToast = {
+  readonly agent: AgentName
+  readonly title: string
+  readonly words: string
+  readonly reconnect: () => void
+  readonly open: () => void
+}
+// What shows the toasts of lost agents: one per agent.
+export type LostBoard = {
+  readonly show: (lost: LostToast) => void
+  readonly close: (agent: AgentName) => void
+}
+
+// A toast is an Inbox entry's, an agent's wish to show something, a move the person made, a
+// refused window, a lost agent, or
 // what Novadeck tells of something done elsewhere.
 type Toast =
   | { readonly kind: "inbox"; readonly entry: InboxEntry }
@@ -93,6 +111,7 @@ type Toast =
   | { readonly kind: "moved"; readonly moved: MovedToast }
   | { readonly kind: "refused"; readonly refused: RefusedToast }
   | { readonly kind: "told"; readonly told: ToldToast }
+  | { readonly kind: "lost"; readonly lost: LostToast }
 
 const toldText = (told: ToldToast): ToastText => ({
   type: "update",
@@ -125,6 +144,43 @@ const RefusedCard = ({ refused }: { readonly refused: RefusedToast }): React.JSX
       <AppWindow size={15} strokeWidth={1.6} />
     </span>
     <span className="window-toast-words">{refused.words}</span>
+  </div>
+)
+
+const lostKey = (agent: AgentName): string => `lost:${agent}`
+
+// A lost agent's toast: its name and what it means, and Reconnect, or its place in Preferences.
+const LostCard = ({ lost }: { readonly lost: LostToast }): React.JSX.Element => (
+  <div className="move-toast">
+    <span className="move-toast-icon" aria-hidden="true">
+      <Unplug size={15} strokeWidth={1.6} />
+    </span>
+    <span className="move-toast-words">
+      <strong className="block font-medium">{lost.title}</strong>
+      {lost.words}
+    </span>
+    <span className="move-toast-actions">
+      <button
+        type="button"
+        className="button quiet move-toast-undo"
+        onClick={(event) => {
+          event.stopPropagation()
+          lost.open()
+        }}
+      >
+        Settings
+      </button>
+      <button
+        type="button"
+        className="button move-toast-go"
+        onClick={(event) => {
+          event.stopPropagation()
+          lost.reconnect()
+        }}
+      >
+        Reconnect
+      </button>
+    </span>
   </div>
 )
 
@@ -238,6 +294,7 @@ export const InboxToasts = ({
   followMoves,
   followTold,
   followRefused,
+  followLost,
   showInbox,
   peekInbox,
   showTerminal,
@@ -252,6 +309,8 @@ export const InboxToasts = ({
   readonly followTold: (board: ToldBoard) => () => void
   // Tells of the windows that couldn't open on the board until the returned stop.
   readonly followRefused: (board: RefusedBoard) => () => void
+  // Tells of agents that are no longer connected on the board until the returned stop.
+  readonly followLost: (board: LostBoard) => () => void
   readonly showInbox: () => void
   // Shows the Inbox for one entry; returns what puts the sidebar back, unless it showed already.
   readonly peekInbox: () => (() => void) | undefined
@@ -294,15 +353,21 @@ export const InboxToasts = ({
     }
     const stopTold = followTold(told)
     const stopRefused = followRefused(refusals)
+    const lost: LostBoard = {
+      show: (agent) => toasts.show(lostKey(agent.agent), { kind: "lost", lost: agent }),
+      close: (agent) => toasts.close(lostKey(agent)),
+    }
+    const stopLost = followLost(lost)
     return () => {
       stop()
       stopShows()
       stopMoves()
       stopTold()
       stopRefused()
+      stopLost()
       toasts.clear()
     }
-  }, [follow, followShows, followMoves, followTold, followRefused, toasts])
+  }, [follow, followShows, followMoves, followTold, followRefused, followLost, toasts])
   return (
     <ToastRegion
       toasts={toasts}
@@ -312,6 +377,7 @@ export const InboxToasts = ({
         if (toast.kind === "moved") return toast.moved.failed ? undefined : toast.moved.go()
         if (toast.kind === "refused") return
         if (toast.kind === "told") return toasts.close(toldKey)
+        if (toast.kind === "lost") return toasts.close(lostKey(toast.lost.agent))
         open(toast.entry.id, { once: true, after: peekInbox() })
         // From the keyboard, on to the sheet that opens, as from a row.
         if (keyboard) focusSheetSoon(page)
@@ -333,6 +399,8 @@ export const InboxToasts = ({
           <ToastCard text={toldText(toast.told)} Icon={Info} />
         ) : toast.kind === "refused" ? (
           <RefusedCard refused={toast.refused} />
+        ) : toast.kind === "lost" ? (
+          <LostCard lost={toast.lost} />
         ) : toast.kind === "show" ? (
           <ToastCard text={showText(toast.waiting, now)} Icon={Eye} />
         ) : (

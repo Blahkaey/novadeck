@@ -20,6 +20,8 @@ first:
 - [Claude Code](https://code.claude.com/docs/en/setup): `claude`
 - [Codex](https://developers.openai.com/codex/cli): `codex`
 - [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli): `agy`
+- [OpenCode](https://opencode.ai/docs/): `opencode`
+- [Pi](https://pi.dev): `pi`
 
 ![The welcome dialog: Claude Code and Codex ticked, Antigravity not installed, and a Let's build something button.](assets/guide/welcome.webp)
 
@@ -53,7 +55,7 @@ Codex may ask you to trust Novadeck's hooks. Do it with `/hooks`, or messages wo
 
 ## The Inbox
 
-![Claude Code asks to run its tests. The ask opens in the Inbox, Allow is picked, and the tests run.](assets/highlights/inbox.webp)
+![Three asks land in the Inbox: a command, a plan and a question. Each is answered from its sheet, and its agent goes back to work.](assets/highlights/inbox.webp)
 
 When an agent wants a permission, a plan approved or an answer, it lands in the Inbox. Most of
 the time you answer with a button, right there.
@@ -86,6 +88,51 @@ start others and lead them. The wires show who leads whom.
 ![The Messages pane of Orders API, with a conversation per teammate.](assets/guide/messages.webp)
 
 Once a terminal has messages, click its **Messages** icon to read its conversations with other agents.
+
+## Worktrees
+
+Agents make their own git worktrees, so they stay out of each other's way and out of your
+checkout. The **Worktrees** panel lists them with their pull requests, and they're cleaned up once
+merged. If you manage worktrees with another tool, turn **Agent worktrees** off in Preferences >
+Agents.
+
+A new worktree gets your checkout's ignored `.env` files. To copy other ignored files, such as
+local config or certificates, list them in a `.worktreeinclude` file at the repository's top, in
+`.gitignore` syntax. It replaces the `.env*` default, so list those too. A pattern without a `/`
+picks files by their own name, outside ignored folders like `node_modules`; to copy a folder or
+something inside one, write its path (`.venv/`, `certs/local/**`). Dependencies and build output
+aren't copied unless you name them, and the agent is told what it got.
+
+## Main stays current
+
+Novadeck keeps `main` current in every git repository of an open project: the project's own folder,
+if it's in one, and the repositories nested under it (down four folders, not in `node_modules` and
+the like). It fetches each one every five minutes, and right away when a pull request of one of your
+agents is merged, and moves `main` forward when that's safe: you're on `main`, have no changes to
+tracked files, and no merge or rebase is half done. If you're on another branch, it moves the `main`
+branch alone (nothing in your folder changes) unless `main` has commits origin doesn't, or another
+worktree has it checked out.
+
+To move `main` yourself, turn off **Keep main current** in Preferences > Agents. Novadeck still
+fetches, and the Files panel puts a dot on the repository, whose card has the git command that moves it and a **Run** button. It's separate from **Agent worktrees**.
+
+The **Files** panel puts a dot on a repository's folder icon when it needs you (or on a row over the
+tree, where the project is one repository): `main` is behind and Novadeck left it alone, `main` has
+commits origin doesn't, or `main` caught up and a lockfile changed. Hover the icon to see which; click
+the row for the repository's card, which has every step in order (the row's arrow still opens and
+closes the folder). When `main` is behind, the card says
+why and shows the git command that moves it. With commits to push, it lists them and shows
+`git push origin main` (and, where origin moved too, `git pull --rebase origin main` first). After a
+catch-up, it lists the merges (click one to open its pull request; the changed files pulse once in
+the tree) and the install the lockfile asks for. The card reads like a terminal: every command is a
+`$` line with **Copy** and **Run**, and nothing runs until you press Run. Git's move of `main` runs in
+place, and a refusal is printed as git said it; a pull, a push or an install opens a terminal of its
+own in the repository, which the card follows. The dot stays until it's done, as an Inbox ask does:
+`main` caught up or pushed, or, for a lockfile, the card closed (Novadeck can't see an install you
+run yourself). A closed folder that hides such a repository shows the dot too, and so does the Files
+icon while the panel is hidden. A plain catch-up shows nothing; its card is in the folder's menu. You get a notification, per
+Preferences > Notifications, only when a pull request of one of your agents lands in `main`, or when
+new dependencies come in. Agents in the middle of a turn in a repository's own folder on `main` are told when it moved; idle ones aren't woken for it.
 
 ## Agents show you their work
 

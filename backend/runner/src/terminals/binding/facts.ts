@@ -23,6 +23,7 @@ import { limitOf, observeTelemetry, telemetrySummary } from "../../harnesses/tel
 import type { Messaging } from "../../messaging/messaging.js"
 import { standingDone } from "../../messaging/peers.js"
 import type { Companion } from "../companion.js"
+import { contextCheck, contextNotice } from "../context-notice.js"
 import { conversationOf } from "../conversation.js"
 import { afterTyped } from "../exits.js"
 import { failed } from "../failures.js"
@@ -65,6 +66,8 @@ export type BindingsHost = {
   readonly cards?: (terminalId: string) => number
   /** How many of the shipping gate's permits stand in a terminal; none without the gate. */
   readonly permits?: (terminalId: string) => number
+  /** Whether the agent's session, by its transcript, is Nova's. */
+  readonly isNova?: (agent: AgentName, transcript: string | undefined) => boolean
   /** Follows the terminal's root session after a report's facts; true when its work changed. */
   readonly trackRoot: (
     record: Record,
@@ -324,6 +327,8 @@ export class Bindings {
     record.transcript = transcript
     this.watch(record, transcript)
     this.settle(record, transcript)
+    // Nova's is told from the person's pi's by it, which a client shows by its name.
+    if (this.host.isNova?.(binding.agent, transcript) === true) this.publishAgent(record, false)
     // No detail snapshot says so (it carries no transcript): a chat that waits on it asks
     // again by its own backoff, and at the next snapshot.
   }
@@ -357,7 +362,17 @@ export class Bindings {
     if (!binding || !watch) return
     const controller = new AbortController()
     record.watching = controller
-    const run = { sessionId: binding.sessionId, instance: binding.instance, transcript }
+    const { agent } = binding
+    const run = {
+      sessionId: binding.sessionId,
+      instance: binding.instance,
+      transcript,
+      plugin: () =>
+        this.host.install(agent).then(
+          (install) => install?.plugin,
+          () => undefined,
+        ),
+    }
     void watch(run, controller.signal, (fact) => {
       if (record.watching !== controller || fact.type === "session-observed") return
       this.sourceFact(record, fact)
@@ -573,7 +588,17 @@ export class Bindings {
         actorWatches.delete(actor)
       }
     if (!binding || !watchActor || transcript === null) return
-    const run = { sessionId: binding.sessionId, instance: binding.instance, transcript }
+    const { agent } = binding
+    const run = {
+      sessionId: binding.sessionId,
+      instance: binding.instance,
+      transcript,
+      plugin: () =>
+        this.host.install(agent).then(
+          (install) => install?.plugin,
+          () => undefined,
+        ),
+    }
     for (const [actor, since] of waiting) {
       if (actorWatches.has(actor)) continue
       const controller = new AbortController()
@@ -597,6 +622,7 @@ export class Bindings {
       if (versioned !== binding || next)
         record.bound = { ...bound, binding: versioned, ...(next && { telemetry: next }) }
       if (next) this.latchLimit(record)
+      if (next) this.watchContext(record)
       // Limits of its own say the session is a subscription's: what only its harness tells
       // when asked, its model windows, are asked of it too, every few minutes at most.
       const own = fact.limitsCover !== harnesses[binding.agent].limitsReading?.cover
@@ -675,6 +701,24 @@ export class Bindings {
     if (next) record.bound = { ...bound, activity: next }
   }
 
+  /**
+   * An agent whose context fills past 70% is told once how full it is (`contextNotice`), and
+   * again only once the context fell below 50%. Nothing is told where the harness doesn't say
+   * the context's capacity.
+   */
+  private watchContext(record: Record): void {
+    const context = record.bound?.telemetry?.context ?? null
+    const before = record.nudges.contextTold === true
+    const { told, fire } = contextCheck(before, context)
+    if (told !== before) record.nudges = { ...record.nudges, contextTold: told }
+    if (fire && context?.capacity)
+      this.host
+        .messaging()
+        .notice(record.summary.id, contextNotice({ ...context, capacity: context.capacity }), {
+          always: true,
+        })
+  }
+
   unwatch(record: Record): void {
     this.limits.forget(record)
     // Ends still in their grace are stored: the session can say no more of them.
@@ -700,6 +744,9 @@ export class Bindings {
     const { bound } = record
     const agent = bound?.binding.agent ?? null
     const ready = this.readyOf(record)
+    // The agent starting there, as the startup watch tells it: none once its prompt shows or a
+    // session binds.
+    const expecting = bound || ready ? null : (record.summary.expecting ?? null)
     // Its prompt or a session ends a startup screen at once, not at the watch's next look,
     // but for a session whose prompt says it isn't signed in; a session that ends takes that
     // mark with it.
@@ -714,6 +761,10 @@ export class Bindings {
     const cards = this.host.cards?.(record.summary.id) ?? 0
     const activity = bound ? withCards(activitySummary(bound.activity), cards) : null
     const permits = this.host.permits?.(record.summary.id) ?? 0
+    const nova =
+      bound !== null &&
+      bound !== undefined &&
+      this.host.isNova?.(bound.binding.agent, record.transcript ?? undefined) === true
     // Before the early return below: an Escape that settles changes nothing the summary shows.
     this.ends.sight(record, activity)
     // What the turn was doing is kept for a restart of Novadeck (`markTurn`), and when it ended
@@ -733,7 +784,9 @@ export class Bindings {
       !moved &&
       summary.agentRan === agentRan &&
       summary.agent === agent &&
+      (summary.nova ?? false) === nova &&
       summary.ready === ready &&
+      (summary.expecting ?? null) === expecting &&
       summary.startup === startup &&
       JSON.stringify(summary.activity) === JSON.stringify(activity) &&
       JSON.stringify(summary.telemetry) === JSON.stringify(telemetry) &&
@@ -741,12 +794,14 @@ export class Bindings {
       (summary.permits ?? 0) === permits
     )
       return
-    const { permits: _was, ...rest } = summary
+    const { permits: _was, nova: _nova, ...rest } = summary
     record.summary = {
       ...rest,
       agentRan,
       agent,
+      ...(nova && { nova }),
       ready,
+      expecting,
       startup,
       activity,
       telemetry,

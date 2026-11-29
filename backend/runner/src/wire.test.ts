@@ -605,6 +605,76 @@ describe("workspace metadata API", () => {
     await settings.return?.(undefined)
   })
 
+  it("offers no Nova switch where the runner has no shell files to start it from", async ({
+    resources,
+  }) => {
+    const app = await fixture(resources)
+    const { client } = await app.connect()
+    const settings = await client.settings.get()
+    expect(settings).not.toHaveProperty("nova")
+    expect(settings).not.toHaveProperty("novaFetch")
+  })
+
+  it("starts and stops Nova's fetch with its switch, telling where it stands", async ({
+    resources,
+  }) => {
+    // Archives from an empty folder: the fetch fails at once, as a release that can't be had.
+    const empty = await mkdtemp(join(tmpdir(), "novadeck-no-release-"))
+    // On Windows the runner may still be rewriting its shell files (Codex's capture) as it
+    // closes, or a scanner may hold one just written: removal waits them out.
+    resources.defer(() =>
+      rm(empty, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }),
+    )
+    const before = process.env.NOVADECK_NOVA_SOURCE
+    process.env.NOVADECK_NOVA_SOURCE = empty
+    resources.defer(() => {
+      if (before === undefined) delete process.env.NOVADECK_NOVA_SOURCE
+      else process.env.NOVADECK_NOVA_SOURCE = before
+    })
+    const app = await fixture(resources, { shell: join(empty, "shell") })
+    const { client } = await app.connect()
+    expect(await client.settings.get()).toMatchObject({
+      nova: false,
+      novaFetch: { state: "off" },
+    })
+    const settings = await client.settings.watch()
+    await settings.next()
+
+    await client.settings.set({ nova: true })
+    // The changes in turn, until the fetch stands as `state`.
+    const fetchOf = async (state: string) => {
+      for (;;) {
+        // eslint-disable-next-line no-await-in-loop -- Each change in turn, until it stands so.
+        const { value } = await settings.next()
+        const fetch = (value as { novaFetch?: { state: string } }).novaFetch
+        if (fetch?.state === state) return { value, fetch }
+      }
+    }
+    const failed = await fetchOf("failed")
+    expect(failed.value).toMatchObject({ nova: true })
+    expect(failed.fetch).toMatchObject({ state: "failed", error: expect.any(String) })
+
+    await client.settings.set({ nova: false })
+    expect((await fetchOf("off")).value).toMatchObject({ nova: false })
+    await settings.return?.(undefined)
+  })
+
+  it("reports Murmur's Experimental switch, off until turned on", async ({ resources }) => {
+    const app = await fixture(resources)
+    const { client } = await app.connect()
+    expect(await client.settings.get()).toMatchObject({ murmur: false })
+    await client.settings.set({ murmur: true })
+    expect(await client.settings.get()).toMatchObject({ murmur: true })
+  })
+
+  it("reports Keep main current, on until turned off", async ({ resources }) => {
+    const app = await fixture(resources)
+    const { client } = await app.connect()
+    expect(await client.settings.get()).toMatchObject({ keepMain: true })
+    await client.settings.set({ keepMain: false })
+    expect(await client.settings.get()).toMatchObject({ keepMain: false })
+  })
+
   it("lists a project's folders, and refuses what is not one of them", async ({ resources }) => {
     const app = await fixture(resources)
     const { client } = await app.connect()

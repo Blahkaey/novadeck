@@ -1,20 +1,17 @@
-import type { ForgeConnection } from "@novadeck/core/forges"
 import { itemIdOf } from "@novadeck/core/items"
-import { createStore } from "@novadeck/core/store"
-import { handleText } from "@novadeck/core/terminals/handle"
 import type { Work, Works, WorksState } from "@novadeck/core/works"
-import { useCallback, useMemo } from "react"
+import { useCallback, useContext } from "react"
 
-import { projectPath } from "../sidebar/files-works"
-import { WorktreesPanel } from "../sidebar/WorktreesPanel"
-import { useWorkspaceServices, useWorkspaceState } from "./controller/context"
+import { WorktreesPanel, type WorktreesWire } from "../sidebar/WorktreesPanel"
+import { useUiState, useWorkspaceServices, useWorkspaceState } from "./controller/context"
 import { useStoreSelector } from "./controller/useStoreSelector"
-import { copyOf, sameWorks } from "./files-feed"
+import { sameWorks } from "./files-feed"
 import { usePanelOpen, usePanelShowing } from "./panels-shown"
 import { currentState } from "./selectors"
+import { toggleTeamFold } from "./team-fold"
+import { worktreesFoldContext, WorktreesWireContext } from "./worktrees-wire"
 
-// What a backend without forges reads in their place.
-const noForges = createStore<readonly ForgeConnection[]>([])
+const noLeads: readonly string[] = []
 
 const sameNames = (a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean =>
   a.size === b.size && [...a].every(([id, name]) => b.get(id) === name)
@@ -22,10 +19,8 @@ const sameNames = (a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string
 // The Worktrees panel, wired to where the backend reports the terminals' work: the open
 // project's works, each shown on its owner's bar.
 export const WorktreesSection = ({ works }: { readonly works: Works }): React.JSX.Element => {
-  const { commands, backend } = useWorkspaceServices()
+  const { commands, ui } = useWorkspaceServices()
   const projectId = useWorkspaceState((workspace) => workspace.activeProjectId)
-  // Every project's works, for a file of a work to open from the project's own copy.
-  const allWorks = useStoreSelector(works.state, (state) => state.works, sameWorks)
   // The open project's works: the panel lists only these.
   const ofProject = useCallback(
     (state: WorksState) => state.works.filter((work) => work.projectId === projectId),
@@ -45,27 +40,20 @@ export const WorktreesSection = ({ works }: { readonly works: Works }): React.JS
       ),
     sameNames,
   )
-  // Handles of every project's terminals, as people see them, for the rows to say whose they are.
+  // Handles of every project's terminals, bare, for the rows to say whose they are.
   const handles = useWorkspaceState(
     (workspace) =>
       new Map(
         workspace.projects.flatMap((project) =>
           project.history.flatMap((session) =>
             session.state.roster.terminals.flatMap((terminal) =>
-              terminal.handle ? [[terminal.id, handleText(terminal.handle)] as const] : [],
+              terminal.handle ? [[terminal.id, terminal.handle] as const] : [],
             ),
           ),
         ),
       ),
     sameNames,
   )
-  // Whether pull requests are looked for: a forge is on and its tool installed. A backend without
-  // forges (a demo's) has its works say so themselves.
-  const forges = useStoreSelector(backend.forges?.state ?? noForges, (each) =>
-    backend.forges ? each.some((forge) => forge.enabled && forge.available) : true,
-  )
-  const { fetch } = works
-  const onFetch = useMemo(() => (fetch ? () => fetch(projectId) : undefined), [fetch, projectId])
   const selectedId = useWorkspaceState((workspace) => currentState(workspace).selected)
   const { revealTerminal, openBarTab } = commands
   // A work is shown on the bar of the terminal the panel names (its owner's, or the selected
@@ -79,29 +67,32 @@ export const WorktreesSection = ({ works }: { readonly works: Works }): React.JS
     },
     [works, revealTerminal, openBarTab, projectId],
   )
-  // A file of a work, opened in the project window as a preview: only a file that main has (the
-  // window shows main's checkout, which it can only point at).
-  const inOpenProject = useCallback(
-    (work: Work, path: string): string | undefined =>
-      work.folder === undefined ? undefined : projectPath(work.folder, path),
-    [],
+  // Its teams fold as the Terminals list's do, kept in the ui store by project; the team wire on
+  // the rail (App's WorktreesWireSection) takes what the panel lends it.
+  const foldContext = worktreesFoldContext(projectId)
+  const folded = useUiState((state) => state.foldedTeams[foldContext] ?? noLeads)
+  const preview = useUiState((state) =>
+    state.foldPreview?.context === foldContext ? state.foldPreview.lead : undefined,
   )
-  const canOpenFile = useCallback(
-    (work: Work, path: string): boolean => inOpenProject(work, path) !== undefined,
-    [inOpenProject],
+  const unfolding = useUiState((state) =>
+    state.unfolding?.context === foldContext ? state.unfolding.lead : undefined,
   )
-  const onOpenFile = useCallback(
-    (work: Work, path: string): void => {
-      const inProject = inOpenProject(work, path)
-      if (inProject !== undefined)
-        commands
-          .openProjectFile(inProject, {
-            preview: true,
-            copy: copyOf(allWorks, projectId, inProject),
-          })
-          .catch(() => {})
+  const folding = useUiState((state) =>
+    state.folding?.context === foldContext ? state.folding.lead : undefined,
+  )
+  const onFold = useCallback(
+    (lead: string) => toggleTeamFold(ui, foldContext, lead),
+    [ui, foldContext],
+  )
+  const wireStore = useContext(WorktreesWireContext)
+  const onWire = useCallback(
+    (wire: WorktreesWire | null, taken?: HTMLElement | null): void => {
+      // A panel taking back its list leaves another's in place.
+      wireStore?.update((current) =>
+        wire !== null ? wire : current === null || current.list === taken ? null : current,
+      )
     },
-    [commands, inOpenProject, allWorks, projectId],
+    [wireStore],
   )
   const active = usePanelOpen("worktrees")
   const showing = usePanelShowing("worktrees")
@@ -113,12 +104,14 @@ export const WorktreesSection = ({ works }: { readonly works: Works }): React.JS
       titles={titles}
       selectedId={selectedId}
       onSelect={onSelect}
-      canOpenFile={canOpenFile}
-      onOpenFile={onOpenFile}
       onCloseWork={works.close}
       handles={handles}
-      forges={forges}
-      {...(onFetch ? { onFetch } : {})}
+      folded={folded}
+      preview={preview}
+      unfolding={unfolding}
+      folding={folding}
+      onFold={onFold}
+      onWire={onWire}
       active={active}
       showing={showing}
       onClose={commands.hideSidebar}

@@ -4,6 +4,7 @@ import type { ProcessTrees, PtyOptions } from "@novadeck/terminal/pty"
 import type { InterruptOptions, PromptOptions } from "@novadeck/tui-input"
 
 import type { CompanionItems } from "../companions/items.js"
+import type { Nova } from "../harnesses/nova.js"
 import type { DoorbellOptions } from "../messaging/doorbell.js"
 import type { InboxRecords } from "../messaging/inbox.js"
 import type { MessageRecords } from "../messaging/records.js"
@@ -22,6 +23,7 @@ import type { HistoryTimes } from "./history.js"
 import type { TranscriptRedactor } from "./redaction.js"
 import type { TerminalRecords } from "./saved-terminals.js"
 import type { TranscriptSealer } from "./sealing.js"
+import type { Connections } from "./sleepers.js"
 
 /**
  * What the runner decides of an agent's `open_agent`, before anything starts: a refusal, or the
@@ -29,17 +31,24 @@ import type { TranscriptSealer } from "./sealing.js"
  */
 export type OpenPolicy = {
   readonly refusal?: string
+  /** Why `agent` may not be opened in `cwd`, the folder the call resolved (the tour runs Nova only). */
+  readonly refuseAgent?: (agent: AgentName, cwd: string) => string | undefined
   /** The flags for the agent opened in `cwd`, the folder the call resolved. */
   readonly flags?: (agent: AgentName, cwd: string) => readonly string[]
   /**
-   * The model, and its effort, a new agent the call names neither for starts on in `cwd`, the
-   * folder the call asks for (the tour's teammates' cheapest model): the person's own default
-   * when none. A resume keeps its session's own.
+   * The model and effort a new agent starts on in `cwd`, the folder the call asks for, whatever
+   * the call names (the tour's agents all run on the one model Novadeck pays for): taken as
+   * given, never judged against the person's own models. A resume keeps its session's own.
    */
-  readonly choice?: (
+  readonly pinned?: (
     agent: AgentName,
     cwd: string,
   ) => { readonly model: string; readonly effort?: Effort } | undefined
+  /**
+   * The program word a new agent in `cwd` starts with in place of its harness's own, which then
+   * needs no connection of the person's (Nova, `novaProgram`, in the tour's folder).
+   */
+  readonly program?: (agent: AgentName, cwd: string) => string | undefined
 }
 
 export type TerminalOptions = {
@@ -70,6 +79,8 @@ export type TerminalOptions = {
    * them, shells start as they are and no agent session is reported.
    */
   shellFiles?: Promise<InstalledShell | undefined>
+  /** Nova, which its launcher has fetch it and its sessions resume on; none is fetched when omitted. */
+  nova?: Pick<Nova, "fetch" | "owns" | "starts" | "followSwitch">
   /** Where terminals are saved for restoring; unsaved when omitted. */
   records?: TerminalRecords
   /** The git worktrees agents open and own, and whether they are on; agents get none when omitted. */
@@ -93,6 +104,8 @@ export type TerminalOptions = {
    * nothing and its reports are ignored. Every harness counts as connected when omitted.
    */
   connected?: (agent: AgentName) => Promise<boolean>
+  /** How each harness's connection changes, which sleeping agents wait on (see `Connections`). */
+  connections?: Connections
   /** Whether terminals' transcripts are kept, until `keepTranscripts` changes it. */
   transcripts?: boolean
   /**

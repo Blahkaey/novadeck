@@ -21,12 +21,13 @@ and a feature can't import the shell.
   as one of its base layers, which every feature may use and which may use nothing of theirs.
 - **How a control looks is its recipe** (`button.css`, `item.css`, `sheet.css`, …), imported by
   the UI's `styles.css` into `layer(components)` at the place it always had. The recipes use
-  `@apply`, which compiles in the UI's Tailwind run; the theming contract (`docs/theming.md`)
+  `@apply`, which compiles in the UI's Tailwind run; the theming contract (`dev-docs/theming.md`)
   covers them as it covers the UI's own.
 - **`markdown.css` is imported just before `chat.css`**, not with the recipes above, so the
   Markdown's rules still come after the Inbox's and win their ties as they always did.
 - **A context styles a control from outside.** The sidebar item's base rules are
-  `sidebar-item.css`; what the terminal tabs or the team wire add to it stays with them.
+  `sidebar-item.css`; what the terminal tabs or the team wire add to it stays with them, but
+  for what any list's rows share in teams (`team-rows.css`, `TeamFoldRows`, `team-fold.ts`).
 
 ## Subpaths
 

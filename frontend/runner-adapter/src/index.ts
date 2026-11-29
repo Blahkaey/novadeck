@@ -141,7 +141,7 @@ export const connectFailure = (
     return {
       kind: "outdated",
       message:
-        "A newer version of Novadeck has used this workspace. Open the newer Novadeck instead; this copy is out of date.",
+        "A newer version of Novadeck has used this workspace, so this copy is out of date. Open the newer one.",
       code,
       detail,
     }
@@ -198,6 +198,10 @@ export const connectRunnerBackend = async (
         agentMode,
         shippingGate,
         worktrees,
+        nova,
+        novaFetch,
+        murmur,
+        keepMain,
       },
       agents,
       forges,
@@ -242,6 +246,13 @@ export const connectRunnerBackend = async (
           agentMode,
           shippingGate,
           worktrees,
+          // Only from a runner that reports the switch (revision 16 on).
+          ...(nova !== undefined && { nova }),
+          ...(novaFetch !== undefined && { novaFetch }),
+          // Only from a runner that reports the switch (revision 20 on).
+          ...(murmur !== undefined && { murmur }),
+          // Only from a runner that reports the switch (revision 24 on).
+          ...(keepMain !== undefined && { keepMain }),
         })
         created.push(next)
         return next.backend

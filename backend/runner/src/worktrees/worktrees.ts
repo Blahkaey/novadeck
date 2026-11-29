@@ -5,7 +5,8 @@ import { join, resolve, sep } from "node:path"
 import { currentBranch, keysOfBranch, writeKeys } from "../checkouts/home.js"
 import { behindMain, mainBranch } from "../checkouts/repository.js"
 import { logs } from "../log.js"
-import { Cleanup, type CleanupHost, type OwnerState } from "./cleanup.js"
+import { Cleanup, type CleanupHost, type OriginStatus, type OwnerState } from "./cleanup.js"
+import { copyIncluded, type Included, type Limit } from "./include.js"
 import type { WorktreeRecord, WorktreeRecords } from "./records.js"
 import {
   addWorktree,
@@ -51,12 +52,20 @@ export type WorktreesHost = {
   readonly busy?: CleanupHost["busy"]
   /** Cleanup's own timing and fetcher, which tests replace. */
   readonly cleanup?: Pick<CleanupHost, "sweepMs" | "fetcher">
+  /** The repositories of every open project, which are fetched and followed (`CleanupHost.followed`). */
+  readonly followed?: CleanupHost["followed"]
+  /** Told when a checkout was moved to main by the runner (`CleanupHost.landed`). */
+  readonly landed?: CleanupHost["landed"]
+  /** Whether fetches are followed by moving main (`CleanupHost.keepMain`). */
+  readonly keepMain?: CleanupHost["keepMain"]
   /** Repositories beyond the tracked worktrees' that are kept fetched (compares of remote refs). */
   readonly repositories?: () => Promise<readonly string[]>
   /** The runner's own folder for git's hooks to be pointed at while a checkout moves. */
   readonly hooksFolder?: string
   /** How long a new worktree waits for the remote's main; five seconds when omitted. */
   readonly freshMainMs?: number
+  /** The most ignored files a new worktree gets (see `includeLimit`), which tests lower. */
+  readonly includeLimit?: Limit
 }
 
 type Failure = { readonly ok: false; readonly reason: string }
@@ -111,6 +120,10 @@ export type Opened = {
   readonly instructions: readonly string[]
   /** Its home (see `homeSaid`); undefined where the repository has no main and none was given. */
   readonly home?: string
+  /** Its title, as its branch's key holds it. */
+  readonly title?: string
+  /** The ignored files it got from the checkout it was made from (see `copyIncluded`). */
+  readonly included: Included
 }
 
 export type Taken =
@@ -121,6 +134,8 @@ export type Taken =
       readonly already?: true
       /** Its home, as `Opened`'s. */
       readonly home?: string
+      /** Its title, as `Opened`'s; absent where it has none. */
+      readonly title?: string
     }
   /** Another live terminal owns it: the person decides. */
   | { readonly ok: true; readonly approval: WorktreeRecord }
@@ -207,6 +222,9 @@ export class Worktrees {
       ...(host.now && { now: host.now }),
       ...(host.hooksFolder !== undefined && { hooksFolder: host.hooksFolder }),
       ...(host.repositories && { repositories: host.repositories }),
+      ...(host.followed && { followed: host.followed }),
+      ...(host.landed && { landed: host.landed }),
+      ...(host.keepMain && { keepMain: host.keepMain }),
       ...host.cleanup,
     })
   }
@@ -285,7 +303,7 @@ export class Worktrees {
   }
 
   /** When a repository was last fetched and why its last fetch failed (`Cleanup.originStatus`). */
-  originStatus(commonDir: string): { fetchedAt?: number; failed?: string } {
+  originStatus(commonDir: string): OriginStatus {
     return this.cleanup.originStatus(commonDir)
   }
 
@@ -302,6 +320,11 @@ export class Worktrees {
   /** Fetches the repositories' origins now, and waits for that (`Cleanup.fetchNow`). */
   fetchNow(commonDirs: Iterable<string>): Promise<void> {
     return this.cleanup.fetchNow(commonDirs)
+  }
+
+  /** Fetches a repository whose pull request merged, following it as the sweep would (`Cleanup.fetchMerged`). */
+  fetchMerged(commonDir: string): Promise<void> {
+    return this.cleanup.fetchMerged(commonDir)
   }
 
   /** Looks at every worktree for cleanup and waits for that (tests; `start` does it on a timer). */
@@ -385,6 +408,8 @@ export class Worktrees {
     readonly group?: string | undefined
     /** The branch its work belongs on, here or on origin; see `chosenHome`. */
     readonly home?: string | undefined
+    /** What its work is, in one short line: its branch's `novadeckTitle`. */
+    readonly title: string
   }): Promise<Opened | Failure> {
     // Origin's refs are made current, and asked about, before the queue, which every
     // repository's operations wait in.
@@ -505,22 +530,27 @@ export class Worktrees {
         ? undefined
         : await setUpstream(repository.home, input.branch, originRef(input.branch))
     // A new branch's keys are all its own: one a deleted branch of that name left goes.
-    // An existing one keeps what it has, its home changed only when given.
+    // An existing one keeps what it has, its home changed only when given; its title is the
+    // one given now.
     const kept = tip === undefined ? {} : await keysOfBranch(real, input.branch)
     await this.keyed(
       real,
       input.branch,
       tip === undefined
-        ? { base, made: true, home: home.write ?? null }
+        ? { base, made: true, home: home.write ?? null, title: input.title }
         : {
             ...(kept.base === undefined && { base }),
             ...(input.home !== undefined && { home: home.write ?? null }),
+            title: input.title,
           },
     )
+    // From the checkout the agent asked from: where its own ignored files, such as .env, are.
+    const included = await copyIncluded(repository.top, real, this.host.includeLimit)
     this.made({ root: real, projectId: input.projectId })
     return {
       ok: true,
       path: real,
+      included,
       branch: input.branch,
       existing: tip !== undefined,
       base,
@@ -532,6 +562,7 @@ export class Worktrees {
         .map((name) => join(real, name))
         .filter((file) => existsSync(file)),
       ...(await this.homeOf(real, input.branch)),
+      ...(await this.titleOf(real, input.branch)),
     }
   }
 
@@ -584,6 +615,12 @@ export class Worktrees {
     return home === undefined ? {} : { home }
   }
 
+  /** `{ title }` as its branch's key holds it, or nothing where it has none. */
+  private async titleOf(folder: string, branch: string): Promise<{ readonly title?: string }> {
+    const { title } = await keysOfBranch(folder, branch)
+    return title === undefined ? {} : { title }
+  }
+
   /**
    * Makes the worktree at `path` (or the one it is in) the terminal's: at once where it has
    * no owner, or its owner is closed into History or gone; one git lists but Novadeck never
@@ -597,6 +634,8 @@ export class Worktrees {
     readonly path: string
     /** Sets its home (see `chosenHome`), once it is the caller's by this call. */
     readonly home?: string | undefined
+    /** Sets its title likewise. */
+    readonly title?: string | undefined
   }): Promise<Taken> {
     return this.serial(() => this.taking(input))
   }
@@ -631,6 +670,8 @@ export class Worktrees {
       if (!mine && this.ownerState(row.terminalId) === "open") return { ok: true, approval: row }
       const homed = await this.rehomed(row.path, row.branch, input.home)
       if (!homed.ok) return homed
+      const titled = await this.titled(row.path, row.branch, input.title)
+      if (!titled.ok) return titled
       if (!mine) this.moveOwner(row.path, row.terminalId, input.terminalId)
       return {
         ok: true,
@@ -638,6 +679,7 @@ export class Worktrees {
         branch: row.branch,
         ...(mine && { already: true as const }),
         ...(await this.homeOf(row.path, row.branch)),
+        ...(await this.titleOf(row.path, row.branch)),
       }
     }
     const found = await repositoryAt(top)
@@ -688,11 +730,12 @@ export class Worktrees {
           : "Novadeck couldn't record the worktree: its project is gone.",
       )
     }
-    // What a script that made it set stands, home included, unless home is given.
+    // What a script that made it set stands, home and title included, unless given.
     const kept = await keysOfBranch(real, entry.branch)
     await this.keyed(real, entry.branch, {
       ...(kept.base === undefined && { base }),
       ...(input.home !== undefined && { home: homed.write ?? null }),
+      ...(input.title !== undefined && { title: input.title }),
     })
     this.made({ root: real, projectId: input.projectId })
     return {
@@ -700,6 +743,7 @@ export class Worktrees {
       path: real,
       branch: entry.branch,
       ...(await this.homeOf(real, entry.branch)),
+      ...(await this.titleOf(real, entry.branch)),
     }
   }
 
@@ -720,6 +764,38 @@ export class Worktrees {
     if (!chosen.ok) return chosen
     await this.keyed(path, branch, { home: chosen.write ?? null })
     return { ok: true }
+  }
+
+  /** Sets a tracked worktree's title where `title` is given; why not, where it can't be. */
+  private async titled(
+    path: string,
+    branch: string,
+    title: string | undefined,
+  ): Promise<{ readonly ok: true } | Failure> {
+    if (title === undefined) return { ok: true }
+    if (!existsSync(path)) return refused("That worktree's folder is gone, so its title stays.")
+    const live = await currentBranch(path)
+    if (live !== branch)
+      return refused(
+        `That worktree is on ${live ?? "a detached HEAD"} now, not ${branch}, so its title stays.`,
+      )
+    await this.keyed(path, branch, { title })
+    return { ok: true }
+  }
+
+  /** Titles a worktree the caller owns, as `describe` asks. */
+  retitle(input: {
+    readonly terminalId: string
+    readonly cwd: string
+    readonly path: string
+    readonly title: string
+  }): Promise<{ readonly ok: true; readonly row: WorktreeRecord } | Failure> {
+    return this.serial(async () => {
+      const owned = await this.ownedBy(input.terminalId, input.cwd, input.path)
+      if (!owned.ok) return owned
+      const titled = await this.titled(owned.row.path, owned.row.branch, input.title)
+      return titled.ok ? owned : titled
+    })
   }
 
   /**

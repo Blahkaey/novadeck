@@ -1,4 +1,5 @@
 import { writeChatOfferAnswered } from "@novadeck/core/agents/chat-offer"
+import type { AwakeFor, KeepAwakeWish } from "@novadeck/core/desktop/keep-awake"
 import type { PortableState } from "@novadeck/core/desktop/portable"
 import {
   readPortableCardRaised,
@@ -13,6 +14,7 @@ import { hasTile, orderedTiles } from "@novadeck/core/roster"
 import { activeProject } from "@novadeck/core/state"
 import { createStore, type MutableStore, type Store } from "@novadeck/core/store"
 import type { PreferencesValue, RailPanel, SidebarPanel, Workspace } from "@novadeck/core/types"
+import type { FoldedTeams } from "@novadeck/toolkit/team-fold"
 
 import { writePreferences } from "../preferences/preferences-storage"
 import { noArrangement, type ProjectArrangement } from "../projects/project-arrangement"
@@ -31,7 +33,7 @@ import type { LeaveAsk } from "../terminals/leave-edits"
 import type { MoveAsk, MoveNotice, MovePick } from "../terminals/move-state"
 import { nextRecent, visibleSwitcher, withoutGone, type RecentSwitcher } from "../terminals/recent"
 import type { RenameSession } from "../terminals/rename-state"
-import { noFoldedTeams, writeFoldedTeams, type FoldedTeams } from "../terminals/team-fold"
+import { noFoldedTeams, writeFoldedTeams } from "../terminals/team-fold"
 import { noUnread, type Unread, type Viewing } from "../terminals/unread-state"
 import { noFeatureFlags, type FeatureFlag, type FeatureFlags } from "./feature-flags"
 import type { WorkspaceRoute } from "./routing"
@@ -104,6 +106,11 @@ export type UiState = {
   readonly filesExcludeFocus: boolean
   // The person chose "Not now" for this crash loop; it asks again only after the next one.
   readonly crashLoopDismissed: boolean
+  // Whether Preferences shows the Experimental switch while it is off: the person tapped the
+  // version ten times, or IS_EXPERIMENTAL was on, in this run (`withFeatureFlag`). Never
+  // persisted, so a switch turned off hides again at the next launch; a reconnect to the runner,
+  // which makes the store afresh, hides it too.
+  readonly experimentalRevealed: boolean
   // Which addon's offer (voice input or murmur) came up in this run of the app: each run
   // offers at most one unasked ("none": a window that is not the app's first leaves it to
   // the first); never persisted.
@@ -249,6 +256,7 @@ export const initialUi = ({
   agentFocus: null,
   filesExcludeFocus: false,
   crashLoopDismissed: false,
+  experimentalRevealed: false,
   addonOffer: extraWindow ? "none" : null,
   nameOffer: null,
   crashLoop: 0,
@@ -478,28 +486,52 @@ export const answerChatOffer = (ui: UiStore): void =>
 export const holdChatOffer = (ui: UiStore): void =>
   void ui.update((state) => (state.chatOfferHeld ? state : { ...state, chatOfferHeld: true }))
 
-// Whether tabs and window headers show terminals' critters: the person turned Agent avatars
-// on, one of the experimental features, so they show only while IS_EXPERIMENTAL is on.
-export const agentAvatarsOn = (state: Pick<UiState, "preferences" | "flags">): boolean =>
-  state.flags.IS_EXPERIMENTAL && state.preferences.agentAvatars
+// Shows Preferences' Experimental switch for the rest of this run, whatever it is set to.
+export const revealExperimental = (ui: UiStore): void =>
+  void ui.update((state) =>
+    state.experimentalRevealed ? state : { ...state, experimentalRevealed: true },
+  )
 
-/** Whether the footer offers the onboarding tour: its own switch, with Experimental on. */
-export const onboardingTourOn = (state: Pick<UiState, "preferences" | "flags">): boolean =>
-  state.flags.IS_EXPERIMENTAL && state.preferences.onboardingTour
+// Whether tabs and window headers show terminals' critters: the person turned Agent avatars on.
+export const agentAvatarsOn = (state: Pick<UiState, "preferences">): boolean =>
+  state.preferences.agentAvatars
+
+// Whether the desktop app keeps the computer awake while agents work: Agents > Running's switch.
+export const keepAwakeOn = (state: Pick<UiState, "preferences">): boolean =>
+  state.preferences.stayAwake
+
+// How long the footer's cup keeps the computer awake at `now`, whatever agents do: null while the
+// switch is off, no choice is made, or the time chosen has passed: agents at work alone hold it then.
+export const awakeChoice = (state: Pick<UiState, "preferences">, now: number): AwakeFor | null => {
+  const { stayAwake, stayAwakeFor } = state.preferences
+  return stayAwake && stayAwakeFor && (stayAwakeFor.until === null || stayAwakeFor.until > now)
+    ? stayAwakeFor
+    : null
+}
+
+// What the desktop app is told of it: the switch, and the choice that holds whatever agents do.
+export const keepAwakeWish = (state: Pick<UiState, "preferences">, now: number): KeepAwakeWish => {
+  const choice = awakeChoice(state, now)
+  return { on: keepAwakeOn(state), always: choice !== null, until: choice?.until ?? null }
+}
 
 // Turns one feature flag on or off, as is: `setFeatureFlag` of the workspace's commands also
 // starts terminals afresh on the chat view where the flag turns it on or off.
 export const setFeatureFlag = (ui: UiStore, flag: FeatureFlag, on: boolean): void => {
-  ui.update((state) =>
-    state.flags[flag] === on ? state : { ...state, flags: { ...state.flags, [flag]: on } },
-  )
+  ui.update((state) => withFeatureFlag(state, flag, on))
 }
 
-// Turns agent worktrees off where they are on, as the Experimental switch going off does, so the
-// setting never stays on without its toggle.
-export const switchOffWorktrees = (worktrees: Backend["worktrees"]): void => {
-  if (worktrees?.enabled.getSnapshot()) worktrees.set(false)
-}
+// The state with one feature flag set. IS_EXPERIMENTAL seen on reveals Preferences' Experimental
+// switch for the rest of this run, however it goes off later: this window's switch, another
+// window's, or a channel read at a launch.
+export const withFeatureFlag = (state: UiState, flag: FeatureFlag, on: boolean): UiState =>
+  state.flags[flag] === on
+    ? state
+    : {
+        ...state,
+        flags: { ...state.flags, [flag]: on },
+        experimentalRevealed: state.experimentalRevealed || (flag === "IS_EXPERIMENTAL" && on),
+      }
 
 // Turns the agent modes switch off where it is on, as the Experimental switch going off does:
 // the runner then has agents work as a Herd, and the saved pick stays for when it goes on again.
@@ -513,36 +545,41 @@ export const switchOffShippingGate = (shippingGate: Backend["shippingGate"]): vo
   if (shippingGate?.enabled.getSnapshot()) shippingGate.set(false)
 }
 
-// Switches every forge integration off where it is on, as the Experimental switch going off does,
-// for the same reason.
-// A forge being switched (on, as far as anyone knows) goes off too: its switch lands after.
-export const switchOffForges = (forges: Backend["forges"]): void => {
-  for (const connection of forges?.state.getSnapshot() ?? [])
-    if (connection.enabled || connection.busy) forges?.set(connection.forge, false)
+// Turns Nova off where it is on, as the Experimental switch going off does: the
+// runner then fetches and starts none, and keeps a copy it has.
+export const switchOffNova = (nova: Backend["nova"]): void => {
+  if (nova?.enabled.getSnapshot()) nova.set(false)
+}
+
+// Turns Murmur's Experimental switch off where it is on, as the Experimental switch going off
+// does: the runner then installs none from nothing, and one on disk keeps working, with its
+// Uninstall.
+export const switchOffMurmur = (murmurSwitch: Backend["murmurSwitch"]): void => {
+  if (murmurSwitch?.enabled.getSnapshot()) murmurSwitch.set(false)
 }
 
 // The Experimental features a backend keeps as settings, which all go off with the switch.
 export type ExperimentalFeatures = Pick<
   Backend,
-  "worktrees" | "forges" | "agentModes" | "shippingGate"
+  "agentModes" | "shippingGate" | "nova" | "murmurSwitch"
 >
 
 export const switchOffExperimental = ({
-  worktrees,
-  forges,
   agentModes,
   shippingGate,
+  nova,
+  murmurSwitch,
 }: ExperimentalFeatures): void => {
-  switchOffWorktrees(worktrees)
   switchOffAgentModes(agentModes)
   switchOffShippingGate(shippingGate)
-  switchOffForges(forges)
+  switchOffNova(nova)
+  switchOffMurmur(murmurSwitch)
 }
 
 // Asks the backend once, as the workspace comes up, whether the desktop app follows experimental
 // builds, which is what turns IS_EXPERIMENTAL on, through `set`. A desktop app that fails to say
-// leaves it off. A channel found stable, or unreadable, also turns agent worktrees, agent modes and
-// forge integrations off.
+// leaves it off. A channel found stable, or unreadable, also turns agent modes, the shipping gate,
+// Nova and Murmur's switch off.
 export const watchExperimental = (
   updates: Backend["updates"],
   set: (on: boolean) => void,

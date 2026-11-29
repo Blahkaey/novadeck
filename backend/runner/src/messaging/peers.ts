@@ -1,20 +1,16 @@
 import { basename, isAbsolute, relative } from "node:path"
 
-import type {
-  AgentActivity,
-  AgentName,
-  CompanionItem,
-  PullRequest,
-  StartupScreen,
-} from "@novadeck/protocol"
+import type { PullRequest } from "@novadeck/forges"
+import type { AgentActivity, AgentName, CompanionItem, StartupScreen } from "@novadeck/protocol"
 import { redact } from "@novadeck/secrets"
 
 import { isLoopback } from "../config.js"
+import { wakeGraceMs } from "../harnesses/waits.js"
 import type { GitState } from "../terminals/git-state.js"
 import { mention } from "../terminals/handles.js"
 import { cut, shorten } from "../text.js"
 import { checksLine, pullsOf, statedLine, type Stack, type Statement } from "./coordination.js"
-import { agentLabel, clock, holdOf, isNotice, type Message } from "./messages.js"
+import { agentLabel, agentLabelOf, clock, holdOf, isNotice, type Message } from "./messages.js"
 
 /**
  * What the terminal manager knows of a terminal beyond messaging: its title; the summary its
@@ -23,6 +19,8 @@ import { agentLabel, clock, holdOf, isNotice, type Message } from "./messages.js
  * its turns ended; and, for a plain shell, what runs there.
  */
 export type Whereabouts = {
+  /** Whether its agent is Nova, as its summary says. */
+  readonly nova?: boolean
   readonly title: string | null
   readonly summary: string | null
   /** The git checkout its agent works in now (see `Git`); null outside one. */
@@ -66,7 +64,7 @@ export type OwnedWorktree = {
   readonly branch: string
   readonly state: GitState | null
   readonly gone: boolean
-  /** Its branch's pull request, where a forge the person switched on found one. */
+  /** Its branch's pull request, where a forge found one. */
   readonly pullRequest?: PullRequest | undefined
   /** Its repository's git common dir and the commit it started from, where known. */
   readonly commonDir?: string | undefined
@@ -179,6 +177,8 @@ export type Peer = {
   readonly terminalId: string
   readonly handle: string
   readonly agent: AgentName | null
+  /** Its agent is Nova, which its lines call by that name. */
+  readonly nova?: true
   /** The agent it was opened to run, which messages may already be sent to, before it binds. */
   readonly expecting: AgentName | null
   /**
@@ -192,6 +192,11 @@ export type Peer = {
   /** What its own agent said it works on, through `describe`. */
   readonly summary: string | null
   readonly state: "busy" | "idle" | "asleep" | null
+  /**
+   * Why its asleep agent can't be woken now, as its harness not connected: messages to it
+   * wait until it can be. Absent where it can, and for an agent not asleep.
+   */
+  readonly stuck?: string
   /**
    * Since when it is busy or idle: its latest turn's start, or its end. When it is asleep,
    * when its last turn ended.
@@ -303,6 +308,8 @@ export const peerOf = (input: {
   readonly untrusted?: AgentName | null
   /** Whether no process runs there: its agent's session rests, and a message wakes it. */
   readonly asleep?: boolean
+  /** Why its asleep agent can't be woken now, if it can't. */
+  readonly stuck?: string | undefined
   readonly busy: boolean
   readonly where: Whereabouts | undefined
   /** Its running lead's handle; null when it has none, or the terminal that leads it is gone. */
@@ -316,6 +323,7 @@ export const peerOf = (input: {
     terminalId: input.terminalId,
     handle: input.handle,
     agent,
+    ...(agent === "pi" && where?.nova === true && { nova: true as const }),
     expecting,
     untrusted,
     // A session's only mark is its prompt saying it isn't signed in.
@@ -329,6 +337,7 @@ export const peerOf = (input: {
     title: where?.title ?? null,
     summary: where?.summary ?? null,
     state: agent ? (input.asleep ? "asleep" : input.busy ? "busy" : "idle") : null,
+    ...(agent && input.asleep && input.stuck !== undefined && { stuck: input.stuck }),
     since: agent ? (where?.since ?? null) : null,
     waiting: agent && !input.asleep ? (where?.waiting ?? null) : null,
     waitsOn: agent && !input.busy && !input.asleep ? (where?.waitsOn ?? null) : null,
@@ -416,9 +425,6 @@ const waitingNote = (
   return `waiting on the user${long}: ${what}${more > 0 ? ` (and ${more} more)` : ""}`
 }
 
-// How long past its time a wake-up still counts as coming, as the app allows it.
-const wakeGraceMs = 120_000
-
 /**
  * What an idle agent waits on, shortly, at `now`: a job still within its timeout, or a
  * wake-up not long past; null when nothing is left to wake it. Its own words only: a
@@ -456,6 +462,10 @@ export const unboundNote =
 /** What `agents` says once of every agent asleep there, where `team` says it on each line. */
 export const asleepNote = "(Asleep: no process runs there; a message wakes it.)"
 
+/** What `agents` says once where an agent asleep there can't be woken now. */
+export const stuckNote =
+  "(Can't be woken now: messages to it wait there, and wake it once it can be.)"
+
 /**
  * What runs there and what it is doing: an agent busy or idle and since when, waiting on
  * the user, for how long and for what (whole in `team`), waiting on its own job or wake-up,
@@ -469,14 +479,20 @@ const statusOf = (peer: Peer, now: number, full: boolean): string => {
         ? "waiting on the user to sign in there: its prompt says it isn't signed in"
         : peer.state === "asleep"
           ? full
-            ? `asleep${peer.since !== null ? ` (last turn ended ${ago(peer.since, now)})` : ""}, no process running; a message wakes it`
-            : `asleep${peer.since !== null ? ` ${lasted(peer.since, now)}` : ""}`
+            ? `asleep${peer.since !== null ? ` (last turn ended ${ago(peer.since, now)})` : ""}, no process running; ${
+                peer.stuck !== undefined
+                  ? `it can't be woken now: ${peer.stuck}. Messages to it wait there, and wake it once it can be`
+                  : "a message wakes it"
+              }`
+            : `asleep${peer.since !== null ? ` ${lasted(peer.since, now)}` : ""}${
+                peer.stuck !== undefined ? `, can't be woken now: ${peer.stuck}` : ""
+              }`
           : peer.waiting
             ? waitingNote(peer.waiting, now, full)
             : peer.waitsOn
               ? `waiting on ${peer.waitsOn}, will wake by itself`
               : `${peer.state}${peer.since !== null ? ` ${lasted(peer.since, now)}` : ""}`
-    return `${agentLabel(peer.agent)}, ${doing}`
+    return `${agentLabelOf(peer.agent, peer.nova)}, ${doing}`
   }
   if (peer.untrusted) return `no agent Novadeck can deliver to: ${untrustedNote(peer.untrusted)}`
   if (peer.expecting)
@@ -534,7 +550,7 @@ const worktreePathChars = 160
 
 /**
  * A branch's pull request as a lookup names it: its number, how it stands, and its checks
- * while open, as a forge the person switched on found them.
+ * while open, as a forge found them.
  */
 const requestText = ({ number, state, ci }: PullRequest): string =>
   `PR #${number} ${state}${ci && ci !== "none" ? `, checks ${ci}` : ""}`
@@ -839,6 +855,7 @@ const settled = (git: Git | null): boolean =>
 export const blank = (peer: Peer, leads: ReadonlySet<string | null>): boolean =>
   peer.agent !== null &&
   peer.state === "asleep" &&
+  peer.stuck === undefined &&
   peer.startup === null &&
   !peer.title &&
   !peer.summary &&
@@ -857,11 +874,14 @@ export const blank = (peer: Peer, leads: ReadonlySet<string | null>): boolean =>
 /** Blank asleep agents (see `blank`) on one line, by agent: their handles are all there is. */
 const blankLine = (peers: readonly Peer[]): string | null => {
   if (peers.length === 0) return null
-  const byAgent = new Map<AgentName | null, string[]>()
-  for (const peer of peers)
-    byAgent.set(peer.agent, [...(byAgent.get(peer.agent) ?? []), mention(peer.handle)])
+  // By the agent's name, so Nova's are told from the person's pi's.
+  const byAgent = new Map<string | null, string[]>()
+  for (const peer of peers) {
+    const label = peer.agent && agentLabelOf(peer.agent, peer.nova)
+    byAgent.set(label, [...(byAgent.get(label) ?? []), mention(peer.handle)])
+  }
   const groups = [...byAgent].map(
-    ([agent, handles]) => `${listed(handles)}${agent ? ` (${agentLabel(agent)})` : ""}`,
+    ([label, handles]) => `${listed(handles)}${label ? ` (${label})` : ""}`,
   )
   return `- asleep, never described and nothing reported: ${groups.join(" · ")}`
 }
@@ -872,12 +892,16 @@ const renderPeers = (peers: readonly Peer[], now: number, viewer: Viewer): strin
   const teams = rosterLines(viewer, peers)
   const leads = new Set([viewer.lead, ...peers.map((peer) => peer.lead)])
   const quiet = peers.filter((peer) => blank(peer, leads))
-  const asleep = peers.some((peer) => peer.agent && peer.state === "asleep")
+  const asleep = peers.some(
+    (peer) => peer.agent && peer.state === "asleep" && peer.stuck === undefined,
+  )
+  const stuck = peers.some((peer) => peer.agent && peer.stuck !== undefined)
   const blanks = blankLine(quiet)
   return [
     ...(teams.length > 0 ? ["Teams in this project and session:", ...teams] : []),
     "Other terminals in this project and session:",
     ...(asleep ? [asleepNote] : []),
+    ...(stuck ? [stuckNote] : []),
     ...peers.flatMap((peer) => (quiet.includes(peer) ? [] : renderPeer(peer, now, viewer))),
     ...(blanks ? [blanks] : []),
   ].join("\n")

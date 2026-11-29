@@ -1,7 +1,7 @@
 import type { PortableState } from "@novadeck/core/desktop/portable"
 import { clearPortableCardRaised } from "@novadeck/core/desktop/portable-card-raised"
 import type { UpdateChannel, UpdateOffer, WhatsNew } from "@novadeck/core/desktop/update"
-import { forgeNames, type ForgeConnection } from "@novadeck/core/forges"
+import type { NovaFetchState } from "@novadeck/core/port"
 import { createStore, createWorkspaceStore } from "@novadeck/core/store"
 import { appearance, workspaceFixture } from "@novadeck/core/testing"
 import { beforeEach, vi } from "vitest"
@@ -11,18 +11,17 @@ import { projectArrangementStorageKey } from "../projects/project-arrangement-st
 import { context, describe, expect, it } from "../test"
 import {
   agentAvatarsOn,
+  awakeChoice,
   chatViewOn,
   createUiStore,
   dismissWhatsNew,
   initialUi,
+  keepAwakeWish,
   keepProjectArrangement,
   notePortableCardShown,
-  onboardingTourOn,
   persist,
   setFeatureFlag,
   trackRecent,
-  switchOffForges,
-  switchOffWorktrees,
   watchExperimental,
   watchPortable,
   watchPresentation,
@@ -46,7 +45,7 @@ const initial = (): UiState =>
         terminal: "",
         panel: "terminals",
         dialog: null,
-        section: "general",
+        section: "notifications",
       },
       dialogDepth: 0,
       navigationType: "POP",
@@ -64,7 +63,8 @@ const initial = (): UiState =>
       screenReader: "auto",
       chatView: false,
       agentAvatars: false,
-      onboardingTour: false,
+      stayAwake: false,
+      stayAwakeFor: null,
       filesExclude: {},
       appScale: 100,
     },
@@ -385,20 +385,23 @@ describe("the IS_EXPERIMENTAL flag", () => {
     expect(flag(ui)).toBe(false)
   })
 
-  it("turns agent worktrees off where the channel is stable, and leaves them on where it is not", async () => {
-    const worktrees = () => {
+  it("leaves agent worktrees and the forges as they are, whatever the channel says", async () => {
+    const switchOn = () => {
       const enabled = createStore(true)
       return { enabled, set: (on: boolean) => enabled.update(() => on) }
     }
-    const stable = worktrees()
-    watchExperimental(updates(Promise.resolve("stable")), () => {}, { worktrees: stable })
-    await vi.waitFor(() => expect(stable.enabled.getSnapshot()).toBe(false))
-    const experimental = worktrees()
-    const read = Promise.resolve<UpdateChannel>("experimental")
-    watchExperimental(updates(read), () => {}, { worktrees: experimental })
-    await read
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(experimental.enabled.getSnapshot()).toBe(true)
+    // The whole backend is handed in: its Experimental features go off, its worktrees stay, and
+    // its forges are never switched.
+    const forges = { set: vi.fn<(forge: string, on: boolean) => void>() }
+    const stable = { worktrees: switchOn(), agentModes: switchOn(), forges }
+    const unread = { worktrees: switchOn(), agentModes: switchOn(), forges }
+    watchExperimental(updates(Promise.resolve("stable")), () => {}, stable)
+    watchExperimental(updates(Promise.reject(new Error("no"))), () => {}, unread)
+    await vi.waitFor(() => expect(stable.agentModes.enabled.getSnapshot()).toBe(false))
+    await vi.waitFor(() => expect(unread.agentModes.enabled.getSnapshot()).toBe(false))
+    expect(stable.worktrees.enabled.getSnapshot()).toBe(true)
+    expect(unread.worktrees.enabled.getSnapshot()).toBe(true)
+    expect(forges.set).not.toHaveBeenCalled()
   })
 
   it("turns the agent modes switch off where the channel is stable", async () => {
@@ -415,84 +418,22 @@ describe("the IS_EXPERIMENTAL flag", () => {
     await vi.waitFor(() => expect(enabled.getSnapshot()).toBe(false))
   })
 
-  it("turns agent worktrees off where the channel can't be read, and keeps the flag as it was", async () => {
+  it("turns Nova off where the channel is stable", async () => {
     const enabled = createStore(true)
-    const worktrees = { enabled, set: (on: boolean) => enabled.update(() => on) }
-    const ui = createUiStore(initial())
-    watchExperimental(updates(Promise.reject(new Error("no"))), into(ui), { worktrees })
+    const nova = {
+      enabled,
+      fetch: createStore<NovaFetchState>({ state: "ready" }),
+      set: (on: boolean) => enabled.update(() => on),
+    }
+    watchExperimental(updates(Promise.resolve("stable")), () => {}, { nova })
     await vi.waitFor(() => expect(enabled.getSnapshot()).toBe(false))
-    expect(flag(ui)).toBe(false)
   })
 
-  it("leaves worktrees on when a failed read comes after the watch is stopped", async () => {
+  it("turns Murmur's switch off where the channel is stable", async () => {
     const enabled = createStore(true)
-    const worktrees = { enabled, set: (on: boolean) => enabled.update(() => on) }
-    const failed = Promise.reject(new Error("no"))
-    watchExperimental(updates(failed), () => {}, { worktrees })()
-    await failed.catch(() => {})
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(enabled.getSnapshot()).toBe(true)
-  })
-
-  it("asks to turn worktrees off only where they are on", () => {
-    const asked: boolean[] = []
-    const of = (on: boolean) => ({
-      enabled: createStore(on),
-      set: (next: boolean) => asked.push(next),
-    })
-    switchOffWorktrees(of(false))
-    switchOffWorktrees(undefined)
-    expect(asked).toEqual([])
-    switchOffWorktrees(of(true))
-    expect(asked).toEqual([false])
-  })
-
-  const forges = (enabled: boolean) => {
-    const state = createStore<readonly ForgeConnection[]>(
-      forgeNames.map((forge) => ({
-        forge,
-        available: true,
-        enabled: enabled && forge !== "azure",
-        busy: false,
-        hosts: [],
-      })),
-    )
-    const asked: [string, boolean][] = []
-    return { state, asked, set: (forge: string, on: boolean) => asked.push([forge, on]) }
-  }
-
-  it("asks to turn off the forges that are on, and only those", () => {
-    const on = forges(true)
-    switchOffForges(on as never)
-    expect(on.asked).toEqual([
-      ["github", false],
-      ["gitlab", false],
-    ])
-    const off = forges(false)
-    switchOffForges(off as never)
-    switchOffForges(undefined)
-    expect(off.asked).toEqual([])
-  })
-
-  it("turns off a forge whose switching on is still under way", () => {
-    const off = forges(false)
-    off.state.update((list) =>
-      list.map((each) => (each.forge === "azure" ? { ...each, busy: true } : each)),
-    )
-    switchOffForges(off as never)
-    expect(off.asked).toEqual([["azure", false]])
-  })
-
-  it("turns the forges off where the channel is stable, and leaves them where it is not", async () => {
-    const stable = forges(true)
-    watchExperimental(updates(Promise.resolve("stable")), () => {}, { forges: stable as never })
-    await vi.waitFor(() => expect(stable.asked).toHaveLength(2))
-    const experimental = forges(true)
-    const read = Promise.resolve<UpdateChannel>("experimental")
-    watchExperimental(updates(read), () => {}, { forges: experimental as never })
-    await read
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(experimental.asked).toEqual([])
+    const murmurSwitch = { enabled, set: (on: boolean) => enabled.update(() => on) }
+    watchExperimental(updates(Promise.resolve("stable")), () => {}, { murmurSwitch })
+    await vi.waitFor(() => expect(enabled.getSnapshot()).toBe(false))
   })
 
   it("is not set once the watch is stopped", async () => {
@@ -513,26 +454,69 @@ describe("the IS_EXPERIMENTAL flag", () => {
     expect(flag(ui)).toBe(false)
   })
 
+  it("reveals the Experimental switch for the run once on, however it goes off", () => {
+    const ui = createUiStore(initial())
+    expect(ui.getSnapshot().experimentalRevealed).toBe(false)
+    setFeatureFlag(ui, "IS_EXPERIMENTAL", true)
+    setFeatureFlag(ui, "IS_EXPERIMENTAL", false)
+    expect(ui.getSnapshot().experimentalRevealed).toBe(true)
+  })
+
   it("shows the chat view as its preference says, whatever Experimental says", () => {
     const { preferences } = initial()
     expect(chatViewOn({ preferences: { ...preferences, chatView: true } })).toBe(true)
     expect(chatViewOn({ preferences })).toBe(false)
   })
 
-  it("holds agent avatars back while it is off", () => {
+  it("shows agent avatars as their preference says, whatever Experimental says", () => {
     const { preferences } = initial()
-    const on = { ...preferences, agentAvatars: true }
-    expect(agentAvatarsOn({ preferences: on, flags: { IS_EXPERIMENTAL: false } })).toBe(false)
-    expect(agentAvatarsOn({ preferences: on, flags: { IS_EXPERIMENTAL: true } })).toBe(true)
-    expect(agentAvatarsOn({ preferences, flags: { IS_EXPERIMENTAL: true } })).toBe(false)
+    expect(agentAvatarsOn({ preferences: { ...preferences, agentAvatars: true } })).toBe(true)
+    expect(agentAvatarsOn({ preferences })).toBe(false)
+  })
+})
+
+describe("Keep awake's wish", () => {
+  const now = 1_700_000_000_000
+  const stated = (stayAwake: boolean, stayAwakeFor: { until: number | null } | null) => ({
+    preferences: { ...initial().preferences, stayAwake, stayAwakeFor },
   })
 
-  it("offers the onboarding tour only with its switch and Experimental both on", () => {
-    const { preferences } = initial()
-    const on = { ...preferences, onboardingTour: true }
-    expect(onboardingTourOn({ preferences: on, flags: { IS_EXPERIMENTAL: false } })).toBe(false)
-    expect(onboardingTourOn({ preferences: on, flags: { IS_EXPERIMENTAL: true } })).toBe(true)
-    expect(onboardingTourOn({ preferences, flags: { IS_EXPERIMENTAL: true } })).toBe(false)
+  it("holds only while agents work, with the switch alone", () => {
+    expect(keepAwakeWish(stated(true, null), now)).toEqual({
+      on: true,
+      always: false,
+      until: null,
+    })
+  })
+
+  it("holds whatever agents do, until the time chosen, or with no end", () => {
+    expect(keepAwakeWish(stated(true, { until: now + 1000 }), now)).toEqual({
+      on: true,
+      always: true,
+      until: now + 1000,
+    })
+    expect(keepAwakeWish(stated(true, { until: null }), now)).toEqual({
+      on: true,
+      always: true,
+      until: null,
+    })
+  })
+
+  it("is back to agents once the time chosen has passed", () => {
+    expect(awakeChoice(stated(true, { until: now }), now)).toBeNull()
+    expect(keepAwakeWish(stated(true, { until: now - 1 }), now)).toEqual({
+      on: true,
+      always: false,
+      until: null,
+    })
+  })
+
+  it("holds nothing with the switch off, whatever was chosen", () => {
+    expect(keepAwakeWish(stated(false, { until: null }), now)).toEqual({
+      on: false,
+      always: false,
+      until: null,
+    })
   })
 })
 

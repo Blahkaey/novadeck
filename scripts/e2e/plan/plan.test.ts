@@ -39,6 +39,7 @@ const runner = [
   "@novadeck/harness-codex",
   "@novadeck/harness-opencode",
   "@novadeck/harness-agy",
+  "@novadeck/harness-nova",
   "@novadeck/protocol",
   "@novadeck/relay",
   "@novadeck/terminal",
@@ -83,6 +84,12 @@ describe("E2E selection", () => {
       expect(select(pullRequest(affected, ["harnesses/codex/src/index.ts"]), ids)).toEqual([
         "codex",
       ])
+    })
+
+    it("runs pi's rows for a change to Nova, which is agent pi on pi's adapter", () => {
+      const affected = ["@novadeck/harness-nova", "@novadeck/runner", "@novadeck/desktop"]
+      const all = [...ids, "pi"]
+      expect(select(pullRequest(affected, ["harnesses/nova/src/pin.ts"]), all)).toEqual(["pi"])
     })
 
     it("runs each harness of two adapters, in the order of the pins", () => {
@@ -165,7 +172,7 @@ describe("E2E selection", () => {
 
   context("when a pull request changes nothing the suite runs on", () => {
     it("runs nothing for documentation alone", () => {
-      expect(select(pullRequest([], ["docs/e2e-testing.md", "README.md"]), ids)).toEqual([])
+      expect(select(pullRequest([], ["dev-docs/e2e-testing.md", "README.md"]), ids)).toEqual([])
     })
 
     it("runs nothing for the UI alone", () => {
@@ -319,7 +326,7 @@ describe("E2E jobs by change", () => {
       6,
       1,
     ],
-    ["documentation alone", [], ["docs/e2e-testing.md"], 0, 0],
+    ["documentation alone", [], ["dev-docs/e2e-testing.md"], 0, 0],
   ])("starts the jobs of %s", (_name, affected, files, jobs, macos) => {
     expect(planFor(affected, files)).toEqual({ jobs, macos })
   })
@@ -422,7 +429,7 @@ describe("E2E rows", () => {
     expect(planned.e2e.map((setup) => setup.name)).toEqual([
       "Claude Code",
       "Codex",
-      "opencode",
+      "OpenCode",
       "Antigravity",
       "Mixed",
     ])
@@ -472,10 +479,10 @@ describe("E2E jobs", () => {
       "Codex (1/3)",
       "Codex (2/3)",
       "Codex (3/3)",
-      "opencode (1/4)",
-      "opencode (2/4)",
-      "opencode (3/4)",
-      "opencode (4/4)",
+      "OpenCode (1/4)",
+      "OpenCode (2/4)",
+      "OpenCode (3/4)",
+      "OpenCode (4/4)",
       "Antigravity (1/3)",
       "Antigravity (2/3)",
       "Antigravity (3/3)",
@@ -485,9 +492,9 @@ describe("E2E jobs", () => {
       "Claude Code (Windows, 3/3)",
       "Codex (Windows, 1/2)",
       "Codex (Windows, 2/2)",
-      "opencode (Windows, 1/3)",
-      "opencode (Windows, 2/3)",
-      "opencode (Windows, 3/3)",
+      "OpenCode (Windows, 1/3)",
+      "OpenCode (Windows, 2/3)",
+      "OpenCode (Windows, 3/3)",
       "Antigravity (Windows, 1/2)",
       "Antigravity (Windows, 2/2)",
       "Mixed (Windows)",
@@ -495,9 +502,9 @@ describe("E2E jobs", () => {
       "Claude Code (macOS, 2/2)",
       "Codex (macOS, 1/2)",
       "Codex (macOS, 2/2)",
-      "opencode (macOS, 1/3)",
-      "opencode (macOS, 2/3)",
-      "opencode (macOS, 3/3)",
+      "OpenCode (macOS, 1/3)",
+      "OpenCode (macOS, 2/3)",
+      "OpenCode (macOS, 3/3)",
       "Antigravity (macOS, 1/2)",
       "Antigravity (macOS, 2/2)",
       "Mixed (macOS)",
@@ -632,10 +639,10 @@ describe("E2E jobs", () => {
       "Codex (1/3)",
       "Codex (2/3)",
       "Codex (3/3)",
-      "opencode (1/4)",
-      "opencode (2/4)",
-      "opencode (3/4)",
-      "opencode (4/4)",
+      "OpenCode (1/4)",
+      "OpenCode (2/4)",
+      "OpenCode (3/4)",
+      "OpenCode (4/4)",
       "Antigravity (1/3)",
       "Antigravity (2/3)",
       "Antigravity (3/3)",
@@ -655,7 +662,8 @@ describe("the plan script", () => {
     expect(planned.e2e.map((row) => row.name)).toEqual([
       "Claude Code",
       "Codex",
-      "opencode",
+      "OpenCode",
+      "Pi",
       "Antigravity",
       "Mixed",
     ])
@@ -869,9 +877,9 @@ describe("E2E on macOS", () => {
     "Claude Code (macOS, 2/2)",
     "Codex (macOS, 1/2)",
     "Codex (macOS, 2/2)",
-    "opencode (macOS, 1/3)",
-    "opencode (macOS, 2/3)",
-    "opencode (macOS, 3/3)",
+    "OpenCode (macOS, 1/3)",
+    "OpenCode (macOS, 2/3)",
+    "OpenCode (macOS, 3/3)",
     "Antigravity (macOS, 1/2)",
     "Antigravity (macOS, 2/2)",
     "Mixed (macOS)",
@@ -943,7 +951,7 @@ describe("E2E on a merge group", () => {
     expect(followsChange("pull_request")).toBe(true)
     for (const event of ["schedule", "workflow_dispatch", "push", ""])
       expect(followsChange(event)).toBe(false)
-    const docs = group([], ["docs/development.md"])
+    const docs = group([], ["dev-docs/development.md"])
     expect(plan(docs, ids, sharding)).toMatchObject({ run: false })
     expect(select(group(["@novadeck/harness-codex"], ["harnesses/codex/src/a.ts"]), ids)).toEqual([
       "codex",

@@ -1,13 +1,16 @@
 import type { Conversations } from "@novadeck/core/conversation"
 import type { InboxEntry } from "@novadeck/core/inbox"
 import { itemIdOf, type Item } from "@novadeck/core/items"
+import type { AgentMessage, MessageParty } from "@novadeck/core/messages"
 import type { Backend, BackendSink, TerminalKey } from "@novadeck/core/port"
 import type { WorkspaceSeed } from "@novadeck/core/seed"
 import { createStore } from "@novadeck/core/store"
 import type { CanvasLayout, TerminalMetadata, Workspace } from "@novadeck/core/types"
 
+import type { DemoChat } from "../agents/chat"
 import type { DemoTranscript } from "../agents/transcripts"
 import type { DemoTurns } from "../agents/turns"
+import { isDemoFiles } from "../files"
 import { demoHandle } from "../handles"
 import { isDemoInbox } from "../inbox"
 import { createDemoMessages } from "../messages"
@@ -16,9 +19,19 @@ import { demoTerminalId, terminalSlot, type ChatAgent } from "../samples"
 import { resultBlock } from "../screen/agent"
 import type { Block } from "../screen/screen"
 import { span, wrap } from "../screen/vt"
-import { ready, svg, type SampleArtifact } from "../showcase/artifacts"
+import {
+  fileLines,
+  pdfContent,
+  ready,
+  svg,
+  videoContent,
+  type SampleArtifact,
+} from "../showcase/artifacts"
 import { sample, text as fileText } from "../showcase/changes"
+import { clip, clipSize } from "../showcase/clip"
 import { createShowcase } from "../showcase/simulation"
+import { launchTeamPlans } from "../work-plans"
+import { isDemoWorks, type DemoWorks } from "../works"
 import { terminalOf, terminalsOf } from "../workspace"
 import {
   agentTerminal,
@@ -35,11 +48,12 @@ import {
   slot,
   working,
 } from "./desk"
+import { invoiceBytes } from "./launch-invoice"
 
 // The launch demo: the launch walkthrough video's tour of the app, captured from
 // `?demo=launch`. A small software team's deck: project northwind, a web storefront, has eight
-// agents on the Canvas (eleven once its lead's team lands), mixing Claude Code, Codex and
-// Antigravity, all at work, a few with a line of output that moves; a second
+// agents on the Canvas (eleven once its lead's team lands), mixing Claude Code, Codex,
+// Antigravity, OpenCode and Pi, all at work, a few with a line of output that moves; a second
 // project, northwind-docs, works beside it. The video's beats are cues the debug panel's
 // "Launch" group fires (see `LaunchCues`), so a capture plan can time each to a frame: a
 // spread of states, three asks that fill the Inbox, a lead that opens three teammates, a
@@ -48,10 +62,15 @@ import {
 // pane, and every agent finishing; and, for the website's /vs pages, a review one agent asks of
 // another by message, and a plan shown in the pane. It shows
 // nothing the app doesn't do: no cue draws over the app, it only has the agents act.
+// A message one agent sends another lands in the receiver's Agent Chat as the doorbell's delivery,
+// and shows in the sender's as its `send` call; the terminal views stay as they were, as no demo
+// agent's screen draws the doorbell's line.
 
 const shop = "northwind"
 const docs = "northwind-docs"
 const home = `/home/dev/projects/${shop}`
+
+const slugOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "-")
 
 // The agents of northwind, by terminal number. The ones the cues act on:
 export const launch = {
@@ -186,7 +205,8 @@ const jobs: readonly Job[] = [
   },
   {
     name: "Stripe webhooks",
-    agent: "codex",
+    // The deck's one Pi window: the cue that fails a turn shows an error no harness words.
+    agent: "pi",
     ask: "Handle Stripe's payment webhooks.",
     plan: "Verifying the signature before reading the event.",
     command: "pnpm test --filter webhooks",
@@ -251,7 +271,8 @@ const jobs: readonly Job[] = [
   },
   {
     name: "Order status page",
-    agent: "claude",
+    // The deck's one OpenCode window: the show cues are the same tool in every harness.
+    agent: "opencode",
     ask: "Build the order status page.",
     plan: "Previewing the page on the dev server.",
     command: "pnpm dev",
@@ -400,55 +421,103 @@ const launchSeed = (now: number): WorkspaceSeed => ({
 // emails a plan and the inventory sync (in Antigravity's words) its implementation plan, the
 // cart drawer a question with its own pick.
 export const launchTranscripts = (now: number): Readonly<Record<string, DemoTranscript>> =>
-  deskTranscripts(
-    now,
-    allJobs,
-    home,
-    {
-      permissions: [launch.permission, launch.command],
-      plans: [
-        {
-          number: launch.plan,
-          subject: "Order emails plan",
-          steps:
-            "1. Add a shipped-order email template\n2. Queue it when an order is marked shipped\n3. Test it with a sandbox order",
-        },
-        // Antigravity's dialog holds neither: its plan is the artifact shown beside the window.
-        { number: launch.agyPlan, subject: "1 artifact to review", steps: "" },
-      ],
-      question: {
-        number: launch.question,
-        id: "cart",
-        header: "Cart",
-        question: "Where should the cart be kept between visits?",
-        options: [
+  briefed(
+    deskTranscripts(
+      now,
+      allJobs,
+      home,
+      {
+        permissions: [launch.permission, launch.command],
+        plans: [
           {
-            id: "account",
-            label: "In the customer's account (Recommended)",
-            description: "Follows them across devices, with a cookie for guests.",
+            number: launch.plan,
+            subject: "Order emails plan",
+            steps:
+              "1. Add a shipped-order email template\n2. Queue it when an order is marked shipped\n3. Test it with a sandbox order",
           },
-          {
-            id: "browser",
-            label: "In the browser only",
-            description: "Simple, but a new device starts with an empty cart.",
-          },
-          {
-            id: "session",
-            label: "In the server session",
-            description: "No storage in the browser, but it expires with the session.",
-          },
+          // Antigravity's dialog holds neither: its plan is the artifact shown beside the window.
+          { number: launch.agyPlan, subject: "1 artifact to review", steps: "" },
         ],
+        question: {
+          number: launch.question,
+          id: "cart",
+          header: "Cart",
+          question: "Where should the cart be kept between visits?",
+          options: [
+            {
+              id: "account",
+              label: "In the customer's account (Recommended)",
+              description: "Follows them across devices, with a cookie for guests.",
+            },
+            {
+              id: "browser",
+              label: "In the browser only",
+              description: "Simple, but a new device starts with an empty cart.",
+            },
+            {
+              id: "session",
+              label: "In the server session",
+              description: "No storage in the browser, but it expires with the session.",
+            },
+          ],
+        },
       },
-    },
-    promptOf,
+      promptOf,
+    ),
   )
 
 // A teammate's agent starts on Novadeck's doorbell notice, which it answers by reading the brief
 // its lead sent it: the person never typed its task.
+const nonces = ["Q7mT2c", "R4kW9x", "H2nB6p"]
+const nonceOf = (number: number): string => nonces[number - jobs.length - 1]!
 const noticeOf = (number: number): string =>
-  `<novadeck-doorbell from='' ring='${["Q7mT2c", "R4kW9x", "H2nB6p"][number - jobs.length - 1]}'/>`
+  `<novadeck-doorbell from='' ring='${nonceOf(number)}'/>`
 const promptOf = (number: number, job: Job): string =>
   number > jobs.length ? noticeOf(number) : job.ask
+
+// The teammates' conversations open on that ring, as the runner records it: the line is the
+// doorbell's, and its lead's brief is the message it brought, which the chat draws as the lead's.
+const briefed = (
+  all: Readonly<Record<string, DemoTranscript>>,
+): Readonly<Record<string, DemoTranscript>> =>
+  Object.fromEntries(
+    Object.entries(all).map(([id, transcript]) => {
+      const number = Number(id)
+      const [ring, ...rest] = transcript.items
+      if (number <= jobs.length || !ring) return [id, transcript]
+      const at = ring.at ?? 0
+      const handle = demoHandle(number)
+      const brief: AgentMessage = {
+        id: `ring-${nonceOf(number)}-0`,
+        hop: 1,
+        from: {
+          kind: "agent",
+          terminalId: keyOf(launch.lead).terminalId,
+          handle: demoHandle(launch.lead),
+          agent: jobs[launch.lead - 1]!.agent,
+        },
+        to: {
+          kind: "agent",
+          terminalId: keyOf(number).terminalId,
+          handle,
+          agent: allJobs[number - 1]!.agent,
+        },
+        text: allJobs[number - 1]!.ask,
+        sentAt: at - 3000,
+        state: "delivered",
+        held: null,
+        deliveredAt: at,
+      }
+      return [
+        id,
+        {
+          ...transcript,
+          items: [{ ...ring, ring: { nonce: nonceOf(number), replies: false } }, ...rest],
+          delivered: [brief],
+        },
+      ]
+    }),
+  )
 
 // The agents at work print more as the video goes on, as a build or a test run does: every
 // `pulseMs` each one still at work (not asking, not finished) takes one more step, for as many
@@ -734,6 +803,101 @@ const changesArtifact = (): SampleArtifact => {
   return { ...made, item: { ...made.item, path: changesRoot } }
 }
 
+// Four more things the same agent shows, one kind each: a recording of the checkout, the
+// invoice of the order its page is about, a 3D model of the arm that packs it, and a folder of
+// screenshots. The model and the folder load when first shown, so the try demo's bundle (which
+// holds this module) carries neither.
+const videoArtifact = (): SampleArtifact => ({
+  item: {
+    id: "northwind-checkout-walkthrough",
+    kind: "video",
+    name: "checkout-walkthrough.webm",
+    detail: "640 × 360 WebM, 4 s",
+    path: `${home}/recordings/checkout-walkthrough.webm`,
+    url: null,
+    lines: null,
+    secret: false,
+  },
+  content: videoContent(clipSize),
+  file: { read: clip },
+})
+const pdfArtifact = (): SampleArtifact => {
+  const bytes = invoiceBytes()
+  return {
+    item: {
+      id: "northwind-invoice-1042",
+      kind: "pdf",
+      name: "invoice-1042.pdf",
+      detail: "1 page, Letter",
+      path: `${home}/invoices/invoice-1042.pdf`,
+      url: null,
+      lines: null,
+      secret: false,
+    },
+    content: pdfContent(bytes.length),
+    file: { read: async () => bytes },
+  }
+}
+// And the week's orders as a CSV export, which the pane reads as a table.
+const ordersCsvPath = `${home}/exports/orders-week.csv`
+const ordersCsvLines = [
+  "order,placed,customer,items,total,status",
+  "1031,Mon 08:05,Ana Ruiz,2,$54.00,Delivered",
+  "1032,Mon 09:48,Ben Okafor,1,$18.50,Delivered",
+  "1033,Mon 11:20,Chloé Martin,4,$112.00,Delivered",
+  "1034,Mon 13:02,Dev Patel,1,$38.00,Delivered",
+  "1035,Mon 14:37,Eva Novak,3,$76.40,Delivered",
+  "1036,Mon 16:15,Femi Adeyemi,2,$49.00,Shipped",
+  "1037,Mon 18:52,Grace Lin,5,$143.20,Shipped",
+  "1038,Mon 21:30,Hugo Silva,1,$22.00,Shipped",
+  "1039,Tue 07:14,Iris Berg,2,$61.00,Shipped",
+  "1040,Tue 08:03,Jonas Weber,3,$88.50,Shipped",
+  "1041,Tue 08:56,Kai Tanaka,1,$32.00,Shipped",
+  "1042,Tue 09:41,Lena Kowalska,3,$102.00,Shipped",
+  "1043,Tue 11:27,Mia Rossi,2,$45.00,Packed",
+  "1044,Tue 13:05,Noah Kim,1,$19.90,Placed",
+]
+const csvArtifact = (): SampleArtifact => ({
+  item: {
+    id: "northwind-orders-week",
+    kind: "file",
+    name: "orders-week.csv",
+    detail: "exports/orders-week.csv",
+    path: ordersCsvPath,
+    url: null,
+    lines: null,
+    secret: false,
+  },
+  content: ready(fileLines(ordersCsvPath, ordersCsvLines, { from: 1, to: ordersCsvLines.length })),
+})
+const modelArtifact = async (): Promise<SampleArtifact> => {
+  const { modelSamples } = await import("../showcase/model-samples")
+  const { arm } = modelSamples
+  return {
+    ...arm,
+    item: {
+      ...arm.item,
+      id: "northwind-packing-arm",
+      name: "packing-arm.gltf",
+      detail: "glTF, animated",
+      path: `${home}/models/packing-arm.gltf`,
+    },
+  }
+}
+const folderArtifact = async (): Promise<SampleArtifact> => {
+  const { createFolder, folderItem, renderFiles } = await import("../showcase/folders")
+  const { renderMedia } = await import("../showcase/folder-samples")
+  // The renders' stills and its clip: no report or bracket in a folder of the storefront's.
+  const files = renderFiles(Date.now(), renderMedia).filter(
+    (file) => file.kind === "image" || file.kind === "video",
+  )
+  return folderItem(
+    "northwind-screenshots",
+    "screenshots",
+    createFolder(`${home}/screenshots`, files),
+  )
+}
+
 // The question the asking teammate puts to the person, and to its lead too, as the `ask` tool
 // has it do: the lead knows the answer.
 const teammateAskId = "launch-teammate-ask"
@@ -858,6 +1022,8 @@ const rippleMs = 60
 const finishesAfterMs = 200
 // How long the search index's tests run once the person allows them, before it reports done.
 const commandRunsMs = 2000
+// How long the lead takes to read a teammate's report, when it rests, before it ends its turn.
+const ackMs = 1500
 
 // The video's beats, one cue each, for the debug panel's "Launch" group to fire at the frame a
 // capture wants (see `launchGroups`). Each does nothing twice, nor before it can: a cue
@@ -909,6 +1075,19 @@ export type LaunchCues = {
   readonly show: (goThere?: (key: TerminalKey) => void) => void
   readonly showChanges: (goThere?: (key: TerminalKey) => void) => void
   readonly showVariants: (goThere?: (key: TerminalKey) => void) => void
+  // The same agent shows, one by one, a recording of its checkout (a video), the order's invoice
+  // (a PDF), the packing arm (an animated 3D model) and a folder of screenshots, each as an
+  // item joining the pane's bar, after `goThere` as above. They work after the cues above ran
+  // or without them; the model and the folder load first, a moment on.
+  readonly showVideo: (goThere?: (key: TerminalKey) => void) => void
+  readonly showPdf: (goThere?: (key: TerminalKey) => void) => void
+  readonly showModel: (goThere?: (key: TerminalKey) => void) => void
+  readonly showFolder: (goThere?: (key: TerminalKey) => void) => void
+  // And the week's orders as a CSV export, read as a table, the same way.
+  readonly showCsv: (goThere?: (key: TerminalKey) => void) => void
+  // With the Files panel on (see `launchFiles`), the agents that work begin writing files, one at
+  // once and the rest every few seconds: the tree changes as it is open.
+  readonly writeFiles: () => void
   // An agent asks another to review its change, by message (Cart drawer asks Search index), and
   // the reviewer answers about 4 s after it lands, as long as it's still at that turn. The
   // exchange reads in either one's Messages pane. Neither is woken once the ripple ran, nor one
@@ -917,6 +1096,10 @@ export type LaunchCues = {
   // The plan's agent shows its plan, the file it writes it in, in the pane beside its window,
   // after `goThere`, given, as the shows above.
   readonly showPlan: (goThere?: (key: TerminalKey) => void) => void
+  // With agent worktrees on, as they start, the Worktrees panel changes as it
+  // is open: Search index's running checks pass, and, once the lead opened its teammates (5a),
+  // Cart endpoint's worktree opens its pull request, which starts its own checks.
+  readonly checksPass: () => void
   // Every agent of both projects ends its turn, one after another, but the ones still waiting
   // on the person: an unanswered request, or a teammate and its lead while their exchange is
   // on its way (they finish when it settles). Each teammate messages its lead its report as it
@@ -946,6 +1129,9 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
   const changes = changesArtifact()
   const variants = variantsArtifact()
   const plan = planArtifact()
+  const video = videoArtifact()
+  const invoice = pdfArtifact()
+  const csv = csvArtifact()
   const agyPlan = agyPlanArtifact()
   const messages = createDemoMessages([deskMessages(shop, allJobs.length)], false, (target, id) =>
     latest === undefined ? true : terminalOf(latest, { ...target, terminalId: id }) !== undefined,
@@ -956,7 +1142,7 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
       {
         key: keyOf(launch.shows),
         handle: demoHandle(launch.shows),
-        artifacts: [preview, changes, variants],
+        artifacts: [preview, changes, variants, video, invoice, csv],
       },
       { key: keyOf(launch.plan), handle: demoHandle(launch.plan), artifacts: [plan] },
       {
@@ -968,6 +1154,15 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
   })
   let latest: Workspace | undefined
   let sink: BackendSink | undefined
+  // The chat of the conversations the demo has, which a message that lands is delivered into.
+  let chatOf: DemoChat | undefined
+  // An agent of northwind as a message's sender, as the runner lists it.
+  const partyOf = (number: number): MessageParty => ({
+    kind: "agent",
+    terminalId: keyOf(number).terminalId,
+    handle: demoHandle(number),
+    agent: allJobs[number - 1]!.agent,
+  })
   const target = { projectId: shop, workspaceSessionId: session }
   const terminal = (number: number): TerminalMetadata | undefined =>
     terminalOf(latest, keyOf(number))
@@ -977,10 +1172,11 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
   const steps = createStore<Readonly<Record<number, number>>>({})
   const blocks = new Map<string, Block>()
   const lineBlock = (text: string, first: boolean, agent: ChatAgent): Block => {
-    const id = `${first ? agent : ""}|${text}`
+    const id = `${first || agent === "opencode" ? agent : ""}|${text}`
     const known = blocks.get(id)
     if (known) return known
-    const made = first ? resultBlock([text], agent) : logBlock(text)
+    // OpenCode's output is all one indent, with no marked first line.
+    const made = first || agent === "opencode" ? resultBlock([text], agent) : logBlock(text)
     blocks.set(id, made)
     return made
   }
@@ -1054,12 +1250,24 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
   // The agents the person told no, or whose words they took without going on, or that ended
   // a turn a cue of its own chose: they wait at their prompt, and no cue ends a turn for them.
   const resting = new Set<string>()
+  // The agents whose turn ended for a message they sent or answered, not because the person's task
+  // is done: the doorbell rings them (they are settled), and the ripple still ends them in their place.
+  const between = new Set<string>()
+  // Ends the turn of the agent at work in terminal `number` with `reply`, which settles it: the
+  // doorbell rings only an agent at rest, as the runner's does.
+  const endTurn = (number: number, reply: string): void => {
+    const found = terminal(number)
+    if (!found || !busy(found)) return
+    between.add(found.id)
+    turns.finish(keyOf(number), found, "completed", { after: finishesAfterMs, reply })
+  }
   // The agents `finishAll`'s ripple has ended (or has begun to), which it never ends twice.
   const rippled = new Set<string>()
   const shown = new Set<string>()
   let opened = false
   let teammateAsked = false
   let reviewAsked = false
+  let checksPassed = false
   let failed = false
   let finished = false
   let reported = false
@@ -1141,6 +1349,18 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
           select: false,
         })),
       )
+      // Their worktrees, which head to their lead's branch (the Worktrees panel hangs them under
+      // the lead's).
+      teammates.forEach((job, index) =>
+        worksOf()?.plant(
+          {
+            projectId: shop,
+            terminalId: keyOf(jobs.length + index + 1).terminalId,
+            branch: `agent/${slugOf(job.name)}`,
+          },
+          { ...launchTeamPlans.find(([title]) => title === job.name)![1], title: job.name },
+        ),
+      )
       // Each teammate's brief, from its lead, which its first turn reads.
       teammates.forEach((job, index) =>
         messages.send(target, lead, demoHandle(jobs.length + index + 1), job.ask),
@@ -1162,6 +1382,11 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
         lead,
         `${question.subject} ${question.body}`,
         () => {
+          chatOf?.deliver(
+            keyOf(launch.lead),
+            partyOf(launch.asking),
+            `${question.subject} ${question.body}`,
+          )
           wake(keyOf(launch.lead))
           // The lead answers unless the person took it some other way meanwhile, as Escape does.
           const epoch = turns.epoch(keyOf(launch.lead))
@@ -1178,6 +1403,11 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
               leadsAnswer,
               // Its lead answered first: the teammate acts on that, and withdraws its ask.
               () => {
+                // Its lead's message reaches the teammate at work at a tool call, so the chat has it
+                // in the ring that started the turn.
+                chatOf?.deliver(keyOf(launch.asking), partyOf(launch.lead), leadsAnswer, {
+                  midTurn: true,
+                })
                 backendInbox()?.resolve(teammateAskId, "withdrawn")
                 // An agent the ripple ended is not taken back to work by a late answer.
                 if (!rippled.has(keyOf(launch.asking).terminalId)) work(keyOf(launch.asking))
@@ -1188,6 +1418,11 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
               },
             )
             if (!replied) settle()
+            else {
+              chatOf?.sent(keyOf(launch.lead), asking, leadsAnswer)
+              // Having answered, the lead ends its turn: the next message rings it.
+              endTurn(launch.lead, `Told @${asking} the storefront calls v2.`)
+            }
           }, teammateAnswersMs)
         },
         () => {
@@ -1196,6 +1431,7 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
       )
       // Refused, as the lead closed: nothing is on its way to wait for.
       if (!sent) settle()
+      else chatOf?.sent(keyOf(launch.asking), lead, `${question.subject} ${question.body}`)
     },
     teammateDone: () => {
       if (reported || ended || !opened) return
@@ -1209,9 +1445,17 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
           reply: job.done,
           done: { subject: `${job.name} is done`, body: job.done },
         })
-        messages.send(target, reporting, lead, `Done. ${job.done}`, () => {
-          if (!ended) wake(keyOf(launch.lead))
+        const sent = messages.send(target, reporting, lead, `Done. ${job.done}`, () => {
+          chatOf?.deliver(keyOf(launch.lead), partyOf(launch.reports), `Done. ${job.done}`)
+          // The rung lead reads the report and ends its turn, so what comes next rings it again.
+          if (!ended) {
+            wake(keyOf(launch.lead))
+            setTimeout(() => {
+              if (sink && !ended) endTurn(launch.lead, `${job.name} reports done.`)
+            }, ackMs)
+          }
         })
+        if (sent) chatOf?.sent(key, lead, `Done. ${job.done}`)
       })
     },
     show: (goThere) => upsert(preview, launch.shows, goThere),
@@ -1234,22 +1478,71 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
         if (!ended && !resting.has(keyOf(number).terminalId)) wake(keyOf(number))
       }
       reviewAsked = messages.send(target, from, to, reviewAsk, () => {
+        // The reviewer settled first, so the doorbell rings it: it starts a turn on the request.
+        chatOf?.deliver(keyOf(launch.reviewer), partyOf(launch.reviews), reviewAsk)
         ring(launch.reviewer)
         // The reviewer answers unless the person stopped it or closed it meanwhile.
         const epoch = turns.epoch(keyOf(launch.reviewer))
         setTimeout(() => {
           if (!sink || ended || !busy(terminal(launch.reviewer))) return
           if (turns.epoch(keyOf(launch.reviewer)) !== epoch) return
-          messages.send(target, to, from, reviewAnswer, () => ring(launch.reviews))
+          const answered = messages.send(target, to, from, reviewAnswer, () => {
+            // The asker has been settled since its request: the answer rings it.
+            chatOf?.deliver(keyOf(launch.reviews), partyOf(launch.reviewer), reviewAnswer)
+            ring(launch.reviews)
+          })
+          if (!answered) return
+          chatOf?.sent(keyOf(launch.reviewer), from, reviewAnswer)
+          endTurn(launch.reviewer, `Sent @${from} my review.`)
         }, answersMs)
       })
+      if (!reviewAsked) return
+      chatOf?.sent(keyOf(launch.reviews), to, reviewAsk)
+      // Its asker waits for the answer, its turn ended; the reviewer finishes what it was at, so
+      // both are at rest when the request lands.
+      endTurn(launch.reviews, `Asked @${to} to review the drawer. Waiting for its answer.`)
+      endTurn(launch.reviewer, "I've read how products are stored; the index can build from it.")
+    },
+    showVideo: (goThere) => upsert(video, launch.shows, goThere),
+    showPdf: (goThere) => upsert(invoice, launch.shows, goThere),
+    showModel: (goThere) => later(modelArtifact, goThere),
+    showFolder: (goThere) => later(folderArtifact, goThere),
+    showCsv: (goThere) => upsert(csv, launch.shows, goThere),
+    writeFiles: () => {
+      const files = filesBackend?.()
+      if (isDemoFiles(files)) files.release()
     },
     showPlan: (goThere) => upsert(plan, launch.plan, goThere),
+    checksPass: () => {
+      const works = worksOf()
+      if (!works) return
+      const own = works.ownedBy(keyOf(launch.command).terminalId)
+      if (own && !checksPassed) {
+        checksPassed = true
+        works.setCi(own.root, "passed")
+      }
+      // Once the lead opened its teammates, one of them opens its pull request too.
+      const cart = works.ownedBy(keyOf(jobs.length + 3).terminalId)
+      if (cart && !cart.pullRequest)
+        works.openPull(cart.terminalId!, { number: 243, state: "open", ci: "running" })
+    },
     finishAll: () => {
       if (!latest) return
       ended = true
       ripple()
     },
+  }
+
+  // Shows what loads when first asked for: its sample is made known to the showcase, then shown.
+  const later = (
+    made: () => Promise<SampleArtifact>,
+    goThere?: (key: TerminalKey) => void,
+  ): void => {
+    void made().then((artifact) => {
+      if (!sink || shown.has(artifact.item.id)) return
+      showcase.present(keyOf(launch.shows), demoHandle(launch.shows), artifact)
+      upsert(artifact, launch.shows, goThere)
+    })
   }
 
   // An agent shows something in the pane: the order-status agent its page, then its changes, as
@@ -1285,7 +1578,15 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
     sink.dispatch([{ type: "item/upsert", target: holder, item }])
   }
 
+  // The final backend's worktrees, which the cues plant the teammates' in and change.
+  let worksBackend: (() => Backend["works"]) | undefined
+  const worksOf = (): DemoWorks | undefined => {
+    const works = worksBackend?.()
+    return isDemoWorks(works) ? works : undefined
+  }
+
   // The final backend's Inbox, which the cues add the teammate's ask to.
+  let filesBackend: (() => Backend["files"]) | undefined
   let inboxOf: (() => Backend["inbox"]) | undefined
   const backendInbox = () => {
     const inbox = inboxOf?.()
@@ -1300,7 +1601,7 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
     if (found.state !== "running") return true
     const { agent } = found
     if (agent?.attention || resting.has(found.id)) return true
-    if (agent?.lastTurn && !agent.working) return true
+    if (agent?.lastTurn && !agent.working && !between.has(found.id)) return true
     if (!teammateAsked || exchanged) return false
     return (
       found.id === keyOf(launch.asking).terminalId || found.id === keyOf(launch.lead).terminalId
@@ -1355,10 +1656,14 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
         demoHandle(number),
         lead,
         `Done. ${text}`,
-        release,
+        () => {
+          chatOf?.deliver(leadKey, partyOf(number), `Done. ${text}`)
+          release()
+        },
         release,
       )
       if (!sent) release()
+      else chatOf?.sent(key, lead, `Done. ${text}`)
     }
     // With teammates, the lead ends after their reports reach it; alone, it ended in its place.
     if (opened) finishLead()
@@ -1403,61 +1708,66 @@ export const createLaunch = (turns: DemoTurns, now: number) => {
     }),
     // An agent that has been answered or told goes back to work, and works until the cue that
     // finishes it: unless it was told no, and waits for the person.
-    wrap: (conversations: Conversations): Conversations => ({
-      ...conversations,
-      send: async (key, text) => {
-        await conversations.send(key, text)
-        // Prompted again, it is at work, and `finishAll` ends its turn like any other's.
-        resting.delete(key.terminalId)
-        work(key)
-      },
-      answer: async (key, request, answer) => {
-        // Claude Code's plan dialog takes words only in its third option, which needs them
-        // (harnesses/claude's dialogs refuse the others, as plan-dialog.test.ts has it).
-        if (request === `${slot(launch.plan)}:plan` && answer.type === "choice") {
-          const words = (answer.text ?? "").trim() !== ""
-          if (answer.option === "3" ? !words : words)
-            throw new Error("Couldn't answer that here. Answer it in the terminal.")
-        }
-        // Antigravity's review takes words only in its third option, which needs them
-        // (harnesses/agy's plan-dialog refuses the others).
-        if (request === `${slot(launch.agyPlan)}:plan` && answer.type === "choice") {
-          const words = (answer.text ?? "").trim() !== ""
-          if (answer.option === "feedback" ? !words : words)
-            throw new Error("Couldn't answer that here. Answer it in the terminal.")
-        }
-        await conversations.answer(key, request, answer)
-        // Told no, or chatting about a question without words: it waits for the person's next
-        // words, and no cue ends a turn for it.
-        if (declined(answer)) {
-          resting.add(key.terminalId)
-          return
-        }
-        // The search index's tests were the last of its task: allowed, they run, pass, and it
-        // reports. Told what to do instead, it goes on with the person's words.
-        const found = terminalOf(latest, key)
-        const allowed = answer.type === "choice" && answer.option !== "3"
-        if (
-          allowed &&
-          key.terminalId === keyOf(launch.command).terminalId &&
-          found?.state === "running"
-        ) {
-          const job = jobs[launch.command - 1]!
-          resting.add(key.terminalId)
-          turns.finish(key, found, "completed", {
-            after: commandRunsMs,
-            reply: job.done,
-            done: { subject: `${job.name} is done`, body: job.done },
-          })
-          return
-        }
-        resting.delete(key.terminalId)
-        work(key)
-      },
-    }),
+    wrap: (conversations: Conversations, chat: DemoChat): Conversations => {
+      chatOf = chat
+      return {
+        ...conversations,
+        send: async (key, text) => {
+          await conversations.send(key, text)
+          // Prompted again, it is at work, and `finishAll` ends its turn like any other's.
+          resting.delete(key.terminalId)
+          work(key)
+        },
+        answer: async (key, request, answer) => {
+          // Claude Code's plan dialog takes words only in its third option, which needs them
+          // (harnesses/claude's dialogs refuse the others, as plan-dialog.test.ts has it).
+          if (request === `${slot(launch.plan)}:plan` && answer.type === "choice") {
+            const words = (answer.text ?? "").trim() !== ""
+            if (answer.option === "3" ? !words : words)
+              throw new Error("Couldn't answer that here. Answer it in the terminal.")
+          }
+          // Antigravity's review takes words only in its third option, which needs them
+          // (harnesses/agy's plan-dialog refuses the others).
+          if (request === `${slot(launch.agyPlan)}:plan` && answer.type === "choice") {
+            const words = (answer.text ?? "").trim() !== ""
+            if (answer.option === "feedback" ? !words : words)
+              throw new Error("Couldn't answer that here. Answer it in the terminal.")
+          }
+          await conversations.answer(key, request, answer)
+          // Told no, or chatting about a question without words: it waits for the person's next
+          // words, and no cue ends a turn for it.
+          if (declined(answer)) {
+            resting.add(key.terminalId)
+            return
+          }
+          // The search index's tests were the last of its task: allowed, they run, pass, and it
+          // reports. Told what to do instead, it goes on with the person's words.
+          const found = terminalOf(latest, key)
+          const allowed = answer.type === "choice" && answer.option !== "3"
+          if (
+            allowed &&
+            key.terminalId === keyOf(launch.command).terminalId &&
+            found?.state === "running"
+          ) {
+            const job = jobs[launch.command - 1]!
+            resting.add(key.terminalId)
+            turns.finish(key, found, "completed", {
+              after: commandRunsMs,
+              reply: job.done,
+              done: { subject: `${job.name} is done`, body: job.done },
+            })
+            return
+          }
+          resting.delete(key.terminalId)
+          work(key)
+        },
+      }
+    },
     // The cues belong to the backend returned, and add to its Inbox.
     over: (backend: Backend): Backend => {
       inboxOf = () => backend.inbox
+      worksBackend = () => backend.works
+      filesBackend = () => backend.files
       cuesOf.set(backend, cues)
       return backend
     },

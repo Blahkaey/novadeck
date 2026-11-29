@@ -1,7 +1,7 @@
 {
-  "revision": 12,
-  "oldestClient": 12,
-  "oldestRunner": 12,
+  "revision": 28,
+  "oldestClient": 28,
+  "oldestRunner": 28,
   "errors": {
     "AGENT_SETUP_FAILED": null,
     "ALREADY_ATTACHED": null,
@@ -540,7 +540,10 @@
     "projects.updateCheckout": {
       "input": {
         "type": "object",
-        "properties": {"projectId":{"type":"string","format":"uuid"}},
+        "properties": {
+          "projectId": {"type":"string","format":"uuid"},
+          "path": {"type":"string","maxLength":4096}
+        },
         "required": ["projectId"],
         "additionalProperties": false
       },
@@ -548,7 +551,11 @@
         "oneOf": [
           {
             "type": "object",
-            "properties": {"ok":{"type":"boolean","const":true}},
+            "properties": {
+              "ok": {"type":"boolean","const":true},
+              "moved": {"type":"boolean"},
+              "ref": {"type":"boolean"}
+            },
             "required": ["ok"],
             "additionalProperties": false
           },
@@ -556,13 +563,211 @@
             "type": "object",
             "properties": {
               "ok": {"type":"boolean","const":false},
-              "said": {"type":"string","maxLength":300}
+              "said": {"type":"string","maxLength":300},
+              "git": {"maxItems":20,"type":"array","items":{"type":"string","maxLength":300}},
+              "more": {"type":"integer","minimum":1,"maximum":9007199254740991}
             },
             "required": ["ok","said"],
             "additionalProperties": false
           }
         ]
       }
+    },
+    "projects.sync": {
+      "since": 23,
+      "input": {
+        "type": "object",
+        "properties": {"projectId":{"type":"string","format":"uuid"}},
+        "required": ["projectId"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "repos": {
+            "maxItems": 200,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {"type":"string","maxLength":4096},
+                "name": {"type":"string","minLength":1,"maxLength":4096},
+                "branch": {"type":"string","minLength":1,"maxLength":200},
+                "behind": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "remote": {"type":"string","minLength":1,"maxLength":200},
+                        "count": {"type":"integer","minimum":1,"maximum":9007199254740991},
+                        "why": {"anyOf":[{"type":"string","maxLength":300},{"type":"null"}]},
+                        "merges": {
+                          "maxItems": 10,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "subject": {"type":"string","maxLength":300},
+                              "pr": {
+                                "anyOf": [
+                                  {"type":"integer","minimum":1,"maximum":9007199254740991},
+                                  {"type":"null"}
+                                ]
+                              },
+                              "commit": {"type":"string","maxLength":128},
+                              "own": {"type":"boolean"},
+                              "by": {"type":"string","maxLength":64},
+                              "latest": {"type":"boolean"}
+                            },
+                            "required": ["subject","pr","commit","own","latest"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "command": {"type":"string","maxLength":300},
+                        "local": {"type":"string","maxLength":128}
+                      },
+                      "required": ["remote","count","why","merges"],
+                      "additionalProperties": false
+                    },
+                    {"type":"null"}
+                  ]
+                },
+                "ahead": {"type":"integer","minimum":0,"maximum":9007199254740991},
+                "outgoing": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "commits": {
+                          "maxItems": 10,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "subject": {"type":"string","maxLength":300},
+                              "pr": {
+                                "anyOf": [
+                                  {"type":"integer","minimum":1,"maximum":9007199254740991},
+                                  {"type":"null"}
+                                ]
+                              },
+                              "commit": {"type":"string","maxLength":128},
+                              "own": {"type":"boolean"},
+                              "by": {"type":"string","maxLength":64},
+                              "latest": {"type":"boolean"}
+                            },
+                            "required": ["subject","pr","commit","own","latest"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "count": {"type":"integer","minimum":0,"maximum":9007199254740991},
+                        "command": {"type":"string","maxLength":300},
+                        "pull": {"type":"string","maxLength":300}
+                      },
+                      "required": ["commits","count","command"],
+                      "additionalProperties": false
+                    },
+                    {"type":"null"}
+                  ]
+                },
+                "landing": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "from": {"type":"string","maxLength":128},
+                        "to": {"type":"string","maxLength":128},
+                        "at": {"type":"number"},
+                        "commits": {"type":"integer","minimum":1,"maximum":9007199254740991},
+                        "merges": {
+                          "maxItems": 50,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "subject": {"type":"string","maxLength":300},
+                              "pr": {
+                                "anyOf": [
+                                  {"type":"integer","minimum":1,"maximum":9007199254740991},
+                                  {"type":"null"}
+                                ]
+                              },
+                              "commit": {"type":"string","maxLength":128},
+                              "own": {"type":"boolean"},
+                              "by": {"type":"string","maxLength":64},
+                              "latest": {"type":"boolean"}
+                            },
+                            "required": ["subject","pr","commit","own","latest"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "files": {
+                          "maxItems": 200,
+                          "type": "array",
+                          "items": {"type":"string","maxLength":4096}
+                        },
+                        "filesTotal": {"type":"integer","minimum":0,"maximum":9007199254740991},
+                        "dependencies": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "file": {"type":"string","maxLength":4096},
+                                "command": {"type":"string","maxLength":200},
+                                "dir": {"type":"string","maxLength":4096}
+                              },
+                              "required": ["file","command"],
+                              "additionalProperties": false
+                            },
+                            {"type":"null"}
+                          ]
+                        },
+                        "dependenciesLatest": {"type":"boolean"},
+                        "ref": {"type":"boolean"}
+                      },
+                      "required": [
+                        "from",
+                        "to",
+                        "at",
+                        "commits",
+                        "merges",
+                        "files",
+                        "filesTotal",
+                        "dependencies",
+                        "dependenciesLatest"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {"type":"null"}
+                  ]
+                },
+                "moved": {"type":"integer","minimum":0,"maximum":9007199254740991},
+                "head": {"anyOf":[{"type":"string","maxLength":128},{"type":"null"}]},
+                "home": {"type":"string","maxLength":4096},
+                "pullUrl": {"anyOf":[{"type":"string","maxLength":1024},{"type":"null"}]}
+              },
+              "required": ["path","name","branch","behind","ahead","landing","moved","head"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["repos"],
+        "additionalProperties": false
+      }
+    },
+    "projects.syncSeen": {
+      "since": 23,
+      "input": {
+        "type": "object",
+        "properties": {
+          "projectId": {"type":"string","format":"uuid"},
+          "path": {"type":"string","maxLength":4096},
+          "to": {"type":"string","maxLength":128}
+        },
+        "required": ["projectId","path"],
+        "additionalProperties": false
+      },
+      "output": {"x-optional":true}
     },
     "sessions.list": {
       "input": {
@@ -916,17 +1121,28 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "enum": ["claude","codex","agy","opencode","newer"],
+                  "enum": ["claude","codex","agy","opencode","pi","newer"],
                   "x-open": {"since":3,"unknown":"placeholder"}
                 },
                 {"type":"null"}
               ]
             },
+            "nova": {"type":"boolean"},
             "ready": {
               "anyOf": [
                 {
                   "type": "string",
-                  "enum": ["claude","codex","agy","opencode","newer"],
+                  "enum": ["claude","codex","agy","opencode","pi","newer"],
+                  "x-open": {"since":3,"unknown":"placeholder"}
+                },
+                {"type":"null"}
+              ]
+            },
+            "expecting": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["claude","codex","agy","opencode","pi","newer"],
                   "x-open": {"since":3,"unknown":"placeholder"}
                 },
                 {"type":"null"}
@@ -939,7 +1155,7 @@
                   "properties": {
                     "agent": {
                       "type": "string",
-                      "enum": ["claude","codex","agy","opencode","newer"],
+                      "enum": ["claude","codex","agy","opencode","pi","newer"],
                       "x-open": {"since":3,"unknown":"placeholder"}
                     },
                     "screen": {"type":"string","enum":["startup","sign-in","hooks"]}
@@ -1262,7 +1478,7 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "enum": ["claude","codex","agy","opencode","newer"],
+                  "enum": ["claude","codex","agy","opencode","pi","newer"],
                   "x-open": {"since":3,"unknown":"placeholder"}
                 },
                 {"type":"null"}
@@ -1314,7 +1530,11 @@
           "cols": {"type":"integer","minimum":2,"maximum":500},
           "rows": {"type":"integer","minimum":1,"maximum":200},
           "restore": {"type":"boolean"},
-          "resume": {"type":"string","enum":["claude","codex","agy","opencode"]},
+          "resume": {
+            "type": "string",
+            "enum": ["claude","codex","agy","opencode","pi"],
+            "x-since": {"pi":15}
+          },
           "command": {
             "type": "string",
             "minLength": 1,
@@ -1442,17 +1662,28 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["claude","codex","agy","opencode","newer"],
+                "enum": ["claude","codex","agy","opencode","pi","newer"],
                 "x-open": {"since":3,"unknown":"placeholder"}
               },
               {"type":"null"}
             ]
           },
+          "nova": {"type":"boolean"},
           "ready": {
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["claude","codex","agy","opencode","newer"],
+                "enum": ["claude","codex","agy","opencode","pi","newer"],
+                "x-open": {"since":3,"unknown":"placeholder"}
+              },
+              {"type":"null"}
+            ]
+          },
+          "expecting": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["claude","codex","agy","opencode","pi","newer"],
                 "x-open": {"since":3,"unknown":"placeholder"}
               },
               {"type":"null"}
@@ -1465,7 +1696,7 @@
                 "properties": {
                   "agent": {
                     "type": "string",
-                    "enum": ["claude","codex","agy","opencode","newer"],
+                    "enum": ["claude","codex","agy","opencode","pi","newer"],
                     "x-open": {"since":3,"unknown":"placeholder"}
                   },
                   "screen": {"type":"string","enum":["startup","sign-in","hooks"]}
@@ -1784,7 +2015,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["claude","codex","agy","opencode","newer"],
+                "enum": ["claude","codex","agy","opencode","pi","newer"],
                 "x-open": {"since":3,"unknown":"placeholder"}
               },
               {"type":"null"}
@@ -2165,17 +2396,28 @@
                     "anyOf": [
                       {
                         "type": "string",
-                        "enum": ["claude","codex","agy","opencode","newer"],
+                        "enum": ["claude","codex","agy","opencode","pi","newer"],
                         "x-open": {"since":3,"unknown":"placeholder"}
                       },
                       {"type":"null"}
                     ]
                   },
+                  "nova": {"type":"boolean"},
                   "ready": {
                     "anyOf": [
                       {
                         "type": "string",
-                        "enum": ["claude","codex","agy","opencode","newer"],
+                        "enum": ["claude","codex","agy","opencode","pi","newer"],
+                        "x-open": {"since":3,"unknown":"placeholder"}
+                      },
+                      {"type":"null"}
+                    ]
+                  },
+                  "expecting": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": ["claude","codex","agy","opencode","pi","newer"],
                         "x-open": {"since":3,"unknown":"placeholder"}
                       },
                       {"type":"null"}
@@ -2188,7 +2430,7 @@
                         "properties": {
                           "agent": {
                             "type": "string",
-                            "enum": ["claude","codex","agy","opencode","newer"],
+                            "enum": ["claude","codex","agy","opencode","pi","newer"],
                             "x-open": {"since":3,"unknown":"placeholder"}
                           },
                           "screen": {"type":"string","enum":["startup","sign-in","hooks"]}
@@ -2538,7 +2780,7 @@
                     "anyOf": [
                       {
                         "type": "string",
-                        "enum": ["claude","codex","agy","opencode","newer"],
+                        "enum": ["claude","codex","agy","opencode","pi","newer"],
                         "x-open": {"since":3,"unknown":"placeholder"}
                       },
                       {"type":"null"}
@@ -2897,7 +3139,11 @@
           "terminalId": {"type":"string","format":"uuid"},
           "cols": {"type":"integer","minimum":2,"maximum":500},
           "rows": {"type":"integer","minimum":1,"maximum":200},
-          "resume": {"type":"string","enum":["claude","codex","agy","opencode"]}
+          "resume": {
+            "type": "string",
+            "enum": ["claude","codex","agy","opencode","pi"],
+            "x-since": {"pi":15}
+          }
         },
         "required": ["terminalId","cols","rows"],
         "additionalProperties": false
@@ -3011,17 +3257,28 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["claude","codex","agy","opencode","newer"],
+                "enum": ["claude","codex","agy","opencode","pi","newer"],
                 "x-open": {"since":3,"unknown":"placeholder"}
               },
               {"type":"null"}
             ]
           },
+          "nova": {"type":"boolean"},
           "ready": {
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["claude","codex","agy","opencode","newer"],
+                "enum": ["claude","codex","agy","opencode","pi","newer"],
+                "x-open": {"since":3,"unknown":"placeholder"}
+              },
+              {"type":"null"}
+            ]
+          },
+          "expecting": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["claude","codex","agy","opencode","pi","newer"],
                 "x-open": {"since":3,"unknown":"placeholder"}
               },
               {"type":"null"}
@@ -3034,7 +3291,7 @@
                 "properties": {
                   "agent": {
                     "type": "string",
-                    "enum": ["claude","codex","agy","opencode","newer"],
+                    "enum": ["claude","codex","agy","opencode","pi","newer"],
                     "x-open": {"since":3,"unknown":"placeholder"}
                   },
                   "screen": {"type":"string","enum":["startup","sign-in","hooks"]}
@@ -3353,7 +3610,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["claude","codex","agy","opencode","newer"],
+                "enum": ["claude","codex","agy","opencode","pi","newer"],
                 "x-open": {"since":3,"unknown":"placeholder"}
               },
               {"type":"null"}
@@ -3408,7 +3665,7 @@
           "properties": {
             "agent": {
               "type": "string",
-              "enum": ["claude","codex","agy","opencode","newer"],
+              "enum": ["claude","codex","agy","opencode","pi","newer"],
               "x-open": {"since":3,"unknown":"placeholder"}
             },
             "available": {"type":"boolean"},
@@ -3423,7 +3680,41 @@
               "minLength": 1,
               "maxLength": 4096,
               "pattern": "^[^\\t\\n\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\u180e\\u200b\\u2028\\u2029\\u2060\\ufeff]*$"
-            }
+            },
+            "lost": {"type":"boolean","const":true}
+          },
+          "required": ["agent","available","connected"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "agents.watch": {
+      "since": 14,
+      "input": {"x-optional":true},
+      "yields": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "agent": {
+              "type": "string",
+              "enum": ["claude","codex","agy","opencode","pi","newer"],
+              "x-open": {"since":3,"unknown":"placeholder"}
+            },
+            "available": {"type":"boolean"},
+            "connected": {"type":"boolean"},
+            "limited": {
+              "type": "string",
+              "enum": ["own-status-line","outdated","unsupported","newer"],
+              "x-open": {"since":11,"unknown":"placeholder"}
+            },
+            "installer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "^[^\\t\\n\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\u180e\\u200b\\u2028\\u2029\\u2060\\ufeff]*$"
+            },
+            "lost": {"type":"boolean","const":true}
           },
           "required": ["agent","available","connected"],
           "additionalProperties": false
@@ -3445,7 +3736,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["claude","codex","agy","opencode","newer"],
+                "enum": ["claude","codex","agy","opencode","pi","newer"],
                 "x-open": {"since":3,"unknown":"placeholder"}
               },
               {"type":"null"}
@@ -4793,7 +5084,11 @@
       "input": {
         "type": "object",
         "properties": {
-          "agent": {"type":"string","enum":["claude","codex","agy","opencode"]},
+          "agent": {
+            "type": "string",
+            "enum": ["claude","codex","agy","opencode","pi"],
+            "x-since": {"pi":15}
+          },
           "connected": {"type":"boolean"}
         },
         "required": ["agent","connected"],
@@ -4804,7 +5099,7 @@
         "properties": {
           "agent": {
             "type": "string",
-            "enum": ["claude","codex","agy","opencode","newer"],
+            "enum": ["claude","codex","agy","opencode","pi","newer"],
             "x-open": {"since":3,"unknown":"placeholder"}
           },
           "available": {"type":"boolean"},
@@ -4819,7 +5114,8 @@
             "minLength": 1,
             "maxLength": 4096,
             "pattern": "^[^\\t\\n\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\u180e\\u200b\\u2028\\u2029\\u2060\\ufeff]*$"
-          }
+          },
+          "lost": {"type":"boolean","const":true}
         },
         "required": ["agent","available","connected"],
         "additionalProperties": false
@@ -4955,12 +5251,13 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "enum": ["claude","codex","agy","opencode","newer"],
+                  "enum": ["claude","codex","agy","opencode","pi","newer"],
                   "x-open": {"since":3,"unknown":"placeholder"}
                 },
                 {"type":"null"}
               ]
             },
+            "nova": {"type":"boolean"},
             "program": {"anyOf":[{"type":"string","maxLength":256},{"type":"null"}]},
             "cwd": {"type":"string","minLength":1,"maxLength":4096},
             "closedAt": {"type":"number"},
@@ -4999,7 +5296,7 @@
                     "state": {"type":"string","const":"disconnected"},
                     "agent": {
                       "type": "string",
-                      "enum": ["claude","codex","agy","opencode","newer"],
+                      "enum": ["claude","codex","agy","opencode","pi","newer"],
                       "x-open": {"since":3,"unknown":"placeholder"}
                     }
                   },
@@ -5065,12 +5362,13 @@
                     "anyOf": [
                       {
                         "type": "string",
-                        "enum": ["claude","codex","agy","opencode","newer"],
+                        "enum": ["claude","codex","agy","opencode","pi","newer"],
                         "x-open": {"since":3,"unknown":"placeholder"}
                       },
                       {"type":"null"}
                     ]
                   },
+                  "nova": {"type":"boolean"},
                   "program": {"anyOf":[{"type":"string","maxLength":256},{"type":"null"}]},
                   "cwd": {"type":"string","minLength":1,"maxLength":4096},
                   "closedAt": {"type":"number"},
@@ -5109,7 +5407,7 @@
                           "state": {"type":"string","const":"disconnected"},
                           "agent": {
                             "type": "string",
-                            "enum": ["claude","codex","agy","opencode","newer"],
+                            "enum": ["claude","codex","agy","opencode","pi","newer"],
                             "x-open": {"since":3,"unknown":"placeholder"}
                           }
                         },
@@ -5214,7 +5512,11 @@
             "by": {
               "type": "object",
               "properties": {
-                "agent": {"type":"string","enum":["claude","codex","agy","opencode"]},
+                "agent": {
+                  "type": "string",
+                  "enum": ["claude","codex","agy","opencode","pi"],
+                  "x-since": {"pi":15}
+                },
                 "handle": {"type":"string","pattern":"^[a-z]{2,12}(?:[2-9]|[1-9][0-9]{1,8})?$"}
               },
               "required": ["agent","handle"],
@@ -5256,7 +5558,11 @@
                     "by": {
                       "type": "object",
                       "properties": {
-                        "agent": {"type":"string","enum":["claude","codex","agy","opencode"]},
+                        "agent": {
+                          "type": "string",
+                          "enum": ["claude","codex","agy","opencode","pi"],
+                          "x-since": {"pi":15}
+                        },
                         "handle": {
                           "type": "string",
                           "pattern": "^[a-z]{2,12}(?:[2-9]|[1-9][0-9]{1,8})?$"
@@ -5321,7 +5627,11 @@
             "by": {
               "type": "object",
               "properties": {
-                "agent": {"type":"string","enum":["claude","codex","agy","opencode"]},
+                "agent": {
+                  "type": "string",
+                  "enum": ["claude","codex","agy","opencode","pi"],
+                  "x-since": {"pi":15}
+                },
                 "handle": {"type":"string","pattern":"^[a-z]{2,12}(?:[2-9]|[1-9][0-9]{1,8})?$"}
               },
               "required": ["agent","handle"],
@@ -5373,7 +5683,11 @@
             "by": {
               "type": "object",
               "properties": {
-                "agent": {"type":"string","enum":["claude","codex","agy","opencode"]},
+                "agent": {
+                  "type": "string",
+                  "enum": ["claude","codex","agy","opencode","pi"],
+                  "x-since": {"pi":15}
+                },
                 "handle": {"type":"string","pattern":"^[a-z]{2,12}(?:[2-9]|[1-9][0-9]{1,8})?$"}
               },
               "required": ["agent","handle"],
@@ -5417,7 +5731,11 @@
             "by": {
               "type": "object",
               "properties": {
-                "agent": {"type":"string","enum":["claude","codex","agy","opencode"]},
+                "agent": {
+                  "type": "string",
+                  "enum": ["claude","codex","agy","opencode","pi"],
+                  "x-since": {"pi":15}
+                },
                 "handle": {"type":"string","pattern":"^[a-z]{2,12}(?:[2-9]|[1-9][0-9]{1,8})?$"}
               },
               "required": ["agent","handle"],
@@ -5462,7 +5780,11 @@
             "by": {
               "type": "object",
               "properties": {
-                "agent": {"type":"string","enum":["claude","codex","agy","opencode"]},
+                "agent": {
+                  "type": "string",
+                  "enum": ["claude","codex","agy","opencode","pi"],
+                  "x-since": {"pi":15}
+                },
                 "handle": {"type":"string","pattern":"^[a-z]{2,12}(?:[2-9]|[1-9][0-9]{1,8})?$"}
               },
               "required": ["agent","handle"],
@@ -5510,7 +5832,11 @@
             "by": {
               "type": "object",
               "properties": {
-                "agent": {"type":"string","enum":["claude","codex","agy","opencode"]},
+                "agent": {
+                  "type": "string",
+                  "enum": ["claude","codex","agy","opencode","pi"],
+                  "x-since": {"pi":15}
+                },
                 "handle": {"type":"string","pattern":"^[a-z]{2,12}(?:[2-9]|[1-9][0-9]{1,8})?$"}
               },
               "required": ["agent","handle"],
@@ -5542,6 +5868,8 @@
                   },
                   "base": {"type":"string","minLength":1,"maxLength":256},
                   "home": {"type":"string","minLength":1,"maxLength":256},
+                  "title": {"type":"string","minLength":1,"maxLength":80},
+                  "changedAt": {"type":"number"},
                   "firstSeenAt": {"type":"number"},
                   "merged": {"type":"boolean"},
                   "fetchedAt": {"type":"number"},
@@ -5621,7 +5949,30 @@
                       "url": {"type":"string","maxLength":2048,"format":"uri"},
                       "title": {"type":"string","maxLength":512},
                       "state": {"type":"string","enum":["draft","open","merged","closed"]},
-                      "ci": {"type":"string","enum":["failing","running","passed","none"]}
+                      "ci": {"type":"string","enum":["failing","running","passed","none"]},
+                      "base": {"type":"string","minLength":1,"maxLength":256},
+                      "checks": {
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {"type":"string","minLength":1,"maxLength":256},
+                            "state": {
+                              "type": "string",
+                              "enum": ["passed","failed","running","waiting"],
+                              "x-open": {"since":18,"unknown":"drop"}
+                            }
+                          },
+                          "required": ["name","state"],
+                          "additionalProperties": false
+                        }
+                      },
+                      "review": {
+                        "type": "string",
+                        "enum": ["approved","changes_requested","required","none"],
+                        "x-open": {"since":18,"unknown":{"fallback":"none"}}
+                      }
                     },
                     "required": ["number","url","title","state"],
                     "additionalProperties": false
@@ -5829,6 +6180,29 @@
       },
       "output": {"x-optional":true}
     },
+    "works.origins": {
+      "since": 19,
+      "input": {
+        "type": "object",
+        "properties": {"projectId":{"type":"string","format":"uuid"}},
+        "required": ["projectId"],
+        "additionalProperties": false
+      },
+      "output": {
+        "maxItems": 32,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "repository": {"type":"string","minLength":1,"maxLength":4096},
+            "said": {"type":"string","minLength":1,"maxLength":1024},
+            "since": {"type":"number"}
+          },
+          "required": ["repository","said","since"],
+          "additionalProperties": false
+        }
+      }
+    },
     "companions.list": {
       "input": {
         "type": "object",
@@ -5927,7 +6301,7 @@
                       "properties": {
                         "agent": {
                           "type": "string",
-                          "enum": ["claude","codex","agy","opencode","newer"],
+                          "enum": ["claude","codex","agy","opencode","pi","newer"],
                           "x-open": {"since":3,"unknown":"placeholder"}
                         },
                         "role": {"type":"string","enum":["root","subagent"]},
@@ -6095,7 +6469,7 @@
                         "properties": {
                           "agent": {
                             "type": "string",
-                            "enum": ["claude","codex","agy","opencode","newer"],
+                            "enum": ["claude","codex","agy","opencode","pi","newer"],
                             "x-open": {"since":3,"unknown":"placeholder"}
                           },
                           "role": {"type":"string","enum":["root","subagent"]},
@@ -6471,7 +6845,7 @@
                       "kind": {"type":"string","const":"shells"},
                       "agent": {
                         "type": "string",
-                        "enum": ["claude","codex","agy","opencode","newer"],
+                        "enum": ["claude","codex","agy","opencode","pi","newer"],
                         "x-open": {"since":3,"unknown":"placeholder"}
                       },
                       "shells": {
@@ -7064,7 +7438,7 @@
                 "properties": {
                   "agent": {
                     "type": "string",
-                    "enum": ["claude","codex","agy","opencode","newer"],
+                    "enum": ["claude","codex","agy","opencode","pi","newer"],
                     "x-open": {"since":3,"unknown":"placeholder"}
                   },
                   "role": {"type":"string","enum":["root","subagent"]},
@@ -7142,7 +7516,7 @@
             "handle": {"type":"string","pattern":"^[a-z]{2,12}(?:[2-9]|[1-9][0-9]{1,8})?$"},
             "agent": {
               "type": "string",
-              "enum": ["claude","codex","agy","opencode","newer"],
+              "enum": ["claude","codex","agy","opencode","pi","newer"],
               "x-open": {"since":3,"unknown":"placeholder"}
             },
             "at": {"type":"number"}
@@ -7245,7 +7619,7 @@
                 "properties": {
                   "agent": {
                     "type": "string",
-                    "enum": ["claude","codex","agy","opencode","newer"],
+                    "enum": ["claude","codex","agy","opencode","pi","newer"],
                     "x-open": {"since":3,"unknown":"placeholder"}
                   },
                   "role": {"type":"string","enum":["root","subagent"]},
@@ -7379,7 +7753,7 @@
                     "properties": {
                       "agent": {
                         "type": "string",
-                        "enum": ["claude","codex","agy","opencode","newer"],
+                        "enum": ["claude","codex","agy","opencode","pi","newer"],
                         "x-open": {"since":3,"unknown":"placeholder"}
                       },
                       "role": {"type":"string","enum":["root","subagent"]},
@@ -7684,7 +8058,7 @@
                 "properties": {
                   "agent": {
                     "type": "string",
-                    "enum": ["claude","codex","agy","opencode","newer"],
+                    "enum": ["claude","codex","agy","opencode","pi","newer"],
                     "x-open": {"since":3,"unknown":"placeholder"}
                   },
                   "role": {"type":"string","enum":["root","subagent"]},
@@ -7808,7 +8182,7 @@
             "workspaceSessionId": {"type":"string","format":"uuid"},
             "agent": {
               "type": "string",
-              "enum": ["claude","codex","agy","opencode","newer"],
+              "enum": ["claude","codex","agy","opencode","pi","newer"],
               "x-open": {"since":3,"unknown":"placeholder"}
             },
             "sessionId": {"type":"string"},
@@ -8072,7 +8446,7 @@
             "workspaceSessionId": {"type":"string","format":"uuid"},
             "agent": {
               "type": "string",
-              "enum": ["claude","codex","agy","opencode","newer"],
+              "enum": ["claude","codex","agy","opencode","pi","newer"],
               "x-open": {"since":3,"unknown":"placeholder"}
             },
             "sessionId": {"type":"string"},
@@ -8418,7 +8792,7 @@
             "workspaceSessionId": {"type":"string","format":"uuid"},
             "agent": {
               "type": "string",
-              "enum": ["claude","codex","agy","opencode","newer"],
+              "enum": ["claude","codex","agy","opencode","pi","newer"],
               "x-open": {"since":3,"unknown":"placeholder"}
             },
             "handle": {"type":"string"},
@@ -8523,7 +8897,7 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "enum": ["claude","codex","agy","opencode","newer"],
+                              "enum": ["claude","codex","agy","opencode","pi","newer"],
                               "x-open": {"since":3,"unknown":"placeholder"}
                             },
                             {"type":"null"}
@@ -8570,7 +8944,7 @@
                                 "anyOf": [
                                   {
                                     "type": "string",
-                                    "enum": ["claude","codex","agy","opencode","newer"],
+                                    "enum": ["claude","codex","agy","opencode","pi","newer"],
                                     "x-open": {"since":3,"unknown":"placeholder"}
                                   },
                                   {"type":"null"}
@@ -8601,7 +8975,7 @@
                               },
                               "agent": {
                                 "type": "string",
-                                "enum": ["claude","codex","agy","opencode","newer"],
+                                "enum": ["claude","codex","agy","opencode","pi","newer"],
                                 "x-open": {"since":3,"unknown":"placeholder"}
                               }
                             },
@@ -8881,7 +9255,7 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "enum": ["claude","codex","agy","opencode","newer"],
+                              "enum": ["claude","codex","agy","opencode","pi","newer"],
                               "x-open": {"since":3,"unknown":"placeholder"}
                             },
                             {"type":"null"}
@@ -8928,7 +9302,7 @@
                                 "anyOf": [
                                   {
                                     "type": "string",
-                                    "enum": ["claude","codex","agy","opencode","newer"],
+                                    "enum": ["claude","codex","agy","opencode","pi","newer"],
                                     "x-open": {"since":3,"unknown":"placeholder"}
                                   },
                                   {"type":"null"}
@@ -8959,7 +9333,7 @@
                               },
                               "agent": {
                                 "type": "string",
-                                "enum": ["claude","codex","agy","opencode","newer"],
+                                "enum": ["claude","codex","agy","opencode","pi","newer"],
                                 "x-open": {"since":3,"unknown":"placeholder"}
                               }
                             },
@@ -9324,10 +9698,28 @@
             "anyOf": [{"type":"integer","minimum":1,"maximum":10080},{"type":"null"}]
           },
           "worktrees": {"type":"boolean"},
+          "keepMain": {"type":"boolean"},
           "agentModes": {"type":"boolean"},
           "agentMode": {"type":"string","enum":["herd","solo","swarm"]},
           "shippingGate": {"type":"boolean"},
-          "transcriptsAvailable": {"type":"boolean"}
+          "nova": {"type":"boolean"},
+          "murmur": {"type":"boolean"},
+          "transcriptsAvailable": {"type":"boolean"},
+          "novaFetch": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": ["off","downloading","ready","failed"],
+                "x-open": {"since":16,"unknown":{"fallback":"off"}}
+              },
+              "received": {"type":"integer","minimum":0,"maximum":9007199254740991},
+              "size": {"type":"integer","exclusiveMinimum":0,"maximum":9007199254740991},
+              "error": {"type":"string","maxLength":500}
+            },
+            "required": ["state"],
+            "additionalProperties": false
+          }
         },
         "required": [
           "transcripts",
@@ -9370,9 +9762,12 @@
             "anyOf": [{"type":"integer","minimum":1,"maximum":10080},{"type":"null"}]
           },
           "worktrees": {"type":"boolean"},
+          "keepMain": {"type":"boolean"},
           "agentModes": {"type":"boolean"},
           "agentMode": {"type":"string","enum":["herd","solo","swarm"]},
-          "shippingGate": {"type":"boolean"}
+          "shippingGate": {"type":"boolean"},
+          "nova": {"type":"boolean"},
+          "murmur": {"type":"boolean"}
         },
         "additionalProperties": false
       },
@@ -9405,10 +9800,28 @@
             "anyOf": [{"type":"integer","minimum":1,"maximum":10080},{"type":"null"}]
           },
           "worktrees": {"type":"boolean"},
+          "keepMain": {"type":"boolean"},
           "agentModes": {"type":"boolean"},
           "agentMode": {"type":"string","enum":["herd","solo","swarm"]},
           "shippingGate": {"type":"boolean"},
-          "transcriptsAvailable": {"type":"boolean"}
+          "nova": {"type":"boolean"},
+          "murmur": {"type":"boolean"},
+          "transcriptsAvailable": {"type":"boolean"},
+          "novaFetch": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": ["off","downloading","ready","failed"],
+                "x-open": {"since":16,"unknown":{"fallback":"off"}}
+              },
+              "received": {"type":"integer","minimum":0,"maximum":9007199254740991},
+              "size": {"type":"integer","exclusiveMinimum":0,"maximum":9007199254740991},
+              "error": {"type":"string","maxLength":500}
+            },
+            "required": ["state"],
+            "additionalProperties": false
+          }
         },
         "required": [
           "transcripts",
@@ -9563,8 +9976,13 @@
     "tour.prepare": {
       "input": {
         "type": "object",
-        "properties": {"agent":{"type":"string","enum":["claude","codex","agy","opencode"]}},
-        "required": ["agent"],
+        "properties": {
+          "agent": {
+            "type": "string",
+            "enum": ["claude","codex","agy","opencode","pi"],
+            "x-since": {"pi":15}
+          }
+        },
         "additionalProperties": false
       },
       "output": {
@@ -9586,6 +10004,7 @@
         "additionalProperties": false
       }
     },
+    "tour.fetch": {"since":21,"input":{"x-optional":true},"output":{"x-optional":true}},
     "tour.brief": {
       "input": {
         "type": "object",

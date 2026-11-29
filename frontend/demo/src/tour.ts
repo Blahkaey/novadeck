@@ -9,7 +9,7 @@ import {
   type Item,
   type ItemContent,
 } from "@novadeck/core/items"
-import type { AgentConnection, Approval, Backend, Tour, TerminalKey } from "@novadeck/core/port"
+import type { Approval, Backend, NovaFetchState, Tour, TerminalKey } from "@novadeck/core/port"
 import type { WorkspaceAction } from "@novadeck/core/state"
 import { createStore, type MutableStore, type Store } from "@novadeck/core/store"
 import type { CompanionWindowMeta, Workspace } from "@novadeck/core/types"
@@ -19,6 +19,7 @@ import type { DemoTurns } from "./agents/turns"
 import { listEntries } from "./files"
 import { isDemoInbox, type DemoInbox } from "./inbox"
 import { createDemoMessages, isDemoMessages, type DemoMessages } from "./messages"
+import { createDemoNova, isDemoNova, type DemoNova } from "./nova"
 import type { Hero } from "./tour/content"
 import type { Held } from "./tour/stage"
 import { isDemoWorks, type DemoWorks } from "./works"
@@ -47,10 +48,10 @@ export type TourAgentPlan = {
   // Its lead asks the person's permission, as its harness's own dialog, before it goes on:
   // it waits until the person answers.
   readonly permission?: boolean | undefined
-  // The modeller, once its lead opened it, does nothing until nudged.
-  readonly quietModeller?: boolean | undefined
-  // The modeller asks the person a question of its own after showing its model, and waits for
-  // the answer before it reports.
+  // The first teammate, once its lead opened it, does nothing until nudged.
+  readonly quietMate?: boolean | undefined
+  // World asks the person a question of its own while it works, and waits for the answer before
+  // it polishes its work.
   readonly mateAsks?: boolean | undefined
   // The lead's program ends once it has bound, its shell back at the prompt (as Claude Code
   // does where the person doesn't trust the folder).
@@ -76,12 +77,8 @@ export type TourShow = {
   readonly diffs?: Readonly<Record<string, ChangeFileDiff>> | undefined
 }
 
-// The person's answer to the lead's sheet: for each question the option's index, or their own
-// words. A question left out takes the first option.
-export type TourSheetAnswer = {
-  readonly world: number | string
-  readonly kind: number | string
-}
+// The person's answer to the lead's pitch: the option's index, or their own words.
+export type TourPick = number | string
 
 // What the story needs of the backend (see `tour/story.ts`): the workspace as it is now, a new
 // terminal of the demo's numbering, the agents' messages and the Inbox where the demo has them,
@@ -123,8 +120,8 @@ export type TourStage = {
 
 export type DemoTour = Tour & {
   // Makes the next start fail, as the debug panel or a spec's `&tourStart=fails` asks: as a
-  // folder of the person's own does, or (`unlisted`) as Codex not signed in yet does.
-  readonly failNext: (how?: "folder" | "unlisted") => void
+  // folder of the person's own does, or (`tickets`) as Nova's model service with no free ticket left does.
+  readonly failNext: (how?: "folder" | "tickets") => void
   // The terminals whose agent was rung the start line, oldest first.
   readonly briefed: Store<readonly string[]>
   // The terminals whose agent was nudged, oldest first.
@@ -135,12 +132,14 @@ export type DemoTour = Tour & {
   readonly goQuiet: (quiet?: boolean) => void
   // Answers the screen an agent waits at.
   readonly answer: () => void
-  // Follows another set of connected agents and workspace: the debug demo's, which runs the
-  // tour on the panel's agents and reuses the inner demo's tour (and so its player).
-  readonly follow: (
-    agents: Store<readonly AgentConnection[]>,
-    workspace: () => Workspace | undefined,
-  ) => void
+  // Follows another workspace: the debug demo's, which reuses the inner demo's tour (and so
+  // its player).
+  readonly follow: (workspace: () => Workspace | undefined) => void
+  // Puts Nova, the tour's agent, in any state at once, as the debug panel asks.
+  readonly showAgent: (state: NovaFetchState) => void
+  // Pi isn't in place as the demo opens, as `&tourPi=` asks: `download` plays a download as Nova
+  // switched on does, `fails` has it fail (its retry, Nova switched on again, plays it).
+  readonly startWithout: (how: "download" | "fails") => void
   // What a spec asks of the address: `patienceMs` is what the UI waits before nudging, and
   // `screenMs` answers a held screen on its own after that long.
   readonly configure: (options: { patienceMs?: number; screenMs?: number; story?: boolean }) => void
@@ -151,22 +150,22 @@ export type DemoTour = Tour & {
   readonly askPermission: (ask?: boolean) => void
   // The next run's lead opens its team only once nudged again after it described itself.
   readonly goQuietTeam: (quiet?: boolean) => void
-  // The next run's modeller does nothing until nudged.
-  readonly goQuietModeller: (quiet?: boolean) => void
-  // The next run's modeller asks the person a question of its own, and waits for it.
+  // The next run's first teammate does nothing until nudged.
+  readonly goQuietMate: (quiet?: boolean) => void
+  // The next run's World asks the person a question of its own, and waits for it.
   readonly goMateAsks: (asks?: boolean) => void
   // The next run's lead's program ends once it has bound, its shell back.
   readonly goShell: (shell?: boolean) => void
-  // The running lead's program ends, its shell back at the prompt: "It didn't start.".
+  // The running lead's program ends, its shell back at the prompt: "What? It didn't even start.".
   readonly exitToShell: () => void
   readonly shelled: (listener: () => void) => () => void
   // The next run has no page, as on a computer with neither Node nor Python.
   readonly goNoPage: (none?: boolean) => void
-  // Answers the lead's sheet as the person would: the first options where none is given.
+  // Answers the lead's pitch as the person would: the first game where none is given.
   // Nothing while none waits.
-  readonly answerSheet: (answer?: Partial<TourSheetAnswer>) => void
-  readonly sheet: (listener: (answer: TourSheetAnswer) => void) => () => void
-  // Answers the modeller's own question as the person would, by its option or in their own
+  readonly answerSheet: (pick?: TourPick) => void
+  readonly sheet: (listener: (pick: TourPick) => void) => () => void
+  // Answers World's own question as the person would, by its option or in their own
   // words: nothing while none waits.
   readonly answerMate: (answer?: number | string) => void
   readonly mate: (listener: (answer: number | string) => void) => () => void
@@ -191,6 +190,9 @@ const declined: TourApprover = () => Promise.resolve(false)
 
 const tours = new WeakSet<Tour>()
 
+// What the runner's tour says while Nova is switched off, as its launcher does.
+const turnOnLine = "Turn on Nova in Preferences > Experimental."
+
 // Whether a backend's tour is the demo's, which the debug panel and specs can drive.
 export const isDemoTour = (tour: Tour | undefined): tour is DemoTour =>
   tour !== undefined && tours.has(tour)
@@ -198,12 +200,27 @@ export const isDemoTour = (tour: Tour | undefined): tour is DemoTour =>
 // The demo's tour: readies a run as the runner does, with nothing to empty, answering the
 // projects open at its folder as removed (the UI removes them from the workspace).
 export const demoTour = (
-  initialAgents: Store<readonly AgentConnection[]>,
   initialWorkspace: () => Workspace | undefined,
+  // Nova, which the tour runs on and is offered with: the backend's own switch.
+  pi: DemoNova = createDemoNova(),
 ): DemoTour => {
-  let agents = initialAgents
+  // Switched on and in place unless a spec or the panel says otherwise; a download plays as the
+  // runner's does, and `prepare` waits for it.
+  pi.show(true, { state: "ready" })
+  const inPlace = (): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const check = (): void => {
+        const found = pi.fetch.getSnapshot()
+        if (found.state !== "ready" && found.state !== "failed") return
+        stop()
+        if (found.state === "ready") resolve()
+        else reject(new Error(found.error ?? "Pi's download failed."))
+      }
+      const stop = pi.fetch.subscribe(check)
+      check()
+    })
   let workspace = initialWorkspace
-  let failing: "folder" | "unlisted" | undefined
+  let failing: "folder" | "tickets" | undefined
   let keepFails = false
   const briefed = createStore<readonly string[]>([])
   const nudged = createStore<readonly string[]>([])
@@ -212,9 +229,9 @@ export const demoTour = (
   let story = true
   let approver: TourApprover = declined
   // The story's events, which its lead hears: the stop, or an answer to a held screen; and the
-  // person's answers to the lead's sheet and the modeller's question.
+  // person's answers to the lead's pitch and World's question.
   const events = new Set<(event: "stop" | "answer" | "shell") => void>()
-  const sheets = new Set<(answer: TourSheetAnswer) => void>()
+  const sheets = new Set<(pick: TourPick) => void>()
   const mates = new Set<(answer: number | string) => void>()
   const hear = (listener: (event: "stop" | "answer" | "shell") => void) => {
     events.add(listener)
@@ -235,9 +252,25 @@ export const demoTour = (
     answer: () => {
       events.forEach((each) => each("answer"))
     },
-    follow: (nextAgents, nextWorkspace) => {
-      agents = nextAgents
+    follow: (nextWorkspace) => {
       workspace = nextWorkspace
+    },
+    agent: pi.fetch,
+    showAgent: (state) => pi.show(true, state),
+    startWithout: (how) => {
+      if (how === "download") {
+        pi.show(true, { state: "off" })
+        return pi.set(true)
+      }
+      pi.show(true, { state: "downloading", received: 19_000_000, size: 58_977_130 })
+      setTimeout(
+        () =>
+          pi.show(true, {
+            state: "failed",
+            error: "Couldn't reach github.com. Check your connection.",
+          }),
+        400,
+      )
     },
     story: () => story,
     askPermission: (ask = true) => {
@@ -246,8 +279,8 @@ export const demoTour = (
     goQuietTeam: (quiet = true) => {
       plan = { ...plan, quietTeam: quiet }
     },
-    goQuietModeller: (quiet = true) => {
-      plan = { ...plan, quietModeller: quiet }
+    goQuietMate: (quiet = true) => {
+      plan = { ...plan, quietMate: quiet }
     },
     goMateAsks: (asks = true) => {
       plan = { ...plan, mateAsks: asks }
@@ -260,8 +293,7 @@ export const demoTour = (
     },
     exitToShell: () => events.forEach((each) => each("shell")),
     shelled: (listener) => hear((event) => event === "shell" && listener()),
-    answerSheet: (answer = {}) =>
-      sheets.forEach((each) => each({ world: answer.world ?? 0, kind: answer.kind ?? 0 })),
+    answerSheet: (pick = 0) => sheets.forEach((each) => each(pick)),
     sheet: (listener) => {
       sheets.add(listener)
       return () => void sheets.delete(listener)
@@ -296,17 +328,24 @@ export const demoTour = (
     answered: (listener) => {
       return hear((event) => event === "answer" && listener())
     },
-    prepare: async (agent) => {
+    prepare: async () => {
       const fails = failing
       failing = undefined
       const { demoRun, demoRefusal } = await loadRuns()
-      if (fails) throw demoRefusal(fails, agent)
-      const connected = agents.getSnapshot().some((each) => each.agent === agent && each.connected)
-      if (!connected) throw new Error("Novadeck isn't connected to it, so the tour can't start.")
+      if (fails) throw demoRefusal(fails)
+      // As the runner's does, it refuses while Nova is off, and waits for Pi to be in place,
+      // saying why where it isn't.
+      if (!pi.enabled.getSnapshot()) throw new Error(turnOnLine)
+      await inPlace()
       const removed = (workspace()?.projects ?? [])
         .filter((project) => project.directory === demoTourFolder)
         .map((project) => project.id)
-      return { ...demoRun(agent), directory: demoTourFolder, removed, page: plan.noPage !== true }
+      return {
+        ...demoRun("pi"),
+        directory: demoTourFolder,
+        removed,
+        page: plan.noPage !== true,
+      }
     },
     brief: (terminalId) => {
       briefed.update((ids) => [...ids, terminalId])
@@ -329,7 +368,14 @@ export const demoTour = (
 // The harness a tour terminal's command starts, which names its agent.
 export const tourHarness = (command: string): AgentName | undefined => {
   const program = command.trim().split(/\s+/)[0]
-  return program === "claude" || program === "codex" || program === "agy" ? program : undefined
+  if (program === "novadeck-nova") return "pi"
+  return program === "claude" ||
+    program === "codex" ||
+    program === "agy" ||
+    program === "opencode" ||
+    program === "pi"
+    ? program
+    : undefined
 }
 
 // The demo's approval dialog for the tour where the backend has none of its own: the lead's
@@ -387,9 +433,9 @@ export const withTourAgent = (
   let latest: Workspace | undefined
   // The demo's tour, on its own agents, joins here, not in every demo: the website's visitor
   // demo, which offers no tour, carries none of it.
-  const tour = isDemoTour(backend.tour)
-    ? backend.tour
-    : demoTour(backend.agents?.state ?? createStore<readonly AgentConnection[]>([]), () => latest)
+  // The tour runs on the backend's Nova, the switch it is offered with.
+  const nova = isDemoNova(backend.nova) ? backend.nova : createDemoNova()
+  const tour = isDemoTour(backend.tour) ? backend.tour : demoTour(() => latest, nova)
   const own = backend.approvals ? undefined : tourApprovals()
   if (own) tour.approver(own.ask)
   let sink: Parameters<NonNullable<Backend["start"]>>[0] | undefined
@@ -626,6 +672,7 @@ export const withTourAgent = (
   }
   return {
     ...backend,
+    nova,
     tour,
     messages,
     ...(backend.files || offerFiles ? { files } : {}),

@@ -54,7 +54,7 @@ export type RepositoryFacts = {
 }
 
 export type ForgesOptions = {
-  /** The forges switched on, and saving them; nothing runs for a forge that is off. */
+  /** The forges switched on (the runner gives every one), and saving them; nothing runs for one that is off. */
   readonly enabled: () => readonly ForgeName[]
   readonly save: (forges: readonly ForgeName[]) => void
   /** The repositories of the worktrees Novadeck tracks. */
@@ -76,6 +76,8 @@ export type ForgesOptions = {
   readonly remote?: (commonDir: string) => Promise<string | undefined>
   readonly platform?: NodeJS.Platform
   readonly now?: () => number
+  /** Told when a watched pull request of a repository turned merged since the last look. */
+  readonly merged?: (commonDir: string) => void
   /** How often a repository is looked up at most. */
   readonly every?: number
   /** How often the repositories are checked for being due, while the service runs. */
@@ -101,7 +103,7 @@ type Look = {
 const order = forgeName.options
 
 /**
- * The forges the person switched on: each tracked repository's branches asked of its forge's
+ * The forges switched on (every one, as the runner has them): each tracked repository's branches asked of its forge's
  * API, with a token the forge's own signed-in tool gives, while the works are watched. What is
  * found is kept in memory (`pullRequest`); nothing of a token is stored or logged.
  */
@@ -154,6 +156,16 @@ export class Forges {
     this.find = options.find ?? ((program) => findProgram(program, { env: options.environment() }))
     this.now = options.now ?? Date.now
     this.every = options.every ?? lookEveryMs
+  }
+
+  private merged(commonDir: string): void {
+    try {
+      this.options.merged?.(commonDir)
+    } catch (error) {
+      log.warn("forges.merged-failed", "Novadeck could not follow a merged pull request", {
+        err: error,
+      })
+    }
   }
 
   /** Starts looking at the repositories every `tickMs` (5 s by default). */
@@ -222,9 +234,10 @@ export class Forges {
     const now = this.options.enabled()
     const next = order.filter((each) => (each === name ? enabled : now.includes(each)))
     this.options.save(next)
-    // Switched as it already was, what it found stands.
-    if (now.includes(name) !== enabled) this.forget(name)
-    if (enabled) void this.tick()
+    // An older client can ask to turn an always-on forge off; what it found stands.
+    const on = this.options.enabled().includes(name)
+    if (now.includes(name) !== on) this.forget(name)
+    if (on && enabled) void this.tick()
     return (await this.list()).find((each) => each.forge === name)!
   }
 
@@ -385,6 +398,7 @@ export class Forges {
     look.fetchedAt = repository.fetchedAt
     look.branches = signature
     if (!isProblem(found)) {
+      const was = look.requests
       look.requests = found
       look.failures = 0
       look.blockedUntil = 0
@@ -397,6 +411,16 @@ export class Forges {
       else if (look.quick?.standing !== standing) look.quick = { since: at, standing }
       const quick = running && at - (look.quick?.since ?? at) < quickLookForMs
       look.nextAt = at + (quick ? Math.min(this.every, lookWhileRunningMs) : this.every)
+      // A pull request seen open (or draft) that is merged now: main has moved on its origin.
+      if (
+        [...found].some(
+          ([branch, pull]) =>
+            pull.state === "merged" &&
+            was.get(branch)?.state !== undefined &&
+            was.get(branch)?.state !== "merged",
+        )
+      )
+        this.merged(repository.commonDir)
       return
     }
     // What was found before stands: it is never told "no pull request" for a failed lookup.

@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { harnesses } from "../harnesses/registry.js"
 import { setups } from "./agents/index.js"
 import { describe, e2e, expect, supported, type E2E } from "./fixture.js"
-import { losesLineBreakKeys } from "./known-gaps.js"
+import { losesLineBreakKeys, pastedLineBreak } from "./known-gaps.js"
 import { asked, gate, record, text as allOf, tool, type Call, type Rule } from "./model/script.js"
 import { delivered, own, replies, result, start, through, turn, unrung } from "./scenarios.js"
 
@@ -30,6 +30,10 @@ const parameters = (call: Call, name: string, reading: boolean): unknown => {
           : [item]
     })
     .map(record)
+    // A chat completions tool keeps its name and schema under `function` (pi's).
+    .map((item) =>
+      typeof item.function === "object" && item.function ? record(item.function) : item,
+    )
     .find((item) => item.name === name || item.name === "ask")
   return offered?.parameters ?? offered?.input_schema ?? offered?.parametersJsonSchema
 }
@@ -348,8 +352,15 @@ for (const setup of setups) {
       e2e: run,
     }) => {
       const finishing = gate()
-      run.model.use(asksAndWorksOn(run, finishing))
+      run.model.use(replies("Warm up", "Warmed up."), asksAndWorksOn(run, finishing))
       const terminal = await start(run, setup)
+      // opencode alone: on a loaded Windows runner its first prompt's hook fired 3.8 s after the
+      // Enter, past the window a person's Enter and its hook must fall in (`submitWindowMs`;
+      // CI run 45640041853, while the runner was blocked for 3 s), and Novadeck then doesn't know the
+      // box is empty: the turn's Stop goes on with the reply as context, not the line this test is
+      // for. Its session was bound by then, so it isn't the bind race. A second prompt falls in the
+      // window. The other harnesses keep the first-turn case.
+      if (setup.agent === "opencode") await turn(terminal, "Warm up", "Warmed up.")
       const calls = run.model.mark()
       await terminal.submit("Ask and work on")
       await run.model.waitFor(
@@ -428,9 +439,22 @@ for (const setup of setups) {
         await sleep(1_200)
         const write = (data: string) =>
           run.deck.terminals.write({ terminalId: terminal.id, data }, "e2e")
-        if (losesLineBreakKeys(setup))
-          write(`\x1b[200~MY UNFINISHED DRAFT${"\n".repeat(lines)}\x1b[201~`)
-        else {
+        if (losesLineBreakKeys(setup)) {
+          const lineBreak = pastedLineBreak(setup)
+          const draft = `MY UNFINISHED DRAFT${lineBreak.repeat(lines)}`
+          // One paste, where the box shows it whole. Where so long a paste shows as a mark and
+          // not its words (pi: more than 10 lines, `[paste #1 +13 lines]`), the words and the
+          // line breaks go in pastes short enough to show whole, as typing them would.
+          if (!harnesses[setup.agent].box.collapses(draft)) write(`\x1b[200~${draft}\x1b[201~`)
+          else {
+            write("\x1b[200~MY UNFINISHED DRAFT\x1b[201~")
+            for (let line = 0; line < lines; line += 5) {
+              // eslint-disable-next-line no-await-in-loop -- One paste after another.
+              await sleep(300)
+              write(`\x1b[200~${lineBreak.repeat(Math.min(5, lines - line))}\x1b[201~`)
+            }
+          }
+        } else {
           write("MY UNFINISHED DRAFT")
           await sleep(300)
           for (let line = 0; line < lines; line += 1) {

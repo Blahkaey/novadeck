@@ -20,7 +20,7 @@ import {
   savedSessions,
   visit,
 } from "../support/sessions"
-import { visibilityToggle } from "../support/terminals"
+import { pressTabAction, visibilityToggle } from "../support/terminals"
 import {
   chooseTerminalsView,
   chooseView,
@@ -54,6 +54,9 @@ const closedList = (within: Locator): Locator =>
   within.getByRole("list", { name: "Closed terminals" })
 const closedRows = (within: Locator): Locator =>
   closedList(within).getByRole("button", { name: /^Restore / })
+// A closed terminal's row as it stands at rest: its Restore comes in only under the pointer.
+const closedRowSelects = (within: Locator): Locator =>
+  closedList(within).getByRole("button", { name: /^Select / })
 // A window's row in the Terminals list.
 const windowRow = (name: string): Locator => terminalTab(name)
 const hasFocusIn = (locator: Locator): boolean =>
@@ -264,7 +267,7 @@ describe("a sidebar panel in a window", () => {
 
       // Hidden from Grid while another terminal is selected, it shows again.
       await terminalTab(other).click()
-      await visibilityToggle("Notes", "Hide").click()
+      await pressTabAction(visibilityToggle("Notes", "Hide"))
       await expect.element(panelWindow("Notes")).not.toBeInTheDocument()
 
       await sidebarPanel("Notes").click()
@@ -376,7 +379,7 @@ describe("a sidebar panel in a window", () => {
       expect(list().scrollHeight).toBeGreaterThan(list().clientHeight)
       const before = await settled(() => boxOf(window))
 
-      await scrollOver(closedRows(window).first(), 240)
+      await scrollOver(closedRowSelects(window).first(), 240)
 
       await expect.poll(() => list().scrollTop).toBeGreaterThan(0)
       // Neither panned nor zoomed: the window is where it was, as big.
@@ -552,16 +555,6 @@ describe("a sidebar panel in a window", () => {
   })
 
   context("for Worktrees", () => {
-    // Agent worktrees, which bring the panel, are turned on and off in Preferences' Experimental
-    // tab, which an app with updates has (`?update=ready`, a stable launch, has them off).
-    const agentWorktrees = async (): Promise<void> => {
-      await openPreferencesOn("About")
-      await preferencesDialog().getByRole("switch", { name: "Experimental" }).click()
-      await preferencesDialog().getByRole("tab", { name: "Experimental" }).click()
-      await preferencesDialog().getByRole("switch", { name: "Agent worktrees" }).click()
-      await closePreferences()
-    }
-
     it("opens in a window and returns to the sidebar", async () => {
       await openWorkspace(agents)
 
@@ -576,14 +569,13 @@ describe("a sidebar panel in a window", () => {
     })
 
     it("closes its window as agent worktrees turn off", async () => {
-      await openWorkspace("/?update=ready")
-      await agentWorktrees()
+      await openWorkspace()
       await detachPanel("Worktrees")
       await sidebarPanel("Inbox").click()
 
-      // Experimental off turns agent worktrees off with it.
-      await openPreferencesOn("About")
-      await preferencesDialog().getByRole("switch", { name: "Experimental" }).click()
+      // Agent worktrees, which bring the panel, turn off on Preferences' Agents page.
+      await openPreferencesOn("Agents")
+      await preferencesDialog().getByRole("switch", { name: "Agent worktrees" }).click()
       // Preferences stays open as the window goes.
       await expect.element(panelWindow("Worktrees")).not.toBeInTheDocument()
       await closePreferences()

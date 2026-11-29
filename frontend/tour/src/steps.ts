@@ -1,10 +1,9 @@
-import type { AgentName } from "@novadeck/core/harnesses"
 import type { ViewMode } from "@novadeck/core/types"
 
 import type { LeadState, PaneTab, TourRole, TourSignals } from "./signals"
 
 // What the tour marks on the page (`anchors.ts`): the window of a role, or its companion pane
-// (its tabs: the page, the model, the changes, the image, Messages), the terminal the coach
+// (its tabs: the page, the model, Messages), the terminal the coach
 // names, the teammates' windows, the approval dialog's button, the Inbox row waiting on the
 // person, the answers of the request sheet open now, the Files panel, and the sidebar rail's
 // buttons that open the Inbox and Files.
@@ -39,30 +38,34 @@ export type Coach = {
   readonly tab?: PaneTab
   readonly line: string
   readonly note?: string
-  // Whether the press that opens its subject (the first of its `click` targets marked, while the
-  // subject isn't there to mark) counts as the person's touch, as opening a sidebar panel does:
-  // what they'd press in it next (a file) would take them away from the story.
+  // Whether its subject being on screen counts as the person's touch, however it came (they
+  // opened a sidebar panel by its rail button, a key, or had it open already): what they'd press
+  // in it next (a file) would take them away from the story.
   readonly opened?: true
+  // What the box says instead of `line` while the step's subject (the first of its `click`
+  // targets) isn't on screen yet and the person can bring it there: by what opens it, marked, or
+  // the box's own button. The line is the beat, said only once its subject is in front of them;
+  // without a cue, the line is said wherever any of its targets is marked.
+  readonly cue?: { readonly line: string; readonly note?: string }
   // Whether its box may lie over windows. A box keeps clear of every window where any free
   // space fits it; one whose step turns the person's eyes away from the windows (to the Inbox,
   // a question's sheet, the approval) goes beside what it marks instead, over them if need be.
   readonly overWindows?: boolean
 }
 
-// What the tour moves as a step begins, never again: the view, a role's terminal brought into
-// view for a look and selected (`travel`: in Canvas the camera moves only where its window isn't
-// on screen at a size to read, out to every window first and then in to it; the lead's where
-// none is named), every window framed (Canvas). A move naming a role waits until that role is
-// found. The tour opens no sidebar panel of its own: it marks the rail's button for the person.
+// What the caption box's button moves, as the person presses it: never the tour on its own, which
+// opens, pans and zooms nothing. The view, a role's terminal brought into view for a look and
+// selected (`travel`: in Canvas the camera moves only where its window isn't on screen at a size
+// to read, out to every window first and then in to it; the lead's where none is named), every
+// window framed (Canvas). A move naming a role is made only once that role is found. No sidebar
+// panel either: the tour marks the rail's button for the person.
 export type TourMove =
   | { readonly kind: "view"; readonly view: ViewMode }
   | { readonly kind: "travel"; readonly role?: TourRole }
   | { readonly kind: "fit-all" }
 
-// The tab a step opens in a role's companion pane: what an agent showed (a page, a model, its
-// changes, an image) or its Messages. An item waits on a pane until its terminal is selected,
-// so the step brings the terminal into view and opens the tab, the tab as soon as the item is
-// there.
+// The tab of a role's companion pane the caption box's button opens, beside its moves: what an
+// agent showed (a page, a model, its changes, an image) or its Messages, once the item is there.
 export type TourTab = {
   readonly role: TourRole
   readonly tab: PaneTab
@@ -75,23 +78,28 @@ export type TourWait = "nudge" | "patient"
 
 // What a run remembers across its signals: whether the lead's sheet was seen waiting, so its
 // going away is the person's answer.
-export type TourMemory = { readonly asked: boolean }
+export type TourMemory = { readonly asked: boolean; readonly steered: boolean }
 
-// A step of the tour's story: its act, what it moves as it begins, what it says while it waits,
-// the signal that ends it, and how it waits (which may change once the run has seen something).
+// A step of the tour's story: its act, what its caption box's button brings into view, what it
+// says while it waits, the signal that ends it, and how it waits (which may change once the run
+// has seen something).
 export type TourStep = {
   readonly id: string
   readonly act: TourAct
-  readonly enter: readonly TourMove[]
-  // The pane tab it opens, once the item is there.
+  // What the box's button moves, as the person presses it; none, no button (but where what the
+  // step marks is out of sight: "Show me" then brings it back).
+  readonly show: readonly TourMove[]
+  // The pane tab the button opens too, once the item is there.
   readonly open?: TourTab
-  // Every window is framed (Canvas) as the team grows while the step is on, only where a
-  // teammate's window landed out of sight: the camera goes out, never across.
-  readonly frameTeam?: boolean
+  // Whether what the step is about is there to see yet: until it is (the agent hasn't shown it,
+  // or hired anyone), the step says nothing, so no beat comes before its subject. Always, where
+  // none is given.
+  readonly ready?: (signals: TourSignals) => boolean
   // Once done, the step waits for the person to touch its subject (the first of its coach's
   // `click` targets: a click or a focus in it, as spinning a model or clicking into a page),
   // however long they take, before the run moves on; its hold (`holdMs`), where it has one,
-  // counts from that touch.
+  // counts from that touch, or from its line's caption showing where that comes later (a cue
+  // said until then).
   readonly person?: true
   // How long the step's caption stays on screen once done, for the person to look at what it
   // shows, before the run moves on: counted from when the caption is shown.
@@ -99,11 +107,18 @@ export type TourStep = {
   // How long the step waits at most, from when it began, before the run moves on all the same:
   // for a step that waits on agents at work, which no nudge counts.
   readonly capMs?: number
+  // Whether the step's subject will never come, so the run moves on at once, as at its cap: for a
+  // beat the agents may leave out. For one that waits on the person (`person`), also while it is
+  // done and they haven't touched it yet: a later beat that has come since takes its place.
+  readonly skip?: (signals: TourSignals) => boolean
   readonly coach: Coach
   readonly done: (signals: TourSignals, memory: TourMemory) => boolean
   readonly wait: TourWait | ((memory: TourMemory, signals: TourSignals) => TourWait)
   // Whom the step waits on, and so whom its nudge rings: the lead where none is named.
   readonly nudges?: TourRole | ((signals: TourSignals) => TourRole)
+  // Whether the step is about a teammate's question in the Inbox: its own coach then speaks while
+  // one waits, in place of the general one (`questionCoach`).
+  readonly asks?: true
 }
 
 export const waitOf = (step: TourStep, memory: TourMemory, signals: TourSignals): TourWait =>
@@ -113,37 +128,39 @@ export const nudgeOf = (step: TourStep, signals: TourSignals): TourRole =>
   typeof step.nudges === "function" ? step.nudges(signals) : (step.nudges ?? "lead")
 
 // How long a step that's done in moments keeps its caption box on screen, counted from when the
-// box shows, so it is there long enough to read: for a step the agents end, which has nothing for
-// the person to do.
-const lineMs = 3_000
+// box shows, so it is there long enough to read and for Nyx to say it (her `start` take runs about
+// 3.5 s): for a step the agents end, which has nothing for the person to do.
+const lineMs = 4_000
 
-// Act 1: in Canvas, a terminal opens and the person's own agent starts there, with its brief,
+// Act 1: in Canvas, a terminal opens and the tour's Pi agent starts there, with its brief,
 // and describes itself as the tour's lead.
 export const startStep: TourStep = {
   id: "start",
   act: 1,
-  enter: [{ kind: "view", view: "canvas" }, { kind: "travel" }],
+  // No button: the run began on its window, in Canvas, as the person started it, the one window
+  // there ("Show me", once it's out of sight, travels back to it all the same).
+  show: [],
   // A lead that names itself at once is done before its caption shows: it holds, so the first
   // beat is read.
   holdMs: lineMs,
-  coach: { look: "lead", line: "That's your agent. It runs this job." },
+  coach: { look: "lead", line: "That's your agent. It does the work. I talk." },
   // It describes itself, as its brief asks; or, where a cheap model skips that, its first turn
   // ends.
   done: ({ lead }) => lead.kind === "agent" && (lead.named || lead.answered),
   wait: "nudge",
 }
 
-// Act 2: the lead asks the person, in the Inbox, what game to build: one sheet of two
-// questions, the world and the kind. It waits on the agent until the sheet shows, then on the
-// person, as long as they take: they open the Inbox (its button marked), its row, and answer.
+// Act 2: the lead asks the person, in the Inbox, what game to build: three pitches to pick from,
+// or their own words. It waits on the agent until the question shows, then on the person, as long
+// as they take: they open the Inbox (its button marked), its row, and answer.
 export const askStep: TourStep = {
   id: "ask",
   act: 2,
-  enter: [],
+  show: [],
   coach: {
     click: ["answers", "asking-row", "inbox-button"],
-    line: "Your call. What game?",
-    note: "Open your Inbox: pick a world and a kind, or write your own.",
+    line: "Your call. What game? Make it a good one.",
+    note: "Open your Inbox: pick a game, or write your own.",
     overWindows: true,
   },
   done: ({ sheet }, { asked }) => sheet.answered || (asked && !sheet.asking),
@@ -158,10 +175,10 @@ export const askStep: TourStep = {
 export const runStep: TourStep = {
   id: "run",
   act: 2,
-  enter: [],
+  show: [],
   coach: {
     click: ["approve"],
-    line: "It wants to run the game. Fine. Say yes.",
+    line: "It wants to run the game. The yes is yours.",
     note: "An agent asks before its command runs in a new terminal.",
     overWindows: true,
   },
@@ -169,114 +186,268 @@ export const runStep: TourStep = {
   wait: (_, { approving }) => (approving ? "patient" : "nudge"),
 }
 
-// Act 3: allowed, the lead shows the game's page in its pane, a blank start the team fills in.
-// It is on screen while the lead writes its teammates' tasks, and waits for the person to click
-// into it.
+// Act 3: the lead opens its teammates, which come up on the canvas, wired to it, and name
+// themselves. Silent until the first is there; where they landed out of sight, the box's button
+// frames every window. Done once every one that came up has named itself, as the lead opens them
+// one after another, and then it waits for the person to click one.
+export const teamStep: TourStep = {
+  id: "team",
+  act: 3,
+  show: [{ kind: "fit-all" }],
+  ready: ({ team }) => team.count > 0,
+  person: true,
+  coach: {
+    click: ["team"],
+    cue: {
+      line: "New agents just opened. Take a look.",
+      note: "They're off screen: the eye shows them.",
+    },
+    line: "It hired its own team. One agent per part.",
+    note: "Click one.",
+  },
+  done: ({ team, lead }) =>
+    team.count > 0 &&
+    team.named >= team.count &&
+    (team.count >= 3 || (lead.kind === "agent" && !lead.working)),
+  wait: "nudge",
+}
+
+// Still act 3: allowed, the lead shows the game's page in its pane, which opens on the kit's
+// showcase, a start the team changes. Silent until the page is there; then, until the person has
+// it on screen, it says so; it waits for them to click into it.
 export const pageStep: TourStep = {
   id: "page",
   act: 3,
-  enter: [{ kind: "travel" }],
+  show: [{ kind: "travel" }],
   open: { role: "lead", tab: "page" },
+  ready: ({ shown }) => shown.page !== null,
   person: true,
   coach: {
     click: ["lead-pane", "lead"],
     tab: "page",
-    line: "The game. Live. Empty, for now.",
+    cue: { line: "Your game's running. Go look.", note: "Open it: the eye, or its window." },
+    line: "Just the kit's showcase for now. Your game replaces it.",
     note: "Click into it.",
   },
   done: ({ shown }) => shown.page !== null,
   wait: "nudge",
 }
 
-// Still act 3: the lead opens its two teammates, which come up on the canvas, wired to it, and
-// name themselves; the camera pulls back only where one lands out of sight. Once both are there,
-// it waits for the person to click one.
-export const teamStep: TourStep = {
-  id: "team",
+// Still act 3: a teammate wrote to another teammate, not to the lead, about what it exports or
+// needs. Silent until one has; the box's button opens the sender's Messages, where the lines are.
+export const talkStep: TourStep = {
+  id: "talk",
   act: 3,
-  enter: [],
-  frameTeam: true,
-  person: true,
-  coach: { click: ["team"], line: "Look. It hired its own help.", note: "Click one." },
-  done: ({ team }) => team.count >= 2 && team.named >= 2,
-  wait: "nudge",
-}
-
-// Still act 3: the modeller's first model, in 3D in its pane, for the person to spin.
-export const shapeStep: TourStep = {
-  id: "shape",
-  act: 3,
-  enter: [{ kind: "travel", role: "modeller" }],
-  open: { role: "modeller", tab: "model" },
+  show: [{ kind: "travel", role: "talker" }],
+  open: { role: "talker", tab: "messages" },
+  ready: ({ roles }) => roles.talker !== undefined,
   person: true,
   coach: {
-    click: ["modeller-pane", "modeller"],
-    tab: "model",
-    line: "A model. From scratch. Go on, spin it.",
-    note: "Drag it.",
+    click: ["talker-pane", "talker"],
+    tab: "messages",
+    cue: {
+      line: "They're talking. Go listen.",
+      note: "Open its Messages: the eye, or its window.",
+    },
+    line: "They're talking to each other. No meeting needed.",
+    note: "Click a thread to read it.",
   },
-  done: ({ shown }) => shown.model !== null,
+  done: ({ roles }) => roles.talker !== undefined,
   wait: "nudge",
-  nudges: "modeller",
+  nudges: "mate",
 }
 
-// Still act 3: the agents write in their own worktrees, and the Files panel shows each blink:
-// the person opens it (its rail button marked), which is all the step asks. Done once the models and the
-// game have each been changed.
+// Still act 3: a teammate's question to the person arrives in the Inbox while the others carry on:
+// the windows show who is at work and who waits on you. Silent until it does; done once none
+// waits, or where every teammate's first version is in without a question (they ask while they
+// build it), as the team's polish waits on the person's say, which comes after this step.
+export const mateAskStep: TourStep = {
+  id: "mate-ask",
+  act: 3,
+  show: [{ kind: "fit-all" }],
+  ready: ({ askingRow }) => askingRow !== null,
+  asks: true,
+  coach: {
+    look: "team",
+    click: ["answers", "asking-row", "inbox-button"],
+    line: "One of them waits on you. The rest keep working.",
+    note: "Answer it in the Inbox, or dismiss it and it decides itself.",
+    overWindows: true,
+  },
+  done: ({ team, askingRow }) =>
+    askingRow === null && (team.asked || (team.count > 0 && team.firstIn >= team.count)),
+  wait: "nudge",
+  nudges: "mate",
+}
+
+// Still act 3: the teammates write in their own worktrees, and the Files panel shows each blink.
+// Silent until one's work has changed a file. Until the person has the panel open (its rail
+// button marked), the box asks them to open it; the line about the blinks comes only with the
+// panel on screen, which is all the step asks, and holds a moment from then. Like the beats
+// around it it waits for the person, unless the team has polished meanwhile (the blinks are over)
+// or finished its first versions without writing a file.
 export const filesStep: TourStep = {
   id: "files",
   act: 3,
-  enter: [],
+  show: [],
+  ready: ({ team }) => team.written,
   person: true,
+  holdMs: 5_000,
   coach: {
     click: ["files", "files-button"],
     opened: true,
-    line: "Every blink? An agent. Writing.",
-    note: "Open Files on the left.",
+    cue: { line: "Open your Files. I'll wait.", note: "On the left. See what they're writing." },
+    line: "See the files blink? That's an agent, writing.",
   },
-  done: ({ changed }) => changed.models && changed.game,
+  done: ({ team }) => team.written,
+  skip: ({ team }) =>
+    team.polished > 0 ||
+    (team.worksKnown && !team.written && team.count > 0 && team.firstIn >= team.count),
   wait: "nudge",
-  // The modeller is the one writing, until the models are changed; then the builder is.
-  nudges: ({ changed }) => (changed.models ? "builder" : "modeller"),
+  nudges: "mate",
 }
 
-// Still act 3: the builder's pane, with the diff it shows of the game it wrote.
+// Still act 3: the maker's first model, in 3D in its pane, for the person to spin: silent until
+// it's there.
+export const shapeStep: TourStep = {
+  id: "shape",
+  act: 3,
+  show: [{ kind: "travel", role: "maker" }],
+  open: { role: "maker", tab: "model" },
+  ready: ({ shown }) => shown.model !== null,
+  person: true,
+  coach: {
+    click: ["maker-pane", "maker"],
+    tab: "model",
+    cue: { line: "Its first model's done. Have a look.", note: "Open it: the eye, or its window." },
+    line: "A model, made from nothing. Go on. Spin it.",
+    note: "Drag it.",
+  },
+  done: ({ shown }) => shown.model !== null,
+  // A team that builds its characters in code shows no model: once every teammate's first
+  // version is in with none shown, none is coming, and the story goes on without the beat.
+  skip: ({ shown, team }) => shown.model === null && team.count > 0 && team.firstIn >= team.count,
+  wait: "nudge",
+  nudges: "mate",
+}
+
+// Still act 3: the first versions land, and the lead's page changes under the person's eyes.
+// Silent until a teammate has told the lead its first version is in; the page is the subject, its
+// pane or the lead's window marked where it isn't on top, and the beat waits for the person to
+// look, unless the lead's next question has come meanwhile, which takes its place.
+export const firstStep: TourStep = {
+  id: "first",
+  act: 3,
+  show: [{ kind: "travel" }],
+  open: { role: "lead", tab: "page" },
+  ready: ({ team }) => team.firstIn > 0,
+  person: true,
+  holdMs: 5_000,
+  coach: {
+    click: ["lead-pane", "lead"],
+    tab: "page",
+    line: "First versions are in. Watch your page change.",
+  },
+  done: ({ team }) => team.firstIn > 0,
+  skip: ({ steer, team }) => steer.asking || steer.answered || team.polished > 0,
+  wait: "nudge",
+  nudges: "mate",
+}
+
+// Still act 3: the changes a teammate wrote, in its pane, for the person to read: the writer's
+// (the first teammate whose work has changed a file). Silent until its changes are on its bar;
+// the beat waits for the person to look, unless the team has polished meanwhile or finished its
+// first versions with none to read.
 export const diffStep: TourStep = {
   id: "diff",
   act: 3,
-  enter: [{ kind: "travel", role: "builder" }],
-  open: { role: "builder", tab: "changes" },
+  show: [{ kind: "travel", role: "writer" }],
+  open: { role: "writer", tab: "changes" },
+  ready: ({ shown }) => shown.changes !== null,
   person: true,
   coach: {
-    click: ["builder-pane", "builder"],
+    click: ["writer-pane", "writer"],
     tab: "changes",
-    line: "What it wrote. Line by line.",
+    cue: { line: "The code's in. Want to read it?", note: "Open it: the eye, or its window." },
+    line: "Every line it wrote. Nothing hidden.",
     note: "Click a file to see its lines.",
   },
   done: ({ shown }) => shown.changes !== null,
+  skip: ({ shown, team }) =>
+    team.polished > 0 ||
+    (team.worksKnown && shown.changes === null && team.count > 0 && team.firstIn >= team.count),
   wait: "nudge",
-  nudges: "builder",
+  nudges: "mate",
+}
+
+// Still act 3, the person's say in what the game becomes: once every first version is in, the
+// lead asks them, in the Inbox, where the game goes next (three directions, or their own words),
+// and the team builds that. It waits on the lead until the question shows, then on the person.
+// A team that finished without the question has nothing left to steer: the beat goes.
+export const steerStep: TourStep = {
+  id: "steer",
+  act: 3,
+  show: [],
+  // Only once a first version is in: a question of the lead's before that (a trouble of its own)
+  // is none of the person's say.
+  ready: ({ steer, team }) => team.firstIn > 0 && (steer.asking || steer.answered),
+  coach: {
+    click: ["answers", "asking-row", "inbox-button"],
+    line: "It plays. Now say what it becomes.",
+    note: "Open your Inbox: pick where it goes, or write your own.",
+    overWindows: true,
+  },
+  // Answered, or gone from the Inbox once seen waiting there (as the sheet is).
+  done: ({ steer, team }, { steered }) =>
+    team.firstIn > 0 && (steer.answered || (steered && !steer.asking)),
+  skip: ({ team }) => team.count > 0 && team.polished >= team.count,
+  // Never while the person decides, nor while a teammate is at work. Quiet, it rings a teammate
+  // whose first version isn't in yet, then the lead, which asks once every one is.
+  wait: (_, { steer, team }) => (steer.asking || team.working ? "patient" : "nudge"),
+  nudges: ({ team }) => (team.firstIn < team.count ? "mate" : "lead"),
+}
+
+// Still act 3: the person's direction lands, as the first teammate says its part of it is built:
+// the page changes again, and the beat waits for the person to look.
+export const polishStep: TourStep = {
+  id: "polish",
+  act: 3,
+  show: [{ kind: "travel" }],
+  open: { role: "lead", tab: "page" },
+  ready: ({ team }) => team.polished > 0,
+  person: true,
+  holdMs: 5_000,
+  coach: {
+    click: ["lead-pane", "lead"],
+    tab: "page",
+    line: "Your call's in. Watch it grow.",
+  },
+  done: ({ team }) => team.polished > 0,
+  wait: "nudge",
+  nudges: "mate",
 }
 
 // Still act 3: the team finishes what it started, its answers to the person's questions taken
 // in; the story ends only then, so the project keeps the whole game. Done once every teammate
-// has reported to the lead and none is at work or waits on the person, and held a moment, as a
-// teammate may take up a new turn right after. A run that never settles ends all the same.
+// has told the lead its part is polished and none is at work or waits on the person, and held a
+// moment, as a teammate may take up a new turn right after. A run that never settles ends all
+// the same: the game is meant to be playable about seven minutes in.
 export const finishStep: TourStep = {
   id: "finish",
   act: 3,
-  enter: [],
+  show: [{ kind: "fit-all" }],
   holdMs: lineMs,
-  capMs: 5 * 60_000,
-  coach: { look: "team", line: "They're finishing it." },
+  capMs: 8 * 60_000,
+  coach: { look: "team", line: "They're finishing it. Almost yours." },
   done: ({ team, askingRow, permission }) =>
     team.count > 0 &&
-    team.reported >= team.count &&
+    team.polished >= team.count &&
     !team.working &&
     askingRow === null &&
     permission === null,
   // No nudge while a teammate is at work: the lead is rung only once all are quiet.
   wait: (_, { team }) => (team.working ? "patient" : "nudge"),
+  nudges: "mate",
 }
 
 // Act 4: the result's wipe, then the game in the lead's pane, for the person to play: a while
@@ -284,14 +455,16 @@ export const finishStep: TourStep = {
 export const playStep: TourStep = {
   id: "play",
   act: 4,
-  enter: [{ kind: "travel" }],
+  show: [{ kind: "travel" }],
   open: { role: "lead", tab: "page" },
+  ready: ({ shown }) => shown.page !== null,
   person: true,
   holdMs: 20_000,
   coach: {
     click: ["lead-pane", "lead"],
     tab: "page",
-    line: "Three agents. Your game. Go play.",
+    cue: { line: "Your game's done. Go open it.", note: "Open it: the eye, or its window." },
+    line: "A whole team, one game. Go play.",
     note: "It's live in the pane: click it.",
   },
   // Never while a teammate's question waits: the closing card waits for the person's answer.
@@ -300,16 +473,23 @@ export const playStep: TourStep = {
 }
 
 // The same, where there is no page to play (this computer has neither Node nor Python 3): the
-// modeller's model is what is left to look at.
+// maker's model is what is left to look at.
 const modelPlayStep: TourStep = {
   ...playStep,
-  enter: [{ kind: "travel", role: "modeller" }],
-  open: { role: "modeller", tab: "model" },
+  show: [{ kind: "travel", role: "maker" }],
+  open: { role: "maker", tab: "model" },
+  ready: ({ shown }) => shown.model !== null,
+  // A team that built its characters in code has no model to end on: the story ends without it.
+  skip: ({ shown }) => shown.model === null,
   holdMs: 8_000,
   coach: {
-    click: ["modeller-pane", "modeller"],
+    click: ["maker-pane", "maker"],
     tab: "model",
-    line: "Three agents. Your game. Yours.",
+    cue: {
+      line: "Your model's done. Go open it.",
+      note: "Open its model: the eye, or its window.",
+    },
+    line: "A whole team, one model. Yours.",
     note: "Give it one more spin.",
   },
 }
@@ -319,50 +499,63 @@ const played = {
     startStep,
     askStep,
     runStep,
-    pageStep,
     teamStep,
-    shapeStep,
+    pageStep,
+    talkStep,
+    mateAskStep,
     filesStep,
+    shapeStep,
     diffStep,
+    firstStep,
+    steerStep,
+    polishStep,
     finishStep,
     playStep,
   ],
-  noPage: [startStep, askStep, teamStep, shapeStep, filesStep, diffStep, finishStep, modelPlayStep],
+  noPage: [
+    startStep,
+    askStep,
+    teamStep,
+    talkStep,
+    mateAskStep,
+    filesStep,
+    shapeStep,
+    diffStep,
+    steerStep,
+    finishStep,
+    modelPlayStep,
+  ],
 } as const
 
 // The tour's steps, in order: the story the briefs ask the agents to play.
 export const tourSteps: readonly TourStep[] = played.page
 
 // The steps a run plays: without a page (no Node or Python 3 here, or the person declined the
-// run) the run and page steps are left out and the story ends on the model.
+// run) the run, page and page-change steps are left out and the story ends on the model. The
+// Files and changes beats stay, as the teammates write all the same, and so does the person's
+// say: a lead that was told of a page asks it all the same, and without one it goes, as the
+// teammates polish on their own.
 export const stepsOf = (page: boolean): readonly TourStep[] => played[page ? "page" : "noPage"]
 
-// What the tour moves as its story ends: every window framed, for the closing card.
-export const closingMoves: readonly Extract<TourMove, { kind: "fit-all" }>[] = [{ kind: "fit-all" }]
+// The closing card's line, the last thing the tour says.
+export const closingLine = "It's yours now, choomie. Don't break it."
 
 // What the tour says while the lead's agent holds at a screen of its own, whatever the step:
 // the person answers it in the agent's terminal, and the tour waits as long as that takes.
-export const screenCoach = (
-  screen: Extract<LeadState, { kind: "screen" }>["screen"],
-  agent: AgentName,
-): Coach => ({
+// Pi holds at none in practice (Nova has no trust, sign-in or hooks-review screen);
+// the words are for a screen it might show all the same.
+export const screenCoach = (screen: Extract<LeadState, { kind: "screen" }>["screen"]): Coach => ({
   click: ["terminal"],
-  line: "It wants an answer first.",
+  line: "It wants an answer first. From you.",
   note:
-    screen === "sign-in"
-      ? "It needs you to sign in: do it here, in its terminal. The tour goes on once you're in."
-      : screen === "hooks"
-        ? agent === "codex"
-          ? 'Codex asks you to trust Novadeck\'s hooks: pick "Trust all and continue" here, or review them first, and the tour goes on.'
-          : agent === "opencode"
-            ? "Novadeck can't load its plugin into opencode here, so it can't follow it: your environment sets both OPENCODE_CONFIG_CONTENT and OPENCODE_CONFIG, or OPENCODE_PURE. Unset one, then start it again here."
-            : "Novadeck's hooks are off for it, so Novadeck can't follow it. Turn hooks back on in its settings, then start it again here."
-        : agent === "claude"
-          ? 'Claude Code asks whether to trust the tour\'s folder, which Novadeck just made: pick "Yes, I trust this folder" here (it starts on "No"), and the tour goes on.'
-          : agent === "codex"
-            ? 'Codex asks whether to trust the tour\'s folder, which Novadeck just made: pick "Trust and continue" here, and the tour goes on.'
-            : "Answer it here, in its terminal: it's its own question, such as whether to trust the tour's folder. The tour goes on once you have.",
+    screen === "hooks"
+      ? "Novadeck can't follow it until that's answered. Answer it in its terminal, then the tour goes on."
+      : "Answer it here, in its terminal: it's its own question. The tour goes on once you have.",
 })
+
+// What the tour says over `screenCoach`'s words while a teammate, not the lead, holds at a screen
+// of its own.
+export const teamScreenLine = "A teammate wants an answer first. From you."
 
 // What the tour says while a teammate's own question to the person waits in the Inbox: it isn't
 // part of the story, and the tour points at it until they answer or dismiss it.
@@ -378,14 +571,14 @@ export const questionCoach: Coach = {
 export const permissionCoach = (terminalId: string): Coach => ({
   click: ["terminal"],
   terminalId,
-  line: "It's asking your permission.",
+  line: "It's asking your permission. Read it first.",
   note: "It wants to do something in the tour's folder. Answer it here, in its terminal, and the tour goes on.",
 })
 
 // What the tour says once the lead's agent has stopped: its terminal is still there to read.
 export const endedCoach: Coach = {
   click: ["lead"],
-  line: "Your agent stopped.",
+  line: "Your agent stopped. Ugh. Rude.",
   note: "Its terminal shows why. Start it again there and the tour goes on, or end the tour.",
 }
 
@@ -395,8 +588,32 @@ export const endedCoach: Coach = {
 export const leftCoach = (terminalId?: string): Coach => ({
   click: terminalId === undefined ? ["lead"] : ["terminal"],
   ...(terminalId !== undefined && { terminalId }),
-  line: "It didn't start.",
+  // The lead's never got going; a teammate's may have worked a while first.
+  line: terminalId === undefined ? "What? It didn't even start." : "A teammate quit.",
   // The same for any of them: the shell's history doesn't hold the command the tour started it
   // with, so there is nothing the person could run again by a key.
   note: "Its terminal says why. End the tour and take it again.",
 })
+
+// Every line the caption box letters, which Nyx's voice-over says, by the key its take is named
+// for (`NARRATION.md`, the takes in `voice/`): a step's line by its id and its cue as
+// `<id>.cue`, the run without a page's own ending as `play-model`, then the coaches off the story
+// and the closing card's.
+export const narration = (): ReadonlyMap<string, string> => {
+  const lines = new Map<string, string>()
+  const add = (key: string, coach: Coach): void => {
+    lines.set(key, coach.line)
+    if (coach.cue) lines.set(`${key}.cue`, coach.cue.line)
+  }
+  for (const step of played.page) add(step.id, step.coach)
+  add("play-model", modelPlayStep.coach)
+  lines.set("screen", screenCoach("startup").line)
+  lines.set("team-screen", teamScreenLine)
+  add("question", questionCoach)
+  add("permission", permissionCoach(""))
+  add("ended", endedCoach)
+  add("left", leftCoach())
+  add("left.team", leftCoach(""))
+  lines.set("closing", closingLine)
+  return lines
+}

@@ -25,6 +25,7 @@ import { bareHandle } from "../terminals/handles.js"
 import { describe, expect, it } from "../test.js"
 import { running, submitWindowMs } from "./delivery.js"
 import { holdFact, holdNotice } from "./holds.js"
+import { waitingFact } from "./hook-answers.js"
 import type { Loops } from "./loops.js"
 import type { MessagingChange } from "./message-store.js"
 import { clock, closedSender, noteDigests, retentionMs, threadMs } from "./messages.js"
@@ -194,6 +195,7 @@ const create = (
       events,
       deadline,
       ...(person && { person }),
+      version: bound.version ?? null,
     })
   }
   // What the hook prints of it, without the notices `adding` takes, the terminals side's.
@@ -4921,19 +4923,13 @@ describe("a lead's message to its team", () => {
     expect(sendAny("A", "fox", "four")).toMatchObject({ ok: true, to: "fox", state: "queued" })
   })
 
-  it("goes only to terminals the sender leads, or nowhere", () => {
+  it("refuses the whole call for a name that is no terminal, and `team` for one with no team", () => {
     const { messaging, records, sendAny } = withTeam()
-    expect(sendAny("A", "owl fox", "hi")).toEqual({
-      ok: false,
-      reason:
-        "@fox isn't a terminal you lead: a message to several terminals, or to your team, goes " +
-        "only to terminals you lead. Send to each other terminal on its own.",
-    })
     expect(sendAny("B", "team", "hi")).toEqual({
       ok: false,
       reason:
-        "`team` names the terminals you lead, and you lead none here; send to your lead or a " +
-        "teammate by its handle.",
+        "`team` names the terminals you lead, or, if you lead none, your lead and its other " +
+        "members, and you have neither here; send to a terminal by its handle.",
     })
     // The name that is no handle, with the terminals there; quoted whole only where `to`
     // holds what no handle has.
@@ -4961,7 +4957,7 @@ describe("a lead's message to its team", () => {
     for (let index = 0; index < 3; index += 1) teamSent(sendAny("A", "owl kite", `rule ${index}`))
     const over =
       "An agent may send 16 messages a minute, 3 of them to any one terminal (a send to " +
-      "several terminals you lead counts once); try again shortly."
+      "several terminals you lead counts once, to any others once for each); try again shortly."
     expect(sendAny("A", "owl kite", "one more")).toEqual({
       ok: false,
       reason: `Not sent to @owl: ${over}\nNot sent to @kite: ${over}`,
@@ -4980,10 +4976,6 @@ describe("a lead's message to its team", () => {
       "kite",
       "crow",
     ])
-    expect(sendAny("A", "owl wren", "hi")).toMatchObject({
-      ok: false,
-      reason: expect.stringMatching(/^@wren isn't a terminal you lead/),
-    })
   })
 
   it("counts once against the sender's rate, which grows by two for each terminal it leads", () => {
@@ -4999,7 +4991,7 @@ describe("a lead's message to its team", () => {
     // A fourth to the same three is over each pair's three: none is kept, and it counts nothing.
     const over =
       "An agent may send 16 messages a minute, 3 of them to any one terminal (a send to " +
-      "several terminals you lead counts once); try again shortly."
+      "several terminals you lead counts once, to any others once for each); try again shortly."
     expect(sendAny("A", "team", "rule 3")).toEqual({
       ok: false,
       reason: ["owl", "kite", "crow"].map((to) => `Not sent to @${to}: ${over}`).join("\n"),
@@ -5019,6 +5011,74 @@ describe("a lead's message to its team", () => {
       ok: false,
       reason: expect.stringContaining("An agent may send 10 messages a minute"),
     })
+  })
+
+  it("lets a terminal that leads nobody send to two named peers, each its own message", () => {
+    const { messaging, sendAny } = withTeam()
+    const answer = teamSent(sendAny("B", "@owl @kite", "Which port is free?"))
+    expect(answer.sent.map(({ to }) => to)).toEqual(["owl", "kite"])
+    expect(messages(messaging, "W1")).toHaveLength(1)
+    expect(messages(messaging, "W2")).toHaveLength(1)
+    expect(messages(messaging, "W3")).toEqual([])
+  })
+
+  it("refuses the whole call for an unknown handle, before anyone gets it", () => {
+    const { records, sendAny } = withTeam()
+    expect(sendAny("B", "@owl @nobody", "hi")).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/^"nobody" is no terminal's handle here\./),
+    })
+    expect(records.messages()).toEqual([])
+  })
+
+  it("names a member's team as its lead and its siblings, never itself", () => {
+    const { records, sendAny } = withTeam()
+    const answer = teamSent(sendAny("W2", "team", "I took the lint errors."))
+    expect(answer.sent.map(({ to }) => to)).toEqual(["moth", "owl", "crow"])
+    // Nothing comes back to kite, and nobody outside the team is reached.
+    expect(records.messages().map(({ to }) => to.handle)).toEqual(["moth", "owl", "crow"])
+  })
+
+  it("keeps a lead's `team` to the terminals it leads, and names its own lead by handle", () => {
+    const { messaging, sendAny } = withTeam()
+    // owl leads kite's sibling crow, as well as being led by moth.
+    messaging.setLead("W3", "W1")
+    expect(teamSent(sendAny("W1", "team", "hi")).sent.map(({ to }) => to)).toEqual(["crow"])
+    expect(teamSent(sendAny("W1", "team moth", "hi")).sent.map(({ to }) => to)).toEqual([
+      "crow",
+      "moth",
+    ])
+  })
+
+  it("marks a sibling's message as a peer's, and its lead's as a report", () => {
+    const { records, sendAny, delivered } = withTeam()
+    teamSent(sendAny("W2", "team", "Heads up."))
+    const text = delivered("owl")
+    expect(text).toMatch(/<message id="m-[a-z0-9]+" from="kite" agent="Claude Code"/)
+    expect(text).not.toMatch(/from="kite"[^>]* lead="/)
+    for (const message of records.messages()) expect(message.fromLead).toBe(false)
+  })
+
+  it("counts once for each recipient against a non-lead's rate, and refuses it whole short of that", () => {
+    const { messaging, records, follow, sendAny } = withTeam()
+    const others = ["C", "D", "E", "F"].map((id, index) => {
+      const handle = handleWords[index + 10]!
+      messaging.register(id, here, handle, null)
+      follow(id, binding("codex", `s-${id}`, id))
+      return handle
+    })
+    // fox leads none and may send ten: three sends to two peers each count six...
+    for (let index = 0; index < 3; index += 1)
+      teamSent(sendAny("B", `${others[0]} ${others[1]}`, `ask ${index}`))
+    // ...so four more to others fit, and a send to two more does not.
+    for (const [index, to] of [others[2], others[3], others[2], others[3]].entries())
+      sent(messaging.send("B", { to: to!, text: `solo ${index}` }))
+    const before = records.messages().length
+    expect(sendAny("B", `${others[2]} ${others[3]}`, "too many")).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("An agent may send 10 messages a minute"),
+    })
+    expect(records.messages()).toHaveLength(before)
   })
 
   it("counts once against the runner's sixty", () => {
@@ -5132,6 +5192,16 @@ describe.each(["claude", "codex", "agy"] as const)(
       expect(text).toContain(">#605 is green, ready for you to merge.</message>")
     })
 
+    it("keeps a report its sender sent just before it closed itself, queued for its lead", () => {
+      const { messaging, handle, send, delivered } = lead()
+      const report = sent(send("W", handle, "Server done, tests green: ready for review."))
+      // The member closes its own terminal right after its send: what it sent isn't its to lose.
+      messaging.unregister("W", true)
+      expect(messaging.stateOf(report.id)).toBe("queued")
+      expect(delivered()).toContain("Server done, tests green: ready for review.")
+      expect(messaging.stateOf(report.id)).not.toBe("gone")
+    })
+
     it("says nothing of a sender still open, or only exited, which may run again", () => {
       const { messaging, handle, send, delivered } = lead()
       sent(send("W", handle, "Still on it."))
@@ -5189,12 +5259,14 @@ describe("a lead's message mid-turn", () => {
     expect(ask("W", worker, "Stop", [stopped(worker)]).stdout).toBe("")
   })
 
-  it("leaves a peer's message for the turn's end", () => {
+  it("leaves a peer's message for the turn's end, and tells the next call it waits", () => {
     const { messaging, send, prompt, ask, worker } = withWorker()
     prompt("W", worker)
     sent(send("B", "owl", "FYI from a peer."))
     const answer = ask("W", worker, "PostToolUse", [toolCalled(worker)])
-    expect(answer).toEqual({ leaseId: null, stdout: "" })
+    expect(answer.leaseId).toBeNull()
+    expect(context(answer.stdout)).toBe(waitingFact(["@fox"], 1))
+    expect(context(answer.stdout)).not.toContain("FYI from a peer.")
     expect(messages(messaging, "W")[0]?.state).toBe("queued")
     // The lead's, sent after, goes alone; the peer's goes with the Stop.
     sent(send("A", "owl", "Lead's word."))
@@ -5203,6 +5275,34 @@ describe("a lead's message mid-turn", () => {
     expect(context(next.stdout)).not.toContain("FYI from a peer.")
     messaging.acknowledge("W", next.leaseId!)
     expect(ask("W", worker, "Stop", [stopped(worker)]).stdout).toContain("FYI from a peer.")
+  })
+
+  it("tells of each waiting message once, only at the root's call of a running turn", () => {
+    const { send, prompt, ask, stop, worker } = withWorker()
+    prompt("W", worker)
+    sent(send("B", "owl", "One."))
+    // A subagent's call is told nothing; the root's next call is, once.
+    expect(ask("W", worker, "PostToolUse", [toolCalled(worker, "sub-1")]).stdout).toBe("")
+    expect(context(ask("W", worker, "PostToolUse", [toolCalled(worker)]).stdout)).toBe(
+      waitingFact(["@fox"], 1),
+    )
+    expect(ask("W", worker, "PostToolUse", [toolCalled(worker)]).stdout).toBe("")
+    // Only what came since is told: two more, from the peer and the lead's own word apart.
+    sent(send("B", "owl", "Two."))
+    sent(send("B", "owl", "Three."))
+    expect(context(ask("W", worker, "PostToolUse", [toolCalled(worker)]).stdout)).toBe(
+      waitingFact(["@fox"], 2),
+    )
+    expect(ask("W", worker, "Stop", [stopped(worker)]).stdout).toContain("Three.")
+    stop("W", worker)
+  })
+
+  it("names every sender, oldest first", () => {
+    expect(waitingFact(["@fox", "the user"], 2)).toBe(
+      "Novadeck · Messages\n@fox and the user sent you 2 messages while this turn runs; " +
+        "they arrive when the turn ends.",
+    )
+    expect(waitingFact(["@fox", "@owl", "the user"], 3)).toContain("@fox, @owl and the user")
   })
 
   it("is not leased at a subagent's tool call", () => {
@@ -5343,8 +5443,35 @@ describe("an Antigravity delivery joined mid-turn", () => {
     expect(second.stdout).toContain("Lead: change course.")
     expect(second.stdout).not.toContain("Peer again.")
     expect(text(second.stdout).startsWith(text(given.stdout))).toBe(true)
+    // The call after it was sent is told the peer's waits, once.
+    const told = "\n\n" + waitingFact(["@fox"], 1)
+    expect(text(second.stdout).endsWith(told)).toBe(true)
     messaging.acknowledge("G", second.leaseId!)
-    expect(call(2)).toEqual({ leaseId: null, stdout: second.stdout })
+    const third = call(2)
+    expect(third.leaseId).toBeNull()
+    expect(text(third.stdout)).toBe(text(second.stdout).slice(0, -told.length))
+  })
+
+  // From 1.5.18 Antigravity keeps the step it injected in the conversation (probed 2026-11-27).
+  it("gives a turn's delivery once where Antigravity keeps what it injected, and the lead's later one at the next call", () => {
+    const { messaging, send, ask } = agyWorker()
+    const root = { ...binding("agy", "c-root", "7"), version: "1.5.18" }
+    const call = (number: number) =>
+      ask("G", root, "PreInvocation", [
+        observed(root),
+        started(root, number === 0 ? "prompt" : "call"),
+      ])
+    sent(send("B", "owl", "From a peer."))
+    const given = call(0)
+    expect(given.stdout).toContain("From a peer.")
+    messaging.acknowledge("G", given.leaseId!)
+    expect(call(1)).toEqual({ leaseId: null, stdout: "{}\n" })
+    sent(send("A", "owl", "Lead: change course."))
+    const second = call(2)
+    expect(second.stdout).toContain("Lead: change course.")
+    expect(second.stdout).not.toContain("From a peer.")
+    messaging.acknowledge("G", second.leaseId!)
+    expect(call(3)).toEqual({ leaseId: null, stdout: "{}\n" })
   })
 
   it("keeps each lead block's note and mark consistent, each delivery with a mark of its own", () => {

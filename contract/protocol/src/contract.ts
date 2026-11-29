@@ -60,6 +60,7 @@ import { preferenceChange, preferenceKey, preferenceValue } from "./preferences.
 import {
   checkoutState,
   checkoutUpdate,
+  projectSync,
   clientState,
   entryChanged,
   entryPath,
@@ -94,7 +95,14 @@ import {
 } from "./terminals.js"
 import { tourPrepared } from "./tour.js"
 import { maxTranscriptImages, transcriptChange, transcriptImageResult } from "./transcripts.js"
-import { workChange, workClosing, workMade, workPreview } from "./works.js"
+import {
+  originFailing,
+  workChange,
+  workClosing,
+  workLimits,
+  workMade,
+  workPreview,
+} from "./works.js"
 
 export const errors = {
   ...wireErrors,
@@ -144,8 +152,9 @@ export const errors = {
   WORDS_NOT_SENT: { status: 409 },
   DIALOG_CHANGED: { status: 409 },
   VOICE_UNAVAILABLE: { status: 409, data: voiceUnavailable },
-  // The agent hasn't listed its models here yet, so its cheapest can't be told (`tour.prepare`):
-  // Codex lists them once it has started signed in. Nothing changed.
+  // The agent hasn't listed its models here yet, so its cheapest can't be told: what
+  // `tour.prepare` answered until revision 12, when the tour came to run on one model of
+  // Novadeck's. No runner raises it now; a UI shows its message like any other refusal.
   MODELS_UNLISTED: { status: 409 },
   VOICE_FAILED: { status: 500 },
 }
@@ -273,7 +282,32 @@ export const contract = {
     // (git still refuses where one of them is in the way). Refused, with git's reason, while an
     // operation is half done; answers ok where there is nothing to move. A project the runner
     // doesn't have is NOT_FOUND.
-    updateCheckout: procedure.input(z.strictObject({ projectId: id })).output(checkoutUpdate),
+    // With `path`, the repository nested at that path from the project's root (one `sync` named)
+    // rather than the project's own.
+    updateCheckout: procedure
+      .input(z.strictObject({ projectId: id, path: z.string().max(4096).optional() }))
+      .output(checkoutUpdate),
+    // How each git repository in the project stands against its origin's main (see `repoSync`):
+    // the project's own folder's and those nested under it. Empty for a project with none. A
+    // project the runner doesn't have is NOT_FOUND.
+    sync: procedure
+      .meta({ since: 23 })
+      .input(z.strictObject({ projectId: id }))
+      .output(projectSync),
+    // The person saw what main's last move in the repository at `path` (as `sync` names it) brought:
+    // its `landing` goes, for every client. Nothing where there is none; NOT_FOUND for a project
+    // the runner doesn't have.
+    syncSeen: procedure
+      .meta({ since: 23 })
+      .input(
+        z.strictObject({
+          projectId: id,
+          path: z.string().max(4096),
+          // The commit the landing it saw ended at: a newer landing stays.
+          to: z.string().max(128).optional(),
+        }),
+      )
+      .output(z.void()),
   },
   sessions: {
     // In the order the person arranged them; a session created since comes first.
@@ -533,6 +567,13 @@ export const contract = {
     list: procedure
       .input(z.strictObject({ fresh: z.boolean().optional() }).optional())
       .output(z.array(agentIntegration)),
+    // Where each agent stands, as `list` without `fresh` says it, then again each time one's
+    // connection changes: the person's switch in any client, or a change outside Novadeck,
+    // which the runner looks for every few seconds (`lost`). Ends with the connection.
+    watch: procedure
+      .meta({ since: 14 })
+      .input(z.void())
+      .output(eventIterator(z.array(agentIntegration))),
     // What the agent in a terminal does, in more detail than its summary: a snapshot, then
     // another on each change. It follows the terminal from agent to agent, and ends when
     // the terminal is closed. An unknown terminal is TERMINAL_NOT_FOUND.
@@ -583,7 +624,7 @@ export const contract = {
     // bracketed paste, is a CONFLICT. With `along`, text in the box goes out with the prompt,
     // what Novadeck knows there comes out and goes back as `returned`, and a shell mode is
     // left, where the screen shows that's safe; where not, or without `along`, that's a
-    // CONFLICT (see docs/backend-api.md, "A box that isn't empty"); a paste that never
+    // CONFLICT (see dev-docs/backend-api.md, "A box that isn't empty"); a paste that never
     // showed, or showed other than exactly the text, is PROMPT_FAILED, and what landed of it
     // stays in the box as a draft; text a TUI would read as a command or a file pick (a
     // leading `/` or `!`, a trailing `@name` or `$name`, a control character), or that is
@@ -659,7 +700,7 @@ export const contract = {
     // Takes what the agent's input box holds out of it and gives it to the client, as a chat
     // over the terminal is where the person writes: only what reads whole and steady off the
     // screen. Null where nothing was taken, the box's text then still in `agents.detail`'s
-    // `box` (see docs/backend-api.md, "One input").
+    // `box` (see dev-docs/backend-api.md, "One input").
     takeBox: procedure.input(z.strictObject({ terminalId: id })).output(
       z.strictObject({
         returned: z.string().nullable(),
@@ -677,7 +718,7 @@ export const contract = {
     // Empties the agent's input box as the person asked, of whatever it holds, which is gone
     // for good: `seen` is its `text` as `agents.detail`'s `box` showed it to them, and a box
     // that no longer holds that is left. `cleared` false leaves it as it was, or as the keys
-    // left it, the box still in `box` (see docs/backend-api.md, "One input").
+    // left it, the box still in `box` (see dev-docs/backend-api.md, "One input").
     clearBox: procedure
       .input(z.strictObject({ terminalId: id, seen: z.string().min(1).max(16_384) }))
       .output(z.strictObject({ cleared: z.boolean() })),
@@ -734,7 +775,7 @@ export const contract = {
       .output(agentIntegration),
   },
   // Forges whose pull requests the Worktrees panel shows, through each one's own signed-in
-  // command-line tool (forges.ts): an Experimental feature.
+  // command-line tool (forges.ts).
   forges: {
     // Where each forge stands. With `fresh` the runner reads the person's login environment
     // and each repository's remote again first, and asks each tool afresh whether it is signed
@@ -879,6 +920,13 @@ export const contract = {
     // keeps the repository's last `fetchedAt`); the works are read again before it does. A
     // project with no works answers at once.
     fetch: procedure.input(z.strictObject({ projectId: id })).output(z.void()),
+    // The repositories of the project's works whose origin fails to fetch now, oldest failure
+    // first; none while each one's last fetch succeeded. Read from what the runner keeps, with
+    // no git run, so a client may ask often.
+    origins: procedure
+      .meta({ since: 19 })
+      .input(z.strictObject({ projectId: id }))
+      .output(z.array(originFailing).max(workLimits.origins)),
   },
   // What agents show and the person attaches beside terminals: items held by a terminal's
   // bar or an undocked window, kept across restarts as pointers to files, pages and plans.
@@ -1089,7 +1137,7 @@ export const contract = {
     // Gives a window its item's name again; errors as `renameWindow` does.
     resetWindowTitle: procedure.input(z.strictObject({ windowId: id })).output(z.void()),
   },
-  // The person's Inbox: what agents ask and tell them (see docs/agent-messaging.md).
+  // The person's Inbox: what agents ask and tell them (see dev-docs/agent-messaging.md).
   inbox: {
     list: procedure.input(z.void()).output(z.array(inboxEntry)),
     watch: procedure.input(z.void()).output(eventIterator(z.array(inboxEntry))),
@@ -1234,7 +1282,7 @@ export const contract = {
     watch: procedure.meta({ since: 7 }).input(z.void()).output(eventIterator(runnerSettingsState)),
   },
   // The person's own preferences, which follow them from device to device (see
-  // `preferenceChange`; docs/backend-api.md, "Preferences").
+  // `preferenceChange`; dev-docs/backend-api.md, "Preferences").
   preferences: {
     // Every preference kept, and the revision they are at (`writer` null).
     get: procedure.meta({ since: 7 }).input(z.void()).output(preferenceChange),
@@ -1255,7 +1303,7 @@ export const contract = {
     // key once, as it is when it reads it. Ends with the connection.
     watch: procedure.meta({ since: 7 }).input(z.void()).output(eventIterator(preferenceChange)),
   },
-  // Devices with credentials of their own (docs/backend-api.md, "Devices"). A connection
+  // Devices with credentials of their own (dev-docs/backend-api.md, "Devices"). A connection
   // proved by the owner's token, or the desktop app's own, is the owner's; one proved by a
   // device's credential is that device's.
   devices: {
@@ -1276,14 +1324,24 @@ export const contract = {
       .input(z.strictObject({ id: deviceId }))
       .output(z.void()),
   },
-  // Novadeck's tour, a live run of the person's own agent in a folder of Novadeck's.
+  // Novadeck's tour, a live run of Novadeck's own agent in a folder of Novadeck's.
   tour: {
-    // Readies a run with the agent: removes the projects open at the tour's folder, closing
-    // their terminals, empties the folder and writes the agent's brief there, and answers
-    // how to start it (`tourPrepared`). An agent Novadeck isn't connected to, a folder there
-    // that isn't Novadeck's, or a run already being readied is a CONFLICT; an agent whose
-    // cheapest model can't be told yet is MODELS_UNLISTED. Either changes nothing.
-    prepare: procedure.input(z.strictObject({ agent: agentName })).output(tourPrepared),
+    // Readies a run, always on Nova at medium effort (its lead on GPT-6.1 Terra, its team on GPT-6
+    // Luna), paid for by Novadeck
+    // (revision 21; from 12 to 20 on opencode, and before 12 on the person's own agent, named in
+    // `agent`, which is now ignored, so an older UI still works against a newer runner): waits
+    // for Nova to be in place, and refuses while Nova is switched off (revision 26), checks that
+    // Nova's model service gives it a ticket, removes the projects open at the tour's folder,
+    // closing their terminals, empties the folder and writes the agent's brief there, and answers
+    // how to start it (`tourPrepared`). Nova switched off, or failing to download (the download's
+    // own words are the error's message), a ticket the service refuses (its words are the
+    // error's message), a folder there that isn't Novadeck's, or a run already being readied is a
+    // CONFLICT. Any changes nothing.
+    prepare: procedure.input(z.strictObject({ agent: agentName.optional() })).output(tourPrepared),
+    // Kept only for UIs from 21 to 25, which call it as the tour is offered: it answers at once
+    // and does nothing, as Nova's switch is what downloads Nova (revision 26). Goes once
+    // `oldestClient` passes 25.
+    fetch: procedure.meta({ since: 21 }).input(z.void()).output(z.void()),
     // Rings the tour's start line to the agent in the terminal, where its launch line took
     // none (`brief: "doorbell"`): the doorbell delivers it once the agent's prompt shows. One
     // whose agent hasn't shown in the terminal yet, or that isn't in the tour's folder, is a CONFLICT.

@@ -48,6 +48,14 @@ export type Work = {
   // agents fan out from a feature branch); absent for most work, whose home is main. `base`
   // then names what home is measured by.
   readonly home?: string | undefined
+  // What its work is, in one short line its agent gave; absent for a worktree no agent titled
+  // (made by hand, or before titles).
+  readonly title?: string | undefined
+  // When the worktree last changed (its last commit, or an uncommitted file's change), in
+  // milliseconds since the epoch; absent from backends before it. It can move back (a change
+  // reverted), and a secret untracked file's edit (`.env`) moves it only with another change: it
+  // tells a worktree left untouched a while, not each edit.
+  readonly changedAt?: number | undefined
   // When it first differed from main, in milliseconds since the epoch: the panel's order.
   readonly firstSeenAt: number
   // Nothing differs from main and the worktree has commits of its own that main holds: its work
@@ -72,8 +80,8 @@ export type Work = {
   // Absent where the repository's top is neither inside nor above the project's folder.
   readonly folder?: { readonly repo: string; readonly project: string } | undefined
   readonly conflicts: readonly WorkConflict[]
-  // Its branch's pull request on its repository's forge, where a forge the person switched on
-  // found one (forges.ts); absent where none did, or none could be asked.
+  // Its branch's pull request on its repository's forge, where a forge found one
+  // (forges.ts); absent where none did, or none could be asked.
   readonly pullRequest?: PullRequest | undefined
   // How many paths hold changes not committed, and how many of HEAD's commits no remote holds.
   // Absent where they couldn't be read.
@@ -101,6 +109,14 @@ export type WorksMade = ReadonlyMap<string, number>
 // One more worktree made in the project.
 export const madeOne = (made: WorksMade, projectId: string): WorksMade =>
   new Map(made).set(projectId, (made.get(projectId) ?? 0) + 1)
+
+// A repository of a project's works whose origin fails to fetch: its folder's name, git's reason
+// for the last failure, and when the fetches began failing, in milliseconds since the epoch.
+export type OriginFailing = {
+  readonly repository: string
+  readonly said: string
+  readonly since: number
+}
 
 export type Works = {
   readonly state: Store<WorksState>
@@ -131,6 +147,10 @@ export type Works = {
   // pull requests are as of now; resolves once each fetch has ended, failed or not (a failure
   // keeps the last `fetchedAt`). Absent where a backend can't fetch.
   readonly fetch?: (projectId: string) => Promise<void>
+  // The repositories of the project's works whose origin fails to fetch now, oldest failure first:
+  // none while every last fetch succeeded, or where the backend can't tell. Cheap to ask often.
+  // Absent where a backend can't fetch.
+  readonly origins?: (projectId: string) => Promise<readonly OriginFailing[]>
   // A file of the project, by its path from the project's folder, as it would be once the
   // project's works merge onto main, read now: main's copy and what each work carries onto it.
   // Rejects when the backend cannot say.

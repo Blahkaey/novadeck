@@ -71,6 +71,12 @@ type MurmurOptions = {
   readonly softwareGraphics?: boolean
   /** What voice input is doing: murmur gives way while it is busy. */
   readonly voice?: Activity
+  /**
+   * Whether murmur's Experimental switch is on, read live (`switched` tells of a change): off,
+   * nothing new installs, but murmur with files on disk keeps working, and the person can check it
+   * again, have its engine updated, or uninstall it. On when unset.
+   */
+  readonly switchedOn?: () => boolean
   readonly launch?: Launch
   /** How long the model stays loaded once nothing needs it. */
   readonly idleMs?: number
@@ -106,7 +112,10 @@ class Unsupported extends EngineError {}
 // says it can't run the model, as the others may pass at another time.
 class Unusable extends EngineError {}
 
-const softwareOnly = "This computer reports only software rendering; no graphics hardware answered."
+const switchedOff = "Turn on Murmur in Preferences > Experimental."
+
+const softwareOnly =
+  "This computer reports only software rendering. Murmur needs graphics hardware."
 
 const linuxHint =
   process.platform === "linux" ? " On Linux, check that a Vulkan driver is installed." : ""
@@ -359,6 +368,29 @@ export class Murmur implements Describer {
     return this.loading
   }
 
+  private switchedOn(): boolean {
+    return this.options.switchedOn?.() ?? true
+  }
+
+  /**
+   * Murmur's Experimental switch changed. Off, an install from nothing under way stops; what is on
+   * disk stays and keeps working.
+   */
+  switched(): void {
+    if (this.closed) return
+    if (!this.mayInstall()) this.running?.controller.abort()
+    this.changed()
+  }
+
+  /**
+   * Whether an install may start or go on: while the switch is on, or where murmur has files on
+   * disk, as an install that keeps them (a check run again, an engine the app's update replaced).
+   * Uninstalled outside Experimental, it can't be installed again until the switch is on.
+   */
+  private mayInstall(): boolean {
+    return this.switchedOn() || this.modelReady
+  }
+
   private installed(): boolean {
     return this.modelReady && this.engineDir !== undefined
   }
@@ -468,6 +500,7 @@ export class Murmur implements Describer {
     // `refresh` yielded: the runner may have closed, or another install may have started.
     this.assertOpen()
     if (this.manifest === undefined) throw unavailable("Murmur is not available in this build.")
+    if (!this.mayInstall()) throw unavailable(switchedOff)
     if (this.options.softwareGraphics) throw unavailable("Murmur can't run on this computer.")
     if (this.running || this.uninstalling)
       throw new DomainError("CONFLICT", "Murmur is already installing.")
@@ -901,11 +934,11 @@ export class Murmur implements Describer {
         // The first run loads the model and warms up the GPU, which later jobs do not pay for.
         // eslint-disable-next-line no-await-in-loop -- One device at a time.
         if (!(await this.complete(config, server, chat, limit, "title", checkDigest, parseCheck)))
-          throw new Unusable("The model's reply was no usable title.")
+          throw new Unusable("The model's reply wasn't a usable title.")
         const started = performance.now()
         // eslint-disable-next-line no-await-in-loop -- One device at a time.
         if (!(await this.complete(config, server, chat, limit, "title", checkDigest, parseCheck)))
-          throw new Unusable("The model's reply was no usable title.")
+          throw new Unusable("The model's reply wasn't a usable title.")
         return {
           device: device.name.slice(0, 256),
           integrated: device.kind === "igpu",
@@ -1168,7 +1201,7 @@ export class Murmur implements Describer {
       // The engine ran and lists no such GPU (a failure to list throws instead): that
       // check no longer stands.
       this.settings.saveMurmurCheck(null)
-      this.failure = "The graphics device murmur was checked on isn't there now."
+      this.failure = "The graphics device Murmur was checked on isn't there now."
       // The engine's failures before it are not why Murmur stopped: this is, and Addons says it.
       this.runtimeFailure = null
       log.warn("murmur.device-missing", this.failure)

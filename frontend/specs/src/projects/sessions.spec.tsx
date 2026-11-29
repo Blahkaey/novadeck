@@ -264,6 +264,14 @@ describe("projects", () => {
   })
 })
 
+// Presses a session row's Rename or Delete, which come in under the pointer: the row first.
+const sessionAction = async (action: "Rename" | "Delete", name: string): Promise<void> => {
+  await savedSession(name).hover()
+  await savedSessions()
+    .getByRole("button", { name: `${action} ${name}` })
+    .click()
+}
+
 describe("sessions sidebar", () => {
   context("when opening the Sessions panel", () => {
     it("lists the project's saved sessions with their terminal counts", async () => {
@@ -272,9 +280,11 @@ describe("sessions sidebar", () => {
       await openSessions()
 
       await expect.element(sidebar()).toHaveAccessibleName("Sessions")
+      // Its line says the most pressing of what they show; the count is always in its
+      // description, with their names.
       await expect
-        .element(savedSessions().getByRole("listitem").getByText("6 terminals", { exact: true }))
-        .toBeVisible()
+        .element(savedSessions().getByRole("button", { name: /^Open / }))
+        .toHaveAccessibleDescription(/6 terminals: /)
       // The sample workspace has one session, and it is the one shown.
       await expect
         .element(savedSessions().getByRole("button", { name: /^Open / }))
@@ -305,9 +315,7 @@ describe("sessions sidebar", () => {
       await expect
         .element(savedSession(fresh).getByText("0 terminals", { exact: true }))
         .toBeVisible()
-      await expect
-        .element(savedSession(original).getByText("6 terminals", { exact: true }))
-        .toBeVisible()
+      await expect.element(savedSession(original)).toHaveAccessibleDescription(/6 terminals: /)
       await expect.element(workspaceSwitcher()).toHaveTextContent("storefront")
     })
   })
@@ -449,9 +457,7 @@ describe("sessions sidebar", () => {
       await openSessions()
       const original = await currentSessionName()
 
-      await savedSessions()
-        .getByRole("button", { name: `Rename ${original}` })
-        .click()
+      await sessionAction("Rename", original)
       const field = savedSessions().getByRole("textbox", { name: `Rename ${original}` })
       await expect.element(field).toHaveFocus()
       await userEvent.fill(field, "Checkout work")
@@ -485,9 +491,7 @@ describe("sessions sidebar", () => {
       await openSessions()
       const fresh = await newSessionName(original)
 
-      await savedSessions()
-        .getByRole("button", { name: `Delete ${fresh}` })
-        .click()
+      await sessionAction("Delete", fresh)
 
       await expect.poll(() => savedSessions().getByRole("listitem").elements()).toHaveLength(1)
       await expectCurrentSession(original)
@@ -502,9 +506,7 @@ describe("sessions sidebar", () => {
       await openSessions()
       const fresh = await newSessionName(original)
 
-      await savedSessions()
-        .getByRole("button", { name: `Delete ${original}` })
-        .click()
+      await sessionAction("Delete", original)
       const dialog = page.getByRole("alertdialog", { name: "Delete this session?" })
       await expect.element(dialog).toBeVisible()
       await expect
@@ -529,9 +531,7 @@ describe("sessions sidebar", () => {
       await openSessions()
       await newSessionName(original)
 
-      await savedSessions()
-        .getByRole("button", { name: `Delete ${original}` })
-        .click()
+      await sessionAction("Delete", original)
       const dialog = page.getByRole("alertdialog", { name: "Delete this session?" })
       await dialog.getByRole("button", { name: "Cancel" }).click()
 

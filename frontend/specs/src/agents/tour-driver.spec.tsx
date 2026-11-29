@@ -1,14 +1,7 @@
-import { beforeEach } from "vitest"
 import { page, type Locator } from "vitest/browser"
 
-import { switchTourOn, takeTourFromHelp } from "../support/help"
-import {
-  closePreferences,
-  findDialog,
-  openPreferencesOn,
-  preferencesDialog,
-  pressShortcut,
-} from "../support/keyboard"
+import { takeTourFromHelp } from "../support/help"
+import { findDialog, pressShortcut } from "../support/keyboard"
 import { switchProject, workspaceSwitcher } from "../support/sessions"
 import { closeConfirmation, confirmClose, tabAction } from "../support/terminals"
 import { coach, coachSays, consent, expectLookAt, windowNamed } from "../support/tour"
@@ -30,14 +23,9 @@ const bar = (): Locator => page.getByRole("region", { name: "Tour", exact: true 
 const barSays = (words: string): Promise<void> =>
   expect.poll(() => bar().query()?.textContent ?? "").toContain(words)
 
-// Starts the tour from the footer's Help menu with Claude Code, connected first in Preferences' Agents.
+// Starts the tour from the footer's Help menu; the demo has Pi in place.
 const startTour = async (address = offered): Promise<void> => {
   await openWorkspace(address)
-  await openPreferencesOn("Agents")
-  const claude = preferencesDialog().getByRole("switch", { name: "Claude Code" })
-  await claude.click()
-  await expect.element(claude).toHaveAttribute("aria-checked", "true")
-  await closePreferences()
   await takeTourFromHelp()
   await consent().getByRole("button", { name: "Start the tour" }).click()
   await expect.element(consent()).not.toBeInTheDocument()
@@ -47,25 +35,82 @@ const startTour = async (address = offered): Promise<void> => {
 // after its caption has shown and been held.
 const leadNamed = { timeout: 10_000 }
 
-// The footer offers the tour only with its own switch on, in Preferences → Experimental.
-beforeEach(switchTourOn)
-
 describe("The tour's driver", () => {
   it("points at the agent as it starts, and moves on once it has taken its brief", async () => {
     await startTour()
-    await coachSays("That's your agent. It runs this job.")
+    await coachSays("That's your agent. It does the work. I talk.")
     await expect.element(page.getByText(/^Act 1, Your agent\./)).toBeInTheDocument()
+    // The one window, in view as the tour began: its box has no eye to bring it.
+    expect(coach().getByRole("button", { name: "Show me" }).query()).toBeNull()
     // The agent describes itself as the tour's lead: its step is done, and holds until its
-    // caption has been on screen 3 s, however soon the agent named itself.
+    // caption has been on screen 4 s, however soon the agent named itself.
     await expect.poll(terminalTabNames, leadNamed).toContain("Game lead")
     // Its next step is the team's: the demo's lead opens none here, so nothing is marked yet and
     // no caption shows, but the act has begun.
     await expect.element(page.getByText(/^Act 2, Your call\./), leadNamed).toBeInTheDocument()
   })
 
+  it("says each line in Nyx's voice as its box shows, from the take's own file", async () => {
+    const played: string[] = []
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      played.push(this.src)
+      return Promise.resolve()
+    }
+    try {
+      await startTour(`${offered}&tourAgent=quiet&tourPatienceMs=60000`)
+      await coachSays("That's your agent. It does the work. I talk.")
+      await expect.poll(() => played.length).toBe(1)
+      expect(played[0]).toMatch(/\/voice\/start\.mp3/)
+      const take = await fetch(played[0]!)
+      expect(take.ok).toBe(true)
+      expect((await take.arrayBuffer()).byteLength).toBeGreaterThan(10_000)
+    } finally {
+      HTMLMediaElement.prototype.play = play
+    }
+  })
+
+  it("keeps a line's box on screen till Nyx has said it, however soon its step moves on", async () => {
+    const takes: HTMLMediaElement[] = []
+    const play = HTMLMediaElement.prototype.play
+    // Her takes play and never end by themselves: the spec ends them.
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      takes.push(this)
+      return Promise.resolve()
+    }
+    try {
+      await startTour()
+      const line = "That's your agent. It does the work. I talk."
+      await coachSays(line)
+      // The lead names itself and its step's hold passes: the story is at act 2, but she's still
+      // saying the first line, so its box stays. (The demo's lead names itself before the box
+      // shows, so act 2 comes 4 s after the box, well before the take's 6 s cap lets it go.)
+      await expect.element(page.getByText(/^Act 2, Your call\./), leadNamed).toBeInTheDocument()
+      expect(coach().query()?.textContent).toContain(line)
+      // Her take ends: the box goes with it, as act 2 marks nothing yet.
+      takes[0]!.dispatchEvent(new Event("ended"))
+      await expect.element(coach()).not.toBeInTheDocument()
+    } finally {
+      HTMLMediaElement.prototype.play = play
+    }
+  })
+
+  it("turns Nyx's narration off and on beside End tour, keeping the choice for the next tour", async () => {
+    await startTour(`${offered}&tourAgent=quiet&tourPatienceMs=60000`)
+    await coachSays("That's your agent. It does the work. I talk.")
+    const narration = page.getByRole("button", { name: "Narration" })
+    await expect.element(narration).toHaveAttribute("aria-pressed", "true")
+    await narration.click()
+    await expect.element(narration).toHaveAttribute("aria-pressed", "false")
+    expect(localStorage.getItem("novadeck.tour.voice-off")).toBe("1")
+    await narration.click()
+    await expect.element(narration).toHaveAttribute("aria-pressed", "true")
+    expect(localStorage.getItem("novadeck.tour.voice-off")).toBeNull()
+  })
+
   it("marks the agent's window to look at while it starts, in the page's own element", async () => {
     await startTour(`${offered}&tourAgent=quiet&tourPatienceMs=60000`)
-    await coachSays("That's your agent. It runs this job.")
+    await coachSays("That's your agent. It does the work. I talk.")
     await expectLookAt(() => windowNamed(terminalTabNames()[0]!))
     // The mark is drawn inside what it marks, not over the page.
     const marked = document.querySelector("[data-tour-look]")!
@@ -87,8 +132,6 @@ describe("The tour's driver", () => {
         nudged: false,
         briefed: true,
         asked: false,
-        entered: true,
-        tabbed: false,
         doneAt: null,
         // The step it was at is another's here.
         stepId: "model",
@@ -102,48 +145,48 @@ describe("The tour's driver", () => {
 
   it("leaves the keyboard's focus where it was", async () => {
     await startTour()
-    await coachSays("That's your agent. It runs this job.")
+    await coachSays("That's your agent. It does the work. I talk.")
     expect(coach().element().contains(document.activeElement)).toBe(false)
   })
 
   it("leaves the workspace's shortcuts, and Escape, to the person", async () => {
     await startTour(`${offered}&tourAgent=quiet&tourPatienceMs=60000`)
-    await coachSays("That's your agent. It runs this job.")
+    await coachSays("That's your agent. It does the work. I talk.")
     await pressShortcut("find")
     await expect.element(findDialog()).toBeVisible()
     await press("{Escape}")
     await expect.element(findDialog()).not.toBeInTheDocument()
     // The coach stays, as nothing it asked for was dismissed.
-    await coachSays("That's your agent. It runs this job.")
+    await coachSays("That's your agent. It does the work. I talk.")
   })
 
   context("while the agent asks the person something of its own first", () => {
     it("says so, with its screen's own words, and goes on once it's answered", async () => {
       await startTour(`${offered}&tourScreen=sign-in&tourScreenMs=1500`)
-      await coachSays("It wants an answer first.")
-      await coachSays("sign in")
+      await coachSays("It wants an answer first. From you.")
+      await coachSays("Answer it here, in its terminal")
       await expect.poll(terminalTabNames, leadNamed).toContain("Game lead")
     })
 
-    it("says what folder trust asks", async () => {
+    it("says it's the agent's own question, such as folder trust, to answer in its terminal", async () => {
       await startTour(`${offered}&tourScreen=startup&tourScreenMs=1500`)
-      await coachSays('pick "Yes, I trust this folder" here (it starts on "No")')
+      await coachSays("Answer it here, in its terminal")
     })
 
-    it("says what Novadeck's hooks being off asks", async () => {
+    it("says Novadeck can't follow it until a screen of its hooks is answered", async () => {
       await startTour(`${offered}&tourScreen=hooks&tourScreenMs=1500`)
-      await coachSays("Turn hooks back on in its settings")
+      await coachSays("Novadeck can't follow it until that's answered")
     })
   })
 
   context("while the agent asks the person's permission", () => {
     it("points at its terminal, and goes on once the person has answered", async () => {
       await startTour(`${offered}&tourAgent=permission&tourPatienceMs=500`)
-      await coachSays("It's asking your permission.")
+      await coachSays("It's asking your permission. Read it first.")
       await coachSays("Answer it here, in its terminal")
       // The person's wait isn't the agent's silence: no nudge or move on comes meanwhile.
       await new Promise((resolve) => setTimeout(resolve, 1500))
-      await coachSays("It's asking your permission.")
+      await coachSays("It's asking your permission. Read it first.")
       expect(terminalTabNames()).not.toContain("Game lead")
 
       // The terminal on screen holds its own agent's rows out of the Inbox, so the person looks
@@ -173,7 +216,7 @@ describe("The tour's driver", () => {
   context("while the agent's program has ended and its shell is back", () => {
     it("says it didn't start, pointing at its terminal, and what to do", async () => {
       await startTour(`${offered}&tourAgent=shell&tourPatienceMs=60000`)
-      await coachSays("It didn't start.")
+      await coachSays("What? It didn't even start.")
       await coachSays("Its terminal says why. End the tour and take it again.")
       expect(document.querySelectorAll("[data-tour-click]")).toHaveLength(1)
       await page.getByRole("button", { name: "End tour" }).click()
@@ -183,7 +226,7 @@ describe("The tour's driver", () => {
 
   it("nudges an agent gone quiet, which then goes on", async () => {
     await startTour(`${offered}&tourAgent=quiet&tourPatienceMs=600`)
-    await coachSays("That's your agent. It runs this job.")
+    await coachSays("That's your agent. It does the work. I talk.")
     // Quiet, it never names itself unless nudged.
     await expect.poll(terminalTabNames, leadNamed).toContain("Game lead")
   })
@@ -199,20 +242,20 @@ describe("The tour's driver", () => {
 
     it("gives way while the person is in another project, and takes them back", async () => {
       await startTour(`${offered}&tourAgent=quiet&tourPatienceMs=60000`)
-      await coachSays("That's your agent. It runs this job.")
+      await coachSays("That's your agent. It does the work. I talk.")
       await switchProject("storefront")
       await expect.element(coach()).not.toBeInTheDocument()
       await barSays("The tour goes on in its project.")
       await bar().getByRole("button", { name: "Back to the tour" }).click()
       await expect.poll(() => workspaceSwitcher().element().textContent ?? "").toContain("Tour")
       await expectSelected(terminalTabNames()[0]!)
-      await coachSays("That's your agent. It runs this job.")
+      await coachSays("That's your agent. It does the work. I talk.")
     })
   })
 
   it("ends when its lead's terminal closes", async () => {
     await startTour(`${offered}&tourAgent=quiet&tourPatienceMs=60000`)
-    await coachSays("That's your agent. It runs this job.")
+    await coachSays("That's your agent. It does the work. I talk.")
     await tabAction(`Close ${terminalTabNames()[0]}`).click()
     // A running agent asks first.
     if (closeConfirmation().query()) await confirmClose()

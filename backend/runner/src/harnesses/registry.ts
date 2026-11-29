@@ -1,8 +1,10 @@
 import { agy } from "@novadeck/harness-agy/index"
 import { claude } from "@novadeck/harness-claude/index"
 import { codex } from "@novadeck/harness-codex/index"
-import type { Harness } from "@novadeck/harness-core/harness"
+import type { Harness, MessagingProfile } from "@novadeck/harness-core/harness"
+import { withNova } from "@novadeck/harness-nova/extension"
 import { opencode } from "@novadeck/harness-opencode/index"
+import { pi } from "@novadeck/harness-pi/index"
 import type { AgentName } from "@novadeck/protocol"
 import type { KeyKind } from "@novadeck/tui-input"
 
@@ -12,9 +14,29 @@ export const harnesses: { readonly [agent in AgentName]: Harness } = {
   codex,
   agy,
   opencode,
+  // Nova is agent pi: the adapter carries the model it runs on.
+  pi: withNova(pi),
 }
 
 export const agents = Object.keys(harnesses) as AgentName[]
+
+/**
+ * How `agent` takes part in agents' messaging in the release its session is bound with
+ * (`Harness.messagingAt`), or as its profile has it where that version is unknown.
+ */
+export const messagingOf = (
+  agent: AgentName,
+  version: string | null | undefined,
+): MessagingProfile => {
+  const { messaging, messagingAt } = harnesses[agent]
+  return version && messagingAt ? messagingAt(version) : messaging
+}
+
+/**
+ * Whether the shipping gate is `agent`'s hook alone (`Harness.hookGate`): no permission dialog
+ * of its own stands behind a silent hook.
+ */
+export const hookGated = (agent: AgentName): boolean => harnesses[agent].hookGate === true
 
 /**
  * The kind of ask `event` is to `agent`'s harness, or undefined where it asks nothing: only

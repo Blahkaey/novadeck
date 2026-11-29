@@ -1,3 +1,4 @@
+import { keepMainOffWhy } from "@novadeck/core/files"
 import type { TerminalKey } from "@novadeck/core/port"
 import { isAgentProgram } from "@novadeck/core/terminals/process"
 import type { Workspace } from "@novadeck/core/types"
@@ -166,12 +167,17 @@ export const filesGroups = (
             },
             {
               label: "Checkout is behind main",
-              hint: 'Open Files: under the header a line says "main is 3 behind origin" with Update; Update moves the checkout (the line goes, Receipt.tsx appears in src/checkout and Price.tsx leaves src/components)',
+              hint: 'Open Files: a row over the tree ("main storefront", a branch icon with the attention dot) opens a card with git merge --ff-only origin/main and Run; Run moves the checkout (the row goes, Receipt.tsx appears in src/checkout and Price.tsx leaves src/components)',
               run: () => files.stand({ count: 3 }),
             },
             {
+              label: "Checkout is behind, Keep main current off",
+              hint: "Open Files: the row over the tree opens a card with the waiting merges, the command and Run, and no reason line (the person turned it off) (the checkout may be on any branch: Run moves main)",
+              run: () => files.stand({ count: 3, why: keepMainOffWhy }),
+            },
+            {
               label: "Checkout can't update",
-              hint: 'Open Files: the same line; Update gives way to "Can\'t update: Your changes to src/cart/useCart.ts would be overwritten." with Retry',
+              hint: "Open Files: the card; Run prints git’s refusal in red (error: Your local changes to the following files would be overwritten by merge) and says where main stays, with Run kept on the line",
               run: () =>
                 files.stand({
                   count: 3,
@@ -179,13 +185,27 @@ export const filesGroups = (
                 }),
             },
             {
+              label: "Checkout is ahead of origin",
+              hint: 'Open Files: the row over the tree (with the dot) opens a card that lists the two commits and git push origin main with Copy and Run (Run opens a terminal); with "Checkout is behind main" too, the card is Behind: origin\'s merges, git pull --rebase origin main as the first Run, then the commits and the push',
+              run: () => files.ahead(2),
+            },
+            {
+              label: "A nested repository has news",
+              hint: 'Open Files with src/ shown: the src/api folder icon wears the attention dot (hovering it says "1 behind origin, package-lock.json changed"); closing src puts the dot on it; a press on the src/api row opens the card (its arrow folds it), and the dot stays until main moves',
+              run: () => files.nest({ behind: true, landed: true }),
+            },
+            {
               label: "Checkout is up to date",
-              hint: "Open Files: the behind line goes within a few seconds (the panel asks again every 20 s while shown, or when it is shown again)",
-              run: () => files.stand(undefined),
+              hint: "Open Files: the row over the tree goes within a few seconds (the panel asks again every 20 s while shown, or when it is shown again)",
+              run: () => {
+                files.stand(undefined)
+                files.ahead(0)
+                files.nest(undefined)
+              },
             },
             {
               label: "Main moves the checkout",
-              hint: "Open Files with src/checkout and src/components open: within a few seconds src/checkout/Receipt.tsx is added and src/components/Price.tsx removed, as when a fetch fast-forwarded the checkout",
+              hint: "Open Files: the row over the tree (the lockfile changed) opens a card that lists the merges and the install, and the rail's Files toggle wears a dot while the panel is hidden. With src/checkout and src/components open, within a few seconds src/checkout/Receipt.tsx is added and src/components/Price.tsx removed, as when a fetch fast-forwarded the checkout",
               run: () => files.moveCheckout(),
             },
             {

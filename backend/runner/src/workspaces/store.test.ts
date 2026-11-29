@@ -3596,10 +3596,13 @@ describe("saved terminals", () => {
       inboxSnoozed: [],
       inboxHistory: [],
       hibernateAfterMinutes: 60,
-      worktrees: false,
+      worktrees: true,
+      keepMain: true,
       agentModes: false,
       agentMode: "herd",
       shippingGate: false,
+      nova: false,
+      murmur: false,
     })
     workspace.settings.saveRunner({ transcripts: false })
     workspace.settings.saveRunner({ welcomed: true })
@@ -3610,10 +3613,13 @@ describe("saved terminals", () => {
       inboxSnoozed: [],
       inboxHistory: [],
       hibernateAfterMinutes: 60,
-      worktrees: false,
+      worktrees: true,
+      keepMain: true,
       agentModes: false,
       agentMode: "herd",
       shippingGate: false,
+      nova: false,
+      murmur: false,
     })
   })
 
@@ -3671,16 +3677,25 @@ describe("saved terminals", () => {
     expect(workspace.settings.runner().shippingGate).toBe(false)
   })
 
-  it("keep whether agents get worktrees, off until turned on", ({ kept }) => {
+  it("keep whether Nova is on, off until turned on", ({ kept }) => {
     const workspace = kept()
-    expect(workspace.settings.runner().worktrees).toBe(false)
-    workspace.settings.saveRunner({ worktrees: true })
-    expect(workspace.settings.runner().worktrees).toBe(true)
-    // Changing another setting leaves it as it was.
-    workspace.settings.saveRunner({ transcripts: false })
+    expect(workspace.settings.runner().nova).toBe(false)
+    workspace.settings.saveRunner({ nova: true })
+    expect(workspace.settings.runner().nova).toBe(true)
+    workspace.settings.saveRunner({ nova: false })
+    expect(workspace.settings.runner().nova).toBe(false)
+  })
+
+  it("keep whether agents get worktrees, on until turned off", ({ kept }) => {
+    const workspace = kept()
     expect(workspace.settings.runner().worktrees).toBe(true)
     workspace.settings.saveRunner({ worktrees: false })
     expect(workspace.settings.runner().worktrees).toBe(false)
+    // Changing another setting leaves it as it was.
+    workspace.settings.saveRunner({ transcripts: false })
+    expect(workspace.settings.runner().worktrees).toBe(false)
+    workspace.settings.saveRunner({ worktrees: true })
+    expect(workspace.settings.runner().worktrees).toBe(true)
   })
 
   it("keep the Inbox's order the person dragged its rows into, and read a broken one as none", ({
@@ -3808,10 +3823,13 @@ describe("the messages", () => {
       inboxSnoozed: [],
       inboxHistory: [],
       hibernateAfterMinutes: 60,
-      worktrees: false,
+      worktrees: true,
+      keepMain: true,
       agentModes: false,
       agentMode: "herd",
       shippingGate: false,
+      nova: false,
+      murmur: false,
     })
     expect(reopened.terminalIdentity("a")).toMatchObject({ handle: "moth" })
     expect(reopened.terminalIdentity("b")).toBeUndefined()

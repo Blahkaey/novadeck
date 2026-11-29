@@ -25,6 +25,7 @@ const has = (setup: AgentSetup, trait: Trait): boolean => {
   if (trait === "plan") return setup.planning !== undefined
   if (trait === "forms") return setup.forms !== undefined
   if (trait === "pluginCopy") return setup.absent?.pluginCopy === undefined
+  if (trait === "hooks.off") return setup.absent?.["hooks.off"] === undefined
   return setup[trait] !== undefined
 }
 
@@ -71,11 +72,22 @@ export const prompted = async (
   const questions = [setup.trust?.folder?.shows, setup.trust?.hooks?.shows].filter(
     (question) => question !== undefined,
   )
+  // A loading line seen once stays seen: a resumed session's replayed conversation can scroll
+  // its banner away before that line goes, so once it has gone the prompt is drawn, banner or
+  // not. Otherwise the banner itself is on screen (a startup question can name the harness, so
+  // a banner seen once with it says nothing of the screen after).
+  let loaded = false
   await poll(
     async () => {
       const shown = await terminal.screen()
+      const loading = setup.loading?.test(shown) === true
+      loaded ||= loading
       const at = typeof banner === "string" ? shown.includes(banner) : banner.test(shown)
-      return at && !questions.some((question) => question.test(shown)) ? true : undefined
+      return (at || (loaded && shown.trim() !== "")) &&
+        !loading &&
+        !questions.some((question) => question.test(shown))
+        ? true
+        : undefined
     },
     `${terminal.handle} to show its prompt (${String(banner)}), past any startup question`,
     timeoutMs,
@@ -357,7 +369,7 @@ export const sent = (call: Call, to: string): boolean => {
   return last?.role === "tool" && new RegExp(` to @?${to} is queued`).test(last.text)
 }
 
-/** The doorbell's line, whatever its nonce (see docs/agent-messaging.md). */
+/** The doorbell's line, whatever its nonce (see dev-docs/agent-messaging.md). */
 export const ring = new RegExp(doorbell.source)
 
 /** One message a delivery carried, as its recipient's model read it. */

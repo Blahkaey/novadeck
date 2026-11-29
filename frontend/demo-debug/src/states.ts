@@ -21,6 +21,7 @@ import { createNewerChat } from "./newer"
 import { createDemoNotices } from "./notices"
 import { createChatPermits } from "./permits"
 import {
+  agentStarting,
   atStartupScreen,
   agentRanHere,
   backToPrompt,
@@ -43,6 +44,8 @@ import {
   otherTerminals,
   rename,
   runAgent,
+  runNova,
+  sleepingNova,
   runProgram,
   sleeping,
   starting,
@@ -412,6 +415,8 @@ const gallery: readonly {
   { name: "Asks (MCP)", state: (key, harness) => runAgent(key, harness), asks: "text" },
   { name: "Needs a sign-in", state: (key, harness) => runAgent(key, harness), asks: "action" },
   { name: "Unheard agent", state: (key, harness) => unheardAgent(key, harness) },
+  { name: "Nova", state: (key) => runNova(key) },
+  { name: "Agent starting", state: (key, harness) => agentStarting(key, harness) },
   { name: "At its startup screen", state: (key, harness) => atStartupScreen(key, harness) },
   { name: "Running a program", state: (key) => runProgram(key, "sleep") },
   { name: "Opened by an agent", state: (key) => openedByAgent(key, "pnpm") },
@@ -734,6 +739,16 @@ export const createDemoStates = (
         setting("Antigravity", "Window switches to Antigravity", (key, { dispatch }) =>
           dispatch(runAgent(key, "agy")),
         ),
+        setting(
+          "Nova",
+          "A pi the runner says is Nova's: its tab, window header, chat and Messages avatar say Nova with Novadeck's mark, and the footer's pi account leaves it out",
+          (key, { dispatch }) => dispatch(runNova(key)),
+        ),
+        setting(
+          "Nova, asleep",
+          "Nova with its session saved and no process: its tab says nova, its screen waits to wake nova, and closing it says nova is asleep in it",
+          (key, { dispatch }) => dispatch(sleepingNova(key)),
+        ),
         leading(
           "Leads the others",
           "Every other terminal joins its team; the wire joins them on the rail, in Grid and Canvas",
@@ -1049,6 +1064,11 @@ export const createDemoStates = (
           (key, { dispatch, harness }) => dispatch(unheardAgent(key, harness)),
         ),
         setting(
+          "Agent starting",
+          "The chosen harness starting, before its prompt shows: with the chat view on, its chat says it is starting, and what is sent waits as queued",
+          (key, { dispatch, harness }) => dispatch(agentStarting(key, harness)),
+        ),
+        setting(
           "At its startup screen",
           "The chosen harness held at a trust or update screen: the tab's need mark, no Inbox entry",
           (key, { dispatch, harness }) => dispatch(atStartupScreen(key, harness)),
@@ -1144,13 +1164,13 @@ export const createDemoStates = (
           run: limitAntigravity,
         },
         {
-          label: "opencode outdated",
+          label: "OpenCode outdated",
           hint: "Connected, with an update note in Preferences",
           run: outdateOpencode,
         },
         {
-          label: "opencode 2",
-          hint: "Connected, with a note that only opencode 1 works yet",
+          label: "OpenCode 2",
+          hint: "Connected, with a note that only OpenCode 1 works yet",
           run: unsupportOpencode,
         },
       ],

@@ -6,6 +6,7 @@ import { InboxProvider, useInboxOpener } from "../inbox/InboxProvider"
 import { InboxSheet } from "../inbox/InboxSheet"
 import {
   InboxToasts,
+  type LostBoard,
   type MoveBoard,
   type RefusedBoard,
   type ShowBoard,
@@ -16,10 +17,12 @@ import { PlanTextProvider } from "../inbox/plan-text"
 import { focusTerminalInput } from "../interaction/dom"
 import { anyAgentWorking } from "../projects/project-status"
 import { useDesktop } from "../shell/desktop"
+import { landingNoticePrefix } from "../sidebar/files-sync"
 import { useUiState, useWorkspaceServices, useWorkspaceState } from "./controller/context"
 import { dingOf } from "./ding"
 import { clickNotice, noticeBoard, entryOfNotice } from "./inbox-pings"
 import { watchInboxToasts } from "./inbox-toasts"
+import { watchLostToasts } from "./lost-toasts"
 import { watchMoveToasts } from "./move-toasts"
 import { usePanelPage, usePanelPlace } from "./panels-shown"
 import { currentState, mainWindowFocused, modalOpen } from "./selectors"
@@ -34,10 +37,12 @@ import { watchRefusedWindows } from "./window-toasts"
 const NoticeClicks = (): null => {
   const { backend, commands, ui } = useWorkspaceServices()
   const opener = useInboxOpener()
-  const { peekInbox, reveal, handOffTerminal } = commands
+  const { peekInbox, reveal, handOffTerminal, showPanel } = commands
   useEffect(
     () =>
       backend.notices?.onClick((terminalId) => {
+        // A notice about main moving is no terminal's: the Files panel shows what came in.
+        if (terminalId.startsWith(landingNoticePrefix)) return showPanel("files")
         // The backend's entries, as the Inbox may hold the entry back.
         const entries = backend.inbox?.state.getSnapshot().items ?? []
         const entryId = noticeBoard(backend.notices, dingOf(backend, ui))?.entryIdOf(terminalId)
@@ -56,7 +61,7 @@ const NoticeClicks = (): null => {
           entryId,
         )
       }),
-    [backend, ui, opener, peekInbox, reveal, handOffTerminal],
+    [backend, ui, opener, peekInbox, reveal, handOffTerminal, showPanel],
   )
   return null
 }
@@ -138,6 +143,16 @@ export const InboxHost = ({
   const followTold = useCallback((board: ToldBoard) => watchToldToasts(ui, board), [ui])
   // A panel's window of its own the person asked for that couldn't open.
   const followRefused = useCallback((board: RefusedBoard) => watchRefusedWindows(ui, board), [ui])
+  // Agents that are no longer connected, each told once, with Reconnect and where to see it.
+  const { openAgentSettings } = commands
+  const followLost = useCallback(
+    (board: LostBoard) =>
+      watchLostToasts(backend.agents, ui, board, {
+        reconnect: (agent) => backend.agents?.set(agent, true),
+        open: openAgentSettings,
+      }),
+    [backend, ui, openAgentSettings],
+  )
   // Brings the terminal an entry waits on into view, as its sidebar row does where the session
   // is on screen, else as a click on a notification about it does.
   const showTerminal = useCallback(
@@ -201,6 +216,7 @@ export const InboxHost = ({
           followMoves={followMoves}
           followTold={followTold}
           followRefused={followRefused}
+          followLost={followLost}
           showInbox={showInbox}
           peekInbox={peekInbox}
           showTerminal={showTerminal}

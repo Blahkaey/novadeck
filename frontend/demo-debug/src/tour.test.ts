@@ -1,16 +1,10 @@
-import type { AgentConnection } from "@novadeck/core/port"
-import { createStore } from "@novadeck/core/store"
 import { demoTour } from "@novadeck/demo/tour"
 import { demoTourRefusal } from "@novadeck/demo/tour-runs"
 
 import { describe, expect, it } from "./test"
 import { tourGroups } from "./tour"
 
-const connected: readonly AgentConnection[] = [
-  { agent: "claude", available: true, connected: true, busy: false },
-]
-
-const tourOf = () => demoTour(createStore(connected), () => undefined)
+const tourOf = () => demoTour(() => undefined)
 
 const runner = (tour: ReturnType<typeof tourOf>) => {
   const [group] = tourGroups(tour)
@@ -25,24 +19,42 @@ describe("the tour group", () => {
   it("fails only the next start, as a folder of the person's own does", async () => {
     const tour = tourOf()
     runner(tour)("Fail next start")
-    await expect(tour.prepare("claude")).rejects.toThrow(demoTourRefusal)
-    await expect(tour.prepare("claude")).resolves.toMatchObject({
+    await expect(tour.prepare()).rejects.toThrow(demoTourRefusal)
+    await expect(tour.prepare()).resolves.toMatchObject({
       directory: "~/.novadeck/tour",
-      brief: "launch",
-      model: "haiku",
+      brief: "doorbell",
+      model: "nova/gpt-6.1-terra",
       page: true,
     })
   })
 
-  it("refuses an agent that isn't connected, and leaves Antigravity's line to the doorbell", async () => {
-    const tour = demoTour(
-      createStore<readonly AgentConnection[]>([
-        { agent: "agy", available: true, connected: true, busy: false },
-      ]),
-      () => undefined,
-    )
-    await expect(tour.prepare("claude")).rejects.toThrow()
-    await expect(tour.prepare("agy")).resolves.toMatchObject({ brief: "doorbell" })
+  it("puts Nova in each state for the consent, and waits for it before a start", async () => {
+    const tour = tourOf()
+    const run = runner(tour)
+    expect(tour.agent.getSnapshot()).toEqual({ state: "ready" })
+    run("Tour Pi: downloading")
+    expect(tour.agent.getSnapshot()).toEqual({
+      state: "downloading",
+      received: 12_345_678,
+      size: 58_977_130,
+    })
+    run("Tour Pi: downloading, size unknown")
+    expect(tour.agent.getSnapshot()).toEqual({ state: "downloading" })
+    run("Tour Pi: not asked for")
+    expect(tour.agent.getSnapshot()).toEqual({ state: "off" })
+    run("Tour Pi: failed")
+    expect(tour.agent.getSnapshot()).toMatchObject({ state: "failed" })
+    await expect(tour.prepare()).rejects.toThrow("github.com")
+    run("Tour Pi: ready")
+    expect(tour.agent.getSnapshot()).toEqual({ state: "ready" })
+    await expect(tour.prepare()).resolves.toMatchObject({ directory: "~/.novadeck/tour" })
+  })
+
+  it("fails the next start as Nova's model service with no free ticket left does, with its sentence", async () => {
+    const tour = tourOf()
+    runner(tour)("Next start: no free ticket left")
+    await expect(tour.prepare()).rejects.toThrow("free Nova tickets")
+    await expect(tour.prepare()).resolves.toMatchObject({ directory: "~/.novadeck/tour" })
   })
 
   it("holds the next tour agent at a screen, answers it, and has it go quiet", () => {
@@ -69,14 +81,19 @@ describe("the tour group", () => {
 })
 
 describe("the tour the debug panel shares with the demo", () => {
-  it("runs the agents the panel connects, once it follows them", async () => {
-    const tour = demoTour(createStore<readonly AgentConnection[]>([]), () => undefined)
-    await expect(tour.prepare("claude")).rejects.toThrow()
-    tour.follow(createStore(connected), () => undefined)
-    await expect(tour.prepare("claude")).resolves.toMatchObject({ model: "haiku" })
+  it("answers the projects open at the tour's folder, in the workspace it follows, as removed", async () => {
+    const tour = demoTour(() => undefined)
+    await expect(tour.prepare()).resolves.toMatchObject({ removed: [] })
+    tour.follow(
+      () =>
+        ({
+          projects: [{ id: "p1", directory: "~/.novadeck/tour" }],
+        }) as never,
+    )
+    await expect(tour.prepare()).resolves.toMatchObject({ removed: ["p1"] })
   })
 
-  it("drives the story: answers the sheet and the modeller's question, quiets the team and the modeller", () => {
+  it("drives the story: answers the pitch and World's question, quiets the team and Core", () => {
     const tour = tourOf()
     const run = runner(tour)
     const sheets: unknown[] = []
@@ -85,23 +102,20 @@ describe("the tour the debug panel shares with the demo", () => {
     tour.sheet((answer) => sheets.push(answer))
     tour.mate((answer) => mates.push(answer))
     tour.stopped(() => stopped.push("stop"))
-    run("Tour story: answer the sheet (Fantasy, RPG)")
-    run("Tour story: answer the sheet (own words)")
-    run("Tour story: answer the modeller's question (Red)")
+    run("Tour story: answer the pitch (first game)")
+    run("Tour story: answer the pitch (own words)")
+    run("Tour story: answer World's question (Red)")
     run("Tour agent: stop")
-    run("Tour story: the lead's sheet waits until nudged")
-    run("Tour story: the modeller stays quiet until nudged")
-    run("Tour story: the modeller asks about the hero's colour")
-    expect(sheets).toEqual([
-      { world: 0, kind: 0 },
-      { world: "Modern", kind: "Racing" },
-    ])
+    run("Tour story: the lead's pitch waits until nudged")
+    run("Tour story: Core stays quiet until nudged")
+    run("Tour story: World asks about the hero's colour")
+    expect(sheets).toEqual([0, "Space pirates"])
     expect(mates).toEqual([0])
     expect(stopped).toEqual(["stop"])
     expect(tour.take()).toEqual({
       quiet: false,
       quietTeam: true,
-      quietModeller: true,
+      quietMate: true,
       mateAsks: true,
     })
   })
@@ -119,9 +133,9 @@ describe("the tour the debug panel shares with the demo", () => {
     const tour = tourOf()
     const run = runner(tour)
     run("Tour story: no page (as on a computer without Node or Python)")
-    await expect(tour.prepare("claude")).resolves.toMatchObject({ page: false })
+    await expect(tour.prepare()).resolves.toMatchObject({ page: false })
     tour.take()
-    await expect(tour.prepare("claude")).resolves.toMatchObject({ page: true })
+    await expect(tour.prepare()).resolves.toMatchObject({ page: true })
     run("Tour story: keeping fails")
     await expect(tour.keep!()).rejects.toThrow()
     await expect(tour.keep!()).resolves.toBeUndefined()

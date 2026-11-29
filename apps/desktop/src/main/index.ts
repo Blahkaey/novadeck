@@ -1,6 +1,7 @@
 // The desktop app's main process: what runs before anything else, then the launch that starts
 // the runner and opens the window, and the app's own events. Each domain is put together in
 // its own folder; this hands them to each other.
+import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, readFile, realpath, rm } from "node:fs/promises"
@@ -8,6 +9,7 @@ import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { createKeepAwake } from "@novadeck/core/desktop/keep-awake"
 import { consoleLogger, logPath, openSession, type Logger, type Session } from "@novadeck/log"
 import type { DesktopBadge, DesktopFeedbackAbout } from "@novadeck/protocol/bridge"
 import { pagesPartition } from "@novadeck/protocol/pages"
@@ -20,11 +22,13 @@ import {
   crashReporter,
   dialog,
   ipcMain,
+  type IpcMainEvent,
   Menu,
   nativeImage,
   nativeTheme,
   net,
   Notification,
+  powerSaveBlocker,
   webContents,
   powerMonitor,
   safeStorage,
@@ -53,6 +57,12 @@ import {
   windowControlsSide,
 } from "../bridge.js"
 import { openProcessLog, saltFileIn, type LogSetup } from "../logging.js"
+import { systemHold } from "./awake/holds.js"
+import {
+  registerKeepAwakeHoldingIpc,
+  registerKeepAwakeIpc,
+  tellKeepAwake,
+} from "./awake/keep-awake.js"
 import { dataFolderName, logsFolder } from "./data-folder.js"
 import { feedbackAbout, feedbackOrigin, registerFeedbackIpc, sendFeedback } from "./feedback.js"
 import { detectSoftwareGraphics } from "./graphics/software.js"
@@ -346,6 +356,9 @@ const panels = panelWindows<BrowserWindow>({
   outside: openOutside,
   focusChanged: tellWindowFocus,
 })
+
+// Whether an event comes from the main frame of an app window's own UI.
+const fromApp = (event: IpcMainEvent): boolean => appWindow(event) !== undefined
 
 // The app's own windows: a look's is out of sight and no one's to save, show or count, and a
 // panel window's page is its opener's.
@@ -740,6 +753,25 @@ const launch = async (): Promise<void> => {
   // Settled before the runner makes its database, which marks a data folder as used: a
   // launch that dies in between must not make the next one look like an update.
   await news.settleLaunch()
+  // The computer stays awake as the person wishes (Preferences, the footer's cup) while an agent
+  // works, or for as long as they say: the runner says when agents work, the page what the
+  // person wishes, and every window hears when a hold is taken or let go. GNOME's hold is
+  // started outside an AppImage's mount, as the system's programs expect.
+  const keepAwake = createKeepAwake(
+    systemHold({
+      platform: process.platform,
+      blocker: powerSaveBlocker,
+      spawn,
+      env: installedEnvironment(process.env, appImageMounts()),
+      log: logger.for("awake"),
+    }),
+    { changed: tellKeepAwake(() => appPages(appWindows())) },
+  )
+  registerKeepAwakeIpc(ipcMain, fromApp, keepAwake.wish)
+  registerKeepAwakeHoldingIpc(ipcMain, fromApp, keepAwake.holding)
+  // Timers stop while the computer sleeps: a timed hold that ended meanwhile ends on waking.
+  powerMonitor.on("resume", keepAwake.recheck)
+  process.once("exit", keepAwake.end)
   const settings = await remoteSettings()
   if (settings === null || quitting.stopping) return
   remote = settings
@@ -765,7 +797,7 @@ const launch = async (): Promise<void> => {
       murmurSource: murmur.source,
       softwareGraphics,
       log: (start) => JSON.stringify(logSetup(start)),
-      events: logRunnerEvents(logger, !app.isPackaged),
+      events: { ...logRunnerEvents(logger, !app.isPackaged), working: keepAwake.working },
     })
   // A port is shell access: only the main frame of this app's own window showing its
   // own UI may ask for one.

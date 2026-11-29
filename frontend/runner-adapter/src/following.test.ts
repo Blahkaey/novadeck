@@ -23,6 +23,46 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe("following another device", () => {
   context("when the runner tells of its settings as they change", () => {
+    it("shows where Nova's download stands, as the runner tells it", async () => {
+      const app = scripted({ shown: [], follows: true, nova: false })
+      app.settingsChanges.push(
+        settings({
+          nova: true,
+          novaFetch: { state: "downloading", received: 1_000_000, size: 59_000_000 },
+        }),
+      )
+      await settled()
+      expect(app.backend.nova!.enabled.getSnapshot()).toBe(true)
+      expect(app.backend.nova!.fetch.getSnapshot()).toEqual({
+        state: "downloading",
+        received: 1_000_000,
+        size: 59_000_000,
+      })
+      // A state a newer runner added reads as off.
+      app.settingsChanges.push(settings({ nova: true, novaFetch: { state: "paused" as "off" } }))
+      await settled()
+      expect(app.backend.nova!.fetch.getSnapshot()).toEqual({ state: "off" })
+      app.stop()
+    })
+
+    it("shows the tour where Nova's download stands", async () => {
+      const app = scripted({ shown: [], follows: true, nova: true, tour: true })
+      const { agent } = app.backend.tour!
+      app.settingsChanges.push(
+        settings({
+          nova: true,
+          novaFetch: { state: "downloading", received: 2_000_000, size: 59_000_000 },
+        }),
+      )
+      await settled()
+      expect(agent.getSnapshot()).toEqual({
+        state: "downloading",
+        received: 2_000_000,
+        size: 59_000_000,
+      })
+      app.stop()
+    })
+
     it("shows each switch as another device left it", async () => {
       const app = scripted({ shown: [], follows: true, inboxOrder: [], inboxSnoozed: [] })
       app.settingsChanges.push(

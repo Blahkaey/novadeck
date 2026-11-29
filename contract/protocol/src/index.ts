@@ -136,6 +136,8 @@ export {
   noteText,
 } from "./notes.js"
 export {
+  type OriginFailing,
+  originFailing,
   type PreviewHunk,
   previewHunk,
   type PreviewRename,
@@ -174,6 +176,8 @@ export {
   forgeNameRead,
   type PullRequest,
   pullRequest,
+  type PullRequestCheck,
+  pullRequestCheck,
 } from "./forges.js"
 export {
   dialogTextLimits,
@@ -230,6 +234,11 @@ export {
   filesExcludeLimits,
   type FolderBrowse,
   type FolderListing,
+  projectSync,
+  type ProjectSync,
+  type RepoSync,
+  type SyncLanding,
+  type SyncMerge,
   maxClientStateLength,
   type Project,
   sessionPatch,
@@ -250,6 +259,8 @@ export {
   maxInboxResolved,
   maxInboxEntryIdLength,
   runnerSettings,
+  novaFetch,
+  type NovaFetch,
   type RunnerSettings,
   type RunnerSettingsState,
 } from "./settings.js"

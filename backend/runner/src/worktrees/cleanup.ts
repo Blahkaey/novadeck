@@ -12,6 +12,13 @@ const log = logs.for("worktrees")
 /** Where a worktree's owner is: running or kept asleep, closed into History, or nowhere. */
 export type OwnerState = "open" | "history" | "gone"
 
+/** A repository's origin as the fetches left it: see `Cleanup.originStatus`. */
+export type OriginStatus = {
+  readonly fetchedAt?: number
+  readonly failed?: string
+  readonly failingSince?: number
+}
+
 /** What cleanup needs of the runner. */
 export type CleanupHost = {
   /** Where a terminal is. */
@@ -24,6 +31,12 @@ export type CleanupHost = {
   readonly fetcher?: MainFetcher
   /** Repositories beyond the tracked worktrees' that are kept fetched (compares of remote refs). */
   readonly repositories?: () => Promise<readonly string[]>
+  /** Every repository of an open project, whose checkout follows its origin's main as a worktree's does. */
+  readonly followed?: () => Promise<readonly string[]>
+  /** Told when the runner moved a repository's checkout to its main: see `FetcherOptions.landed`. */
+  readonly landed?: (commonDir: string, from: string, to: string, ref: boolean) => void
+  /** Whether a fetch is followed by moving main (the person's "Keep main current"); always when omitted. */
+  readonly keepMain?: () => boolean
   /** The runner's own folder for git's hooks to be pointed at while a checkout moves. */
   readonly hooksFolder?: string
 }
@@ -65,6 +78,8 @@ export class Cleanup {
       new MainFetcher({
         ...(host.now && { now: host.now }),
         ...(host.hooksFolder !== undefined && { hooksFolder: host.hooksFolder }),
+        ...(host.landed && { landed: host.landed }),
+        ...(host.keepMain && { follow: host.keepMain }),
       })
   }
 
@@ -73,13 +88,18 @@ export class Cleanup {
     return this.fetcher.fetchedAt(commonDir)
   }
 
-  /** When the repository was last fetched and why its last fetch failed, if it did. */
-  originStatus(commonDir: string): { fetchedAt?: number; failed?: string } {
+  /**
+   * When the repository was last fetched, why its last fetch failed if it did, and since when
+   * its fetches have been failing.
+   */
+  originStatus(commonDir: string): OriginStatus {
     const failed = this.fetcher.failure(commonDir)
     const fetchedAt = this.fetcher.fetchedAt(commonDir)
+    const failingSince = this.fetcher.failingSince(commonDir)
     return {
       ...(fetchedAt !== undefined && { fetchedAt }),
       ...(failed !== undefined && { failed }),
+      ...(failingSince !== undefined && { failingSince }),
     }
   }
 
@@ -104,8 +124,19 @@ export class Cleanup {
   }
 
   /** Fetches the repositories' origins now: see `MainFetcher.fetchNow`. */
-  fetchNow(commonDirs: Iterable<string>): Promise<void> {
-    return this.fetcher.fetchNow(commonDirs)
+  fetchNow(commonDirs: Iterable<string>, follow = true): Promise<void> {
+    return this.fetcher.fetchNow(commonDirs, follow)
+  }
+
+  /**
+   * Fetches a repository now where a pull request of it merged, and moves its checkout only where the
+   * sweep would: it has a tracked worktree, or is in an open project.
+   */
+  async fetchMerged(commonDir: string): Promise<void> {
+    const owned = this.service.all().some((row) => row.commonDir === commonDir)
+    const followed =
+      owned || ((await this.host.followed?.().catch(() => [])) ?? []).includes(commonDir)
+    await this.fetcher.fetchNow([commonDir], followed)
   }
 
   /** Starts the periodic look, and takes the first now. */
@@ -191,9 +222,11 @@ export class Cleanup {
     if (fetch) {
       const more = (await this.host.repositories?.().catch(() => [])) ?? []
       const owned = new Set(this.service.all().map(({ commonDir }) => commonDir))
-      // The checkout follows a fetch only for a repository with a tracked worktree: one that is on
-      // the schedule for a compare's sake alone is left as the person has it.
-      await this.fetcher.fetchDue([...owned, ...more], (commonDir) => owned.has(commonDir))
+      const followed = (await this.host.followed?.().catch(() => [])) ?? []
+      const follows = new Set([...owned, ...followed])
+      // The checkout follows a fetch for a repository with a tracked worktree, or one in an open
+      // project: one that is on the schedule for a compare's sake alone is left as the person has it.
+      await this.fetcher.fetchDue([...follows, ...more], (commonDir) => follows.has(commonDir))
     }
     const rows = this.service.all()
     const tracked = new Set(rows.map(({ path }) => path))

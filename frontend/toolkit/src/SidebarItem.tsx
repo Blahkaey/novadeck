@@ -1,12 +1,12 @@
 import { useId, type ComponentPropsWithoutRef, type ReactNode, type Ref } from "react"
 
+import { HandleChip } from "./HandleChip"
 import { Tooltip } from "./Tooltip"
 
 export const sidebarListClasses =
   "sidebar-list sidebar-scroll mt-2.5 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pb-3"
 
-// A sidebar row's parts, for a list whose rows are drawn as an item's without being one, such as
-// the History panel's one-line rows: the row (the item recipe draws it, its selection bar
+// A sidebar row's parts, for a list whose rows are drawn as an item's without being one: the row (the item recipe draws it, its selection bar
 // included; sidebar-item.css adds the row's own looks), its select button, its icon and its name.
 export const sidebarRowClasses = "item sidebar-item relative flex min-w-0 shrink-0"
 export const sidebarRowSelectClasses =
@@ -21,6 +21,21 @@ export const sidebarRowWideIconClasses =
 // item that is dimmed.
 export const sidebarRowNameClasses = (emphasized: boolean | "soft" = false): string =>
   `truncate text-body leading-[18px] ${emphasized === "soft" ? "font-semibold" : emphasized ? "font-bold" : "font-medium"}`
+
+// A row's owner as the end of its detail line, its plain `@handle`, which gives way to the
+// row's actions under the pointer (sidebar-item.css). Nothing for a row without one.
+export const SidebarItemHandle = ({
+  handle,
+  className = "",
+}: {
+  readonly handle: string | undefined
+  readonly className?: string
+}): React.JSX.Element | null => (
+  <HandleChip
+    handle={handle}
+    className={`handle-plain sidebar-item-handle sidebar-item-end ${className}`.trimEnd()}
+  />
+)
 
 const sidebarItemClasses = `${sidebarRowClasses} min-h-17 [&.dragging]:z-50`
 
@@ -133,13 +148,15 @@ export const SidebarItem = ({
           {description}
         </span>
       )}
-      {after}
+      {/* The rename field, then its actions, which stand beside its detail line, so the
+          keyboard meets them in the order they are seen, before what stands under the row. */}
       {editor}
       {actions && (
         <div className="sidebar-item-actions absolute right-2 bottom-[9px] flex h-6 shrink-0 items-center">
           {actions}
         </div>
       )}
+      {after}
     </div>
   )
 }

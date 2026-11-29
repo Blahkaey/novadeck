@@ -1,6 +1,5 @@
-import type { FileChange } from "@novadeck/core/files"
+import type { FileChange, RepoSync } from "@novadeck/core/files"
 import { HandleChip } from "@novadeck/toolkit/HandleChip"
-import { Tooltip } from "@novadeck/toolkit/Tooltip"
 import {
   ChevronRight,
   File,
@@ -12,12 +11,12 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  PanelRight,
   type LucideIcon,
 } from "lucide-react"
 import { useCallback } from "react"
 
 import { dimmedBy } from "./files-agents"
+import { asksLook, cardKindOf, lookWords } from "./files-sync"
 import {
   expandable,
   fileIconOf,
@@ -33,6 +32,7 @@ import {
   type FilesRow,
 } from "./files-tree"
 import type { Place } from "./files-window"
+import { RepoIcon, SyncDot, type SyncCardKind } from "./FilesSync"
 
 const plainIcons: Readonly<Record<FileIcon, LucideIcon>> = {
   code: FileCode,
@@ -104,7 +104,7 @@ const Chips = ({
   return (
     // The row's own label names everyone who changed it, so the chips stay out of what a
     // screen reader reads, and out of the tree, which holds only treeitems and groups.
-    <span className="files-chips text-caption" aria-hidden="true">
+    <span className="files-agent-chips" aria-hidden="true">
       {shown.map((handle) => (
         <span
           key={handle}
@@ -172,14 +172,26 @@ const Marks = ({
   return latest === 0 ? null : <Trail key={`${latest}/${shownTimes}`} latest={latest} />
 }
 
-const rowLabel = (row: FilesRow, everyone: readonly string[], cut: boolean): string =>
-  [row.node.name, row.node.kind, cut && "cut", everyone.map((handle) => `@${handle}`).join(" ")]
+const rowLabel = (
+  row: FilesRow,
+  everyone: readonly string[],
+  cut: boolean,
+  sync: RepoSync | undefined,
+): string =>
+  [
+    row.node.name,
+    row.node.kind,
+    cut && "cut",
+    everyone.map((handle) => `@${handle}`).join(" "),
+    sync ? lookWords(sync) : "",
+  ]
     .filter(Boolean)
     .join(", ")
 
 // One file or folder of the tree: its twisty, icon and name, the marks of the agents writing it,
 // and the chips of who worked it. A row cut to paste elsewhere is dimmed, and one a paste is
-// copying or moving now is busy: a spinner in its icon's place.
+// copying or moving now is busy: a spinner in its icon's place. Its menu is the panel's
+// (`filesMenu`), asked anywhere in the tree.
 export const TreeRow = ({
   row,
   place,
@@ -192,9 +204,15 @@ export const TreeRow = ({
   cut,
   busy,
   onActivate,
-  onOpenFolder,
   onFocus,
   onLight,
+  sync,
+  syncOpen,
+  dot,
+  hidden,
+  ring,
+  onRang,
+  onSync,
 }: {
   row: FilesRow
   // Where the row stands among its siblings: the tree draws only some of its rows, and a screen
@@ -214,17 +232,31 @@ export const TreeRow = ({
   busy: boolean
   // A click: opens a file, folds a folder.
   onActivate: (row: FilesRow) => void
-  // Opens a folder row in the pane; absent where the backend can't.
-  onOpenFolder: ((row: FilesRow) => void) | undefined
   onFocus: (path: string) => void
   onLight: (pointed: Pointed | undefined) => void
+  // The git repository this folder is, with how it stands against its origin's main.
+  sync?: RepoSync | undefined
+  // The card that hangs off this row now.
+  syncOpen?: SyncCardKind | undefined
+  // The attention dot on its icon: its repository asks a look the person hasn't taken, or, closed,
+  // it hides a repository that does. `ring` flares it as it arrives, and `onRang` says it played.
+  dot?: boolean
+  // The dot is one a closed folder hides, not its own repository's.
+  hidden?: boolean
+  ring?: boolean
+  onRang?: () => void
+  // Its row was pressed while its repository asks a look: its card opens.
+  onSync?: ((repo: RepoSync, kind: SyncCardKind, anchor: HTMLElement) => void) | undefined
 }): React.JSX.Element => {
   const { node, depth, open } = row
   const fileIcon = node.kind ? changedIcons[node.kind] : plainIcons[fileIconOf(node.name)]
   const Icon = node.folder ? (open ? FolderOpen : Folder) : fileIcon
   const everyone = chips?.everyone ?? []
   const branch = expandable(node)
-  const openable = node.folder && onOpenFolder !== undefined
+  // While its repository's icon shows, the whole row opens its card (a small icon is a hard
+  // target), and only the twisty folds it.
+  const opens = sync && onSync && asksLook(sync) && !hidden ? cardKindOf(sync) : undefined
+  const glyph = busy ? <span className="files-busy" /> : <Icon size={14} strokeWidth={1.5} />
   return (
     <div
       role="none"
@@ -236,7 +268,8 @@ export const TreeRow = ({
       data-pulse={pulse === undefined ? undefined : pulse % 2 === 1 ? "a" : "b"}
       data-selected={selected}
       data-cut={cut}
-      // Focus anywhere in the row, the pane button too, keeps the row drawn.
+      data-pointed={syncOpen !== undefined || undefined}
+      // Focus anywhere in the row keeps the row drawn.
       onFocus={() => onFocus(node.path)}
     >
       {Array.from({ length: depth }, (_, level) => (
@@ -259,44 +292,60 @@ export const TreeRow = ({
         tabIndex={tabStop ? 0 : -1}
         aria-expanded={branch ? open : undefined}
         aria-selected={node.folder ? undefined : selected}
-        aria-label={rowLabel(row, everyone, cut)}
+        aria-label={rowLabel(row, everyone, cut, sync)}
         aria-busy={busy || undefined}
-        // A double click's second click doesn't open the file again.
-        onClick={(event) => (node.folder || event.detail <= 1) && onActivate(row)}
+        aria-haspopup={opens === undefined ? undefined : "dialog"}
+        onClick={(event) => {
+          if (sync && onSync && opens !== undefined) {
+            // A double click's second click is no second press: the card stays open.
+            if (event.detail > 1) return
+            const icon = event.currentTarget.querySelector<HTMLElement>("[data-sync-mark]")
+            onSync(sync, opens, icon ?? event.currentTarget)
+          }
+          // A double click's second click doesn't open the file again.
+          else if (node.folder || event.detail <= 1) onActivate(row)
+        }}
       >
-        <span className="files-twisty" aria-hidden="true">
+        <span
+          className="files-twisty"
+          aria-hidden="true"
+          data-folds={(opens !== undefined && branch) || undefined}
+          onClick={(event) => {
+            if (opens === undefined) return
+            event.stopPropagation()
+            if (branch) onActivate(row)
+          }}
+        >
           {branch && <ChevronRight size={12} strokeWidth={1.5} data-open={open} />}
         </span>
-        <span className="files-icon" aria-hidden="true">
-          {busy ? <span className="files-busy" /> : <Icon size={14} strokeWidth={1.5} />}
-        </span>
+        {sync && opens !== undefined ? (
+          <RepoIcon repo={sync}>
+            {glyph}
+            {dot && <SyncDot ring={ring ?? false} {...(onRang && { onRang })} />}
+          </RepoIcon>
+        ) : (
+          <span className="files-icon" aria-hidden="true">
+            {glyph}
+            {dot && <SyncDot ring={ring ?? false} {...(onRang && { onRang })} />}
+          </span>
+        )}
         <span className="files-name text-body">{node.name}</span>
         <Marks row={row} shownTimes={shownTimes} />
       </button>
-      {chips && (
-        <Chips
-          row={row}
-          chips={chips}
-          lit={lit}
-          onLight={(handle) =>
-            onLight(handle === undefined ? undefined : { path: node.path, handle })
-          }
-        />
-      )}
-      {openable && (
-        <Tooltip content="Open in the pane">
-          {/* A pointer's shortcut to the menu's entry, which keyboards reach by the row's own menu. */}
-          <button
-            type="button"
-            className="icon-button files-row-action"
-            tabIndex={-1}
-            aria-hidden="true"
-            onClick={() => onOpenFolder(row)}
-          >
-            <PanelRight size={14} strokeWidth={1.75} />
-          </button>
-        </Tooltip>
-      )}
+      {chips?.shown.length ? (
+        <span className="files-chips text-caption" aria-hidden="true">
+          {chips && (
+            <Chips
+              row={row}
+              chips={chips}
+              lit={lit}
+              onLight={(handle) =>
+                onLight(handle === undefined ? undefined : { path: node.path, handle })
+              }
+            />
+          )}
+        </span>
+      ) : null}
     </div>
   )
 }

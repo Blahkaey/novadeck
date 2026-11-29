@@ -13,7 +13,7 @@ import { delimiter, join } from "node:path"
 import { MessageChannel } from "node:worker_threads"
 
 import { agy } from "@novadeck/harness-agy/index"
-import { startupCommand } from "@novadeck/protocol"
+import { startupCommand, type AgentIntegration, type AgentName } from "@novadeck/protocol"
 import { connectRunner } from "@novadeck/runner-client"
 import { messagePort } from "@novadeck/wire/client"
 import { servePort } from "@novadeck/wire/server"
@@ -27,7 +27,7 @@ import { hostless, ownHome } from "../testing/host.js"
 import type { Resources } from "../testing/resources.js"
 import { WorkspaceStore } from "../workspaces/store.js"
 import { harnesses } from "./registry.js"
-import { createHarnesses } from "./service.js"
+import { createHarnesses, locate, type ConnectionChange, type HarnessesOptions } from "./service.js"
 
 const windows = process.platform === "win32"
 
@@ -39,6 +39,8 @@ const path = require("node:path")
 const [agent, ...args] = process.argv.slice(2)
 const home = process.env.HOME
 fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify([agent, ...args]) + "\\n")
+// pi's version, as a bare semver: another program named pi says none, and is not pi.
+if (agent === "pi" && args[0] === "--version") { console.log("1.6.0"); return }
 // FAKE_ENV: where it writes the names of the variables it was given.
 if (process.env.FAKE_ENV) fs.writeFileSync(process.env.FAKE_ENV, JSON.stringify(Object.keys(process.env)))
 // FAKE_HANG: a step that never ends, and leaves a child holding its error output open.
@@ -84,7 +86,10 @@ type Fixture = {
   /** Where the stand-in agents are on PATH. */
   bin: string
   paths: ShellPaths
-  agents: (env?: NodeJS.ProcessEnv) => ReturnType<typeof createHarnesses>
+  agents: (
+    env?: NodeJS.ProcessEnv,
+    options?: Partial<HarnessesOptions>,
+  ) => ReturnType<typeof createHarnesses>
   calls: () => string[][]
 }
 
@@ -101,7 +106,7 @@ const it = base.extend<{ fixture: Fixture }>({
     mkdirSync(bin)
     const script = join(root, "agent.cjs")
     writeFileSync(script, fakeAgent)
-    for (const agent of ["claude", "codex", "agy", "opencode"])
+    for (const agent of ["claude", "codex", "agy", "opencode", "pi"])
       if (windows)
         writeFileSync(
           join(bin, `${agent}.cmd`),
@@ -135,8 +140,17 @@ const it = base.extend<{ fixture: Fixture }>({
         FAKE_LOG: log,
         ...env,
       })
-    const agents = (env: NodeJS.ProcessEnv = {}) =>
-      createHarnesses(() => Promise.resolve(paths), { home, env: environment(env) })
+    const agents = (env: NodeJS.ProcessEnv = {}, options: Partial<HarnessesOptions> = {}) => {
+      const made = createHarnesses(() => Promise.resolve(paths), {
+        home,
+        env: environment(env),
+        // A loss is confirmed by a second read; soon, in tests.
+        connectionConfirmMs: 10,
+        ...options,
+      })
+      resources.defer(() => made.close())
+      return made
+    }
     const calls = () => {
       try {
         return readFileSync(log, "utf8")
@@ -172,6 +186,7 @@ const installed = (home: string, ...agents: string[]) => {
     codex: [".codex"],
     agy: [".gemini", "antigravity-cli"],
     opencode: [".local", "share", "opencode"],
+    pi: [".pi", "agent"],
   }
   for (const agent of agents)
     mkdirSync(join(home, ...homes[agent as keyof typeof homes]), { recursive: true })
@@ -213,6 +228,7 @@ describe("agents Novadeck can connect", () => {
       { agent: "codex", available: true, connected: false },
       missing("agy"),
       missing("opencode"),
+      missing("pi"),
     ])
     // Installed and never run: no home yet, but the program is on PATH.
     expect(await fixture.agents().list()).toEqual([
@@ -220,6 +236,7 @@ describe("agents Novadeck can connect", () => {
       { agent: "codex", available: true, connected: false },
       { agent: "agy", available: true, connected: false },
       { agent: "opencode", available: true, connected: false },
+      { agent: "pi", available: true, connected: false },
     ])
   })
 
@@ -254,7 +271,7 @@ describe("agents Novadeck can connect", () => {
     fixture,
   }) => {
     const agents = fixture.agents()
-    for (const agent of ["claude", "codex", "agy", "opencode"] as const)
+    for (const agent of ["claude", "codex", "agy", "opencode", "pi"] as const)
       // eslint-disable-next-line no-await-in-loop -- Each connects in its turn, as the runner's queue has them.
       expect(await agents.set(agent, true)).toMatchObject({
         agent,
@@ -326,6 +343,7 @@ describe("agents Novadeck can connect", () => {
       { agent: "codex", available: true, connected: true },
       { agent: "agy", available: true, connected: true },
       { agent: "opencode", available: true, connected: false },
+      { agent: "pi", available: true, connected: false },
     ])
     expect(fixture.calls()).toContainEqual(["codex", "plugin", "add", "novadeck@novadeck"])
     expect(fixture.calls()).toContainEqual(["agy", "plugin", "install", fixture.paths.plugins.agy])
@@ -357,6 +375,160 @@ describe("agents Novadeck can connect", () => {
     expect(await agents.set("opencode", false)).toMatchObject({ connected: false })
     expect(existsSync(join(fixture.paths.plugins.opencode, "connected"))).toBe(false)
     expect(await agents.shims()).not.toContain("opencode")
+  })
+
+  it("connects pi by Novadeck's own marker, running none of its commands and writing nothing of its own", async ({
+    fixture,
+  }) => {
+    installed(fixture.home, "pi")
+    const agents = fixture.agents()
+    expect(await agents.set("pi", true)).toMatchObject({ connected: true })
+    expect(existsSync(join(fixture.paths.plugins.pi, "connected"))).toBe(true)
+    // Only its version is asked, for whether Novadeck's extension works with it.
+    expect(fixture.calls()).toEqual([["pi", "--version"]])
+    // Nothing of pi's own files: its extension loads per launch, through the shim's `-e`.
+    expect(existsSync(join(fixture.home, ".pi", "agent", "settings.json"))).toBe(false)
+    expect(await agents.set("pi", false)).toMatchObject({ connected: false })
+    expect(existsSync(join(fixture.paths.plugins.pi, "connected"))).toBe(false)
+  })
+
+  it.skipIf(windows)(
+    "take no other program named pi for it, such as Ubuntu's, until one says a version",
+    async ({ fixture }) => {
+      const install = {
+        env: { PATH: join(fixture.root, "apt") },
+        home: join(fixture.root, "nohome"),
+        platform: process.platform,
+        plugin: join(fixture.root, "plugin"),
+      }
+      const program = (folder: string, output: string): string => {
+        mkdirSync(join(fixture.root, folder), { recursive: true })
+        const path = join(fixture.root, folder, "pi")
+        writeFileSync(path, `#!/bin/sh\necho '${output}'\n`, { mode: 0o755 })
+        return path
+      }
+      // Ubuntu's `pi` prints digits of π: it is no pi, however it is named.
+      const apt = program("apt", "3.14159265358979")
+      expect(await locate("pi", harnesses.pi, install)).toBeUndefined()
+      // Another with a version is, and the first on PATH that says one.
+      const real = program("real", "1.6.0")
+      expect(
+        await locate("pi", harnesses.pi, { ...install, env: { PATH: join(fixture.root, "real") } }),
+      ).toBe(real)
+      expect(apt).not.toBe(real)
+    },
+  )
+
+  // Novadeck's plugin removed from each agent as another program would, outside Novadeck.
+  const removeOutside = (fixture: Fixture, agent: AgentName): void => {
+    const { home } = fixture
+    if (agent === "claude")
+      writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: {} }))
+    if (agent === "codex") writeFileSync(join(home, ".codex", "config.toml"), "")
+    if (agent === "agy")
+      rmSync(join(home, ".gemini", "config", "plugins", "novadeck"), { recursive: true })
+    if (agent === "opencode") rmSync(join(fixture.paths.plugins.opencode, "connected"))
+    if (agent === "pi") rmSync(join(fixture.paths.plugins.pi, "connected"))
+  }
+
+  it.for(["claude", "codex", "agy", "opencode", "pi"] as const)(
+    "tell of %s's plugin removed outside Novadeck as lost, until it is connected again",
+    async (agent, { fixture }) => {
+      installed(fixture.home, agent)
+      const agents = fixture.agents()
+      expect(await agents.set(agent, true)).toMatchObject({ connected: true })
+      const changes: ConnectionChange[] = []
+      agents.follow((change) => changes.push(change))
+      // A look finds nothing changed: nothing is told.
+      expect(await agents.connected(agent)).toBe(true)
+      expect(changes).toEqual([])
+      removeOutside(fixture, agent)
+      expect(await agents.connected(agent)).toBe(false)
+      expect(changes).toEqual([{ agent, connected: false, lost: true }])
+      expect(agents.disconnected(agent)).toBe(true)
+      expect((await agents.list()).find((each) => each.agent === agent)).toMatchObject({
+        connected: false,
+        lost: true,
+      })
+      // Looked at again, it is told once.
+      await agents.connected(agent)
+      expect(changes).toHaveLength(1)
+      expect(await agents.set(agent, true)).toEqual(
+        expect.not.objectContaining({ lost: expect.anything() as unknown }),
+      )
+      expect(changes.at(-1)).toEqual({ agent, connected: true, lost: false })
+      expect(agents.disconnected(agent)).toBe(false)
+    },
+  )
+
+  it("count no loss where a second read finds the plugin back, as a file caught mid-write", async ({
+    fixture,
+  }) => {
+    installed(fixture.home, "claude")
+    const agents = fixture.agents({}, { connectionConfirmMs: 200 })
+    await agents.set("claude", true)
+    const changes: ConnectionChange[] = []
+    agents.follow((change) => changes.push(change))
+    const settings = join(fixture.home, ".claude", "settings.json")
+    const whole = readFileSync(settings, "utf8")
+    writeFileSync(settings, whole.slice(0, 5))
+    setTimeout(() => writeFileSync(settings, whole), 20)
+    expect(await agents.connected("claude")).toBe(true)
+    // A list that reads it half written asks for that confirmation, and counts nothing itself.
+    writeFileSync(settings, whole.slice(0, 5))
+    setTimeout(() => writeFileSync(settings, whole), 20)
+    expect((await agents.list()).find((each) => each.agent === "claude")?.lost).toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(changes).toEqual([])
+    expect(agents.disconnected("claude")).toBe(false)
+  })
+
+  it("never count Novadeck's own disconnect, or its reinstall, as lost", async ({ fixture }) => {
+    installed(fixture.home, "claude")
+    const agents = fixture.agents()
+    await agents.set("claude", true)
+    await agents.connected("claude")
+    const changes: ConnectionChange[] = []
+    agents.follow((change) => changes.push(change))
+    expect(await agents.set("claude", false)).toEqual(
+      expect.not.objectContaining({ lost: expect.anything() as unknown }),
+    )
+    expect(changes).toEqual([{ agent: "claude", connected: false, lost: false }])
+    await agents.connected("claude")
+    expect(changes).toHaveLength(1)
+  })
+
+  it("count an agent whose sleepers can't be woken as lost, though no look saw it connected", async ({
+    fixture,
+  }) => {
+    installed(fixture.home, "codex")
+    const agents = fixture.agents()
+    const changes: ConnectionChange[] = []
+    agents.follow((change) => changes.push(change))
+    agents.strand("codex")
+    agents.strand("codex")
+    expect(changes).toEqual([{ agent: "codex", connected: false, lost: true }])
+    expect((await agents.list()).find((each) => each.agent === "codex")).toMatchObject({
+      lost: true,
+    })
+    // The person's own disconnect ends it too.
+    await agents.set("codex", false)
+    expect(changes.at(-1)).toEqual({ agent: "codex", connected: false, lost: false })
+    expect((await agents.list()).find((each) => each.agent === "codex")?.lost).toBeUndefined()
+  })
+
+  it("look at each agent's connection every few seconds while someone follows", async ({
+    fixture,
+  }) => {
+    installed(fixture.home, "claude")
+    const agents = fixture.agents({}, { connectionPollMs: 20 })
+    await agents.set("claude", true)
+    const changes: ConnectionChange[] = []
+    agents.follow((change) => changes.push(change))
+    removeOutside(fixture, "claude")
+    await vi.waitFor(() =>
+      expect(changes).toEqual([{ agent: "claude", connected: false, lost: true }]),
+    )
   })
 
   it("names Antigravity among the shimmed agents on Windows, with the cmd.exe pass-through or not", async ({
@@ -849,6 +1021,75 @@ describe.skipIf(windows)("resuming an agent's saved session", () => {
     expect(resumed("before-connecting")).toBe(false)
     await client.agents.set("claude", false)
     expect(saved.terminal(after)?.agents).toEqual({})
+  })
+
+  it("waits for an agent lost outside Novadeck, tells clients, and wakes its sleeper once connected", async ({
+    fixture,
+    resources,
+  }) => {
+    installed(fixture.home, "claude")
+    const database = join(fixture.root, "data", "workspace.sqlite")
+    const id = randomUUID()
+    const saved = new WorkspaceStore(database)
+    resources.defer(() => saved.close())
+    const project = await saved.createProject({ id: randomUUID(), name: "P", cwd: fixture.home })
+    const session = saved.createSession({ id: randomUUID(), projectId: project.id, name: "S" })
+    // Asleep in a turn the stop cut short, which the runner wakes by itself at its start.
+    saved.saveTerminal({
+      id,
+      sessionId: session.id,
+      cwd: fixture.home,
+      agents: { claude: { sessionId: "cut-short", seq: 1, turn: "running" } },
+      promptedAt: null,
+      handle: "moth",
+      naming: { person: null, opener: null, murmur: null, own: null, summary: null },
+      openedBy: null,
+      ledBy: null,
+      command: null,
+      lastProgram: "claude",
+      work: null,
+    })
+    const runner = createRunner({
+      database,
+      shell: join(fixture.root, "data", "shell"),
+      agents: { home: fixture.home, env: fixture.environment() },
+      terminals: { shell: "/bin/bash", env: fixture.environment() },
+    })
+    resources.defer(() => runner.close())
+    const { port1, port2 } = new MessageChannel()
+    servePort(runner.sessions, port1)
+    const client = await connectRunner(messagePort(() => Promise.resolve(port2)))
+    resources.defer(() => client.close())
+    const watch = client.agents.watch()
+    resources.defer(async () => void (await watch.return?.()))
+    const claude = (list: readonly AgentIntegration[]) =>
+      list.find((each) => each.agent === "claude")
+    // Claude Code isn't connected: the sleeper can't be woken, so it counts as lost.
+    await expect
+      .poll(async () => claude(await client.agents.list())?.lost, { timeout: 10_000 })
+      .toBe(true)
+    const listed = await client.terminals.list({ sessionId: session.id })
+    expect(listed.find((each) => each.id === id)).toMatchObject({ sleeping: true })
+    let seen = await watch.next()
+    while (claude(seen.value ?? [])?.lost !== true)
+      // eslint-disable-next-line no-await-in-loop -- Each value of the feed, in turn.
+      seen = await watch.next()
+    await client.agents.set("claude", true)
+    seen = await watch.next()
+    expect(claude(seen.value ?? [])).toMatchObject({ connected: true })
+    expect(claude(seen.value ?? [])?.lost).toBeUndefined()
+    // Connected again, the runner wakes it itself, resuming its session.
+    await expect
+      .poll(
+        () =>
+          fixture
+            .calls()
+            .some(
+              (call) => call[0] === "claude" && call.slice(-2).join(" ") === "--resume cut-short",
+            ),
+        { timeout: 20_000 },
+      )
+      .toBe(true)
   })
 
   it("lists the models an agent starts with, as its harness tells them", async ({ fixture }) => {

@@ -2,7 +2,7 @@
  * Which UIs and runners work together, as revisions of this contract. A UI and a runner from
  * different releases work together while each is inside the other's window, and are refused
  * at the handshake, with which side to update, once one isn't. Never later, with a call that
- * fails to decode or validate. docs/backend-api.md ("Versions") says how each kind of change
+ * fails to decode or validate. dev-docs/backend-api.md ("Versions") says how each kind of change
  * ships; `contract.json` beside this package is the contract as each release had it, which
  * `scripts/compatibility` compares the next one with.
  */
@@ -34,8 +34,52 @@ export const compatibility: Compatibility = {
   // 11: opencode, an agent the UI may name in an input (a resume, Preferences, the tour), which
   // runners before it refuse; and an agent's `limited` gains reasons (outdated, unsupported),
   // read tolerantly from here, which UIs before it don't.
-  // 12: the fork’s notes, editable project files and Inbox clearing require its runner.
-  revision: 12,
-  oldestClient: 12,
-  oldestRunner: 12,
+  // 12: the tour runs on opencode alone, on a model of Novadeck's (`tour.prepare` takes no
+  // agent, which a runner before it requires).
+  // 13: a terminal says which agent it is starting (a terminal's `expecting`), so a client
+  // shows its chat from the start.
+  // 14: clients follow each agent's connection, and hear of one lost outside Novadeck
+  // (`agents.watch`, an agent's `lost`).
+  // 15: pi, an agent the UI may name in an input (a resume, Preferences), marked since 15
+  // (`inputEnum`), so a runner at 14 stays in the window and a UI asks for it only of a runner at 15.
+  // 16: Novadeck's own pi behind an Experimental switch (settings' `bundledPi`, which a runner
+  // before it drops, and `bundledPiFetch`, which says where its download stands); a UI offers the
+  // switch only where the runner's settings report `bundledPi`.
+  // 17: a work's `title` and `changedAt`.
+  // 18: a work's pull request says its target branch, its checks one by one and where its review
+  // stands (`base`, `checks`, `review`), the checks' state and the review read tolerantly.
+  // 19: the repositories of a project whose origin keeps failing to fetch (`works.origins`).
+  // 20: Murmur behind an Experimental switch (settings' `murmur`, which a runner before it drops);
+  // a UI hides Murmur's offer and controls only where the runner's settings report it off.
+  // 21: the tour runs on Novadeck's own pi (`tour.fetch` downloads it ahead, and settings'
+  // `bundledPiFetch` says where that download stands while its switch is off too); a UI offers
+  // the tour only to a runner at 21, as one before it runs the tour on opencode.
+  // 22: a terminal and a closed terminal say when their agent is Nova, Novadeck's own pi (`nova`),
+  // which a UI before it shows as Pi.
+  // 23: each git repository in a project says how it stands against origin's main (`projects.sync`,
+  // `projects.syncSeen`), and `projects.updateCheckout` takes a repository's `path`.
+  // 24: "Keep main current" is a runner setting (settings' `keepMain`, which a runner before it
+  // drops); a UI offers the switch only where the runner's settings report it. The runner also
+  // moves the local main branch while the checkout is on another branch, so `projects.sync`
+  // shows a repository's landing, or its behind with a reason, off main too.
+  // 25: `projects.sync` adds what the Files card shows (a repository's `home` and `pullUrl`, a
+  // landing's `ref`, a behind's `command` and `local`) and `projects.updateCheckout` says what git
+  // printed on a refusal (`git`); all optional, so a UI reads a runner before it without them.
+  // 26: Nova and the tour are one Experimental switch: settings' `bundledPi` and `bundledPiFetch`
+  // are now `nova` and `novaFetch`, and `tour.fetch` does nothing (kept for UIs before 26), as
+  // the tour runs only while Nova is switched on. A UI before it reads neither setting, so offers
+  // no Nova switch of a runner at 26; one at 26 offers neither Nova nor the tour to a runner
+  // before it.
+  // 27: `projects.sync` adds a repository's `outgoing`: the commits main has that origin lacks and
+  // the command that pushes them, for the Files card that offers it. Optional, so a UI reads a
+  // runner before it without the card.
+  // 28: upstream's 27 with the fork's own: notes and the Todo board (`notes.*`), the Files panel's
+  // edits and imports, hiding files (`filesExclude`), browsing a runner's folders, editing a
+  // project window's file, and clearing the Inbox. The fork numbered those 12 before it took
+  // upstream's 12–27, so neither side's 12 is the other's: a UI here needs both sides', so no
+  // runner before 28, and a note's author may now be pi, which a fork UI at 12 can't read, so
+  // no UI before 28 either.
+  revision: 28,
+  oldestClient: 28,
+  oldestRunner: 28,
 }

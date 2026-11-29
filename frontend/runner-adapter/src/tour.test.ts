@@ -1,4 +1,5 @@
-import { TourNeedsAgent, type TourRun } from "@novadeck/core/port"
+import type { NovaFetchState, TourRun } from "@novadeck/core/port"
+import { createStore } from "@novadeck/core/store"
 import type { Runner } from "@novadeck/runner-client"
 import { WireError } from "@novadeck/wire"
 import { describe, expect, it } from "vitest"
@@ -7,9 +8,9 @@ import { runnerTour } from "./backend"
 
 const run: TourRun = {
   directory: "/home/x/.novadeck/tour",
-  command: "codex --model gpt-6-luna",
+  command: "opencode --model openrouter/openai/gpt-6-luna",
   brief: "launch",
-  model: "gpt-6-luna",
+  model: "openrouter/openai/gpt-6-luna",
   removed: [],
   page: true,
 }
@@ -25,6 +26,7 @@ const tourAnswering = (prepare: () => Promise<TourRun>): Runner["tour"] =>
 // The terminals the runner was asked to ring the artist's brief to, and the keeps it was asked.
 const rung: string[] = []
 const kept: boolean[] = []
+const agent = createStore<NovaFetchState>({ state: "off" })
 
 const track = <T>(work: Promise<T>): Promise<T> => work
 
@@ -33,26 +35,16 @@ describe("The runner's tour", () => {
     const tour = runnerTour(
       tourAnswering(() => Promise.resolve(run)),
       track,
+      agent,
     )
-    await expect(tour.prepare("codex")).resolves.toEqual(run)
-  })
-
-  it("names the agent to start first where it hasn't listed its models", async () => {
-    const tour = runnerTour(
-      tourAnswering(() =>
-        Promise.reject(new WireError("MODELS_UNLISTED", "Codex hasn't listed its models.")),
-      ),
-      track,
-    )
-    const refused = await tour.prepare("codex").catch((error: unknown) => error)
-    expect(refused).toBeInstanceOf(TourNeedsAgent)
-    expect(refused).toMatchObject({ agent: "codex", message: "Codex hasn't listed its models." })
+    await expect(tour.prepare()).resolves.toEqual(run)
   })
 
   it("rings the artist's brief to the terminal, as the runner's call", async () => {
     const tour = runnerTour(
       tourAnswering(() => Promise.resolve(run)),
       track,
+      agent,
     )
     await expect(tour.artist?.("t7")).resolves.toBeUndefined()
     expect(rung).toEqual(["t7"])
@@ -62,9 +54,19 @@ describe("The runner's tour", () => {
     const tour = runnerTour(
       tourAnswering(() => Promise.resolve(run)),
       track,
+      agent,
     )
     await expect(tour.keep?.()).resolves.toBeUndefined()
     expect(kept).toEqual([true])
+  })
+
+  it("shows where Nova's download stands", () => {
+    const tour = runnerTour(
+      tourAnswering(() => Promise.resolve(run)),
+      track,
+      agent,
+    )
+    expect(tour.agent).toBe(agent)
   })
 
   it("passes any other refusal on as it came", async () => {
@@ -72,7 +74,8 @@ describe("The runner's tour", () => {
     const tour = runnerTour(
       tourAnswering(() => Promise.reject(conflict)),
       track,
+      agent,
     )
-    await expect(tour.prepare("claude")).rejects.toBe(conflict)
+    await expect(tour.prepare()).rejects.toBe(conflict)
   })
 })

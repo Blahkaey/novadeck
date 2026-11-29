@@ -2,7 +2,7 @@ import type { OfferedUninstall } from "@novadeck/core/desktop/uninstall"
 import type { ForgeConnection, ForgeName } from "@novadeck/core/forges"
 import type { AgentName } from "@novadeck/core/harnesses"
 import { isOnBar } from "@novadeck/core/items"
-import type { AgentMode, Backend } from "@novadeck/core/port"
+import type { AgentMode, Backend, NovaFetchState } from "@novadeck/core/port"
 import { orderedTiles, tileOf } from "@novadeck/core/roster"
 import { activeProject } from "@novadeck/core/state"
 import type { SchemePreference, Tile } from "@novadeck/core/types"
@@ -54,6 +54,7 @@ import { useRouteDialog, type RouteDialog } from "./controller/useRouteDialog"
 import { Preferences, TerminalSearch, TourClosingCard, TourStage } from "./deferred-views"
 import { dingOf } from "./ding"
 import { moveQuestionOf, sameMoveQuestion } from "./move-question"
+import { useShownMurmur } from "./murmur-shown"
 import { NameOffer } from "./NameOffer"
 import { filesShown } from "./routing"
 import {
@@ -64,7 +65,12 @@ import {
   sameItems,
   shallowEqual,
 } from "./selectors"
-import { chatViewOn, switchOffExperimental, type ExperimentalFeatures } from "./ui-store"
+import {
+  chatViewOn,
+  revealExperimental,
+  switchOffExperimental,
+  type ExperimentalFeatures,
+} from "./ui-store"
 import { useForgeRuns } from "./useForgeRuns"
 import { useInstalls } from "./useInstalls"
 
@@ -137,6 +143,19 @@ const useAgentModes = (
   return agentModes && { enabled, onChange: agentModes.set }
 }
 
+// Whether Murmur shows and may run, for Preferences; undefined where the backend has no Murmur or
+// no switch for it.
+const useMurmurSwitch = (
+  backend: Pick<Backend, "murmur" | "murmurSwitch">,
+): { readonly enabled: boolean; readonly onChange: (enabled: boolean) => void } | undefined => {
+  const { murmurSwitch } = backend
+  const enabled = useSyncExternalStore(
+    murmurSwitch?.enabled.subscribe ?? always,
+    () => murmurSwitch?.enabled.getSnapshot() ?? false,
+  )
+  return backend.murmur && murmurSwitch && { enabled, onChange: murmurSwitch.set }
+}
+
 // Whether the shipping gate is on, for Preferences; undefined where the backend has none.
 const useShippingGate = (
   shippingGate: Backend["shippingGate"],
@@ -146,6 +165,40 @@ const useShippingGate = (
     () => shippingGate?.enabled.getSnapshot() ?? false,
   )
   return shippingGate && { enabled, onChange: shippingGate.set }
+}
+
+// Whether Nova is on, and where its download stands, for Preferences; undefined
+// where the backend has none, as a runner from before it.
+const useNova = (
+  nova: Backend["nova"],
+):
+  | {
+      readonly enabled: boolean
+      readonly fetch: NovaFetchState
+      readonly onChange: (enabled: boolean) => void
+    }
+  | undefined => {
+  const enabled = useSyncExternalStore(
+    nova?.enabled.subscribe ?? always,
+    () => nova?.enabled.getSnapshot() ?? false,
+  )
+  const fetch = useSyncExternalStore(
+    nova?.fetch.subscribe ?? always,
+    () => nova?.fetch.getSnapshot() ?? offFetch,
+  )
+  return nova && { enabled, fetch, onChange: nova.set }
+}
+const offFetch: NovaFetchState = { state: "off" }
+
+// Whether main is kept current, for Preferences; undefined where the backend has no such switch.
+const useKeepMain = (
+  keepMain: Backend["keepMain"],
+): { readonly enabled: boolean; readonly onChange: (enabled: boolean) => void } | undefined => {
+  const enabled = useSyncExternalStore(
+    keepMain?.enabled.subscribe ?? always,
+    () => keepMain?.enabled.getSnapshot() ?? true,
+  )
+  return keepMain && { enabled, onChange: keepMain.set }
 }
 
 // Whether agents get worktrees, for Preferences; undefined where the backend has none.
@@ -219,19 +272,26 @@ const useMurmur = (murmur: Backend["murmur"]): MurmurAddonValue | undefined => {
 type ExperimentalSetting = {
   readonly on: boolean | undefined
   readonly onChange: (on: boolean) => void
+  readonly revealed: boolean
+  readonly onReveal: () => void
 }
 
 // Preferences' Experimental switch: whether the desktop app follows experimental builds, which is
 // the IS_EXPERIMENTAL flag, asked of it each time Preferences opens; undefined where the app
 // offers no choice. The switch and the flag change at once, as the app remembers the choice.
-// Turning it off turns agent worktrees, agent modes and forge integrations off with it.
+// Turning it off turns agent modes, the shipping gate, Nova and Murmur's switch off
+// with it; a Murmur already installed keeps working (`switchOffExperimental`).
+// The switch is hidden while off until the person taps the version ten times; once revealed, or
+// on at any time in this run, it stays until the next launch (`experimentalRevealed`).
 const useExperimental = (
   channel: NonNullable<Backend["updates"]>["channel"],
   features: ExperimentalFeatures,
   open: boolean,
 ): ExperimentalSetting | undefined => {
-  const { setFeatureFlag } = useWorkspaceServices().commands
+  const { commands, ui } = useWorkspaceServices()
+  const { setFeatureFlag } = commands
   const flag = useFeatureFlag("IS_EXPERIMENTAL")
+  const revealed = useUiState((state) => state.experimentalRevealed)
   const [known, setKnown] = useState(false)
   // How many times the person flipped the switch: a read asked before the latest flip may
   // answer with the channel from before it, so it is not taken.
@@ -247,7 +307,7 @@ const useExperimental = (
         if (value !== "experimental") switchOffExperimental(features)
         setKnown(true)
       },
-      // A channel that can't be read counts as not experimental for worktrees.
+      // A channel that can't be read counts as not experimental for these features.
       () => {
         if (current && flips.current === asked) switchOffExperimental(features)
       },
@@ -259,6 +319,8 @@ const useExperimental = (
   return (
     channel && {
       on: known ? flag : undefined,
+      revealed,
+      onReveal: () => revealExperimental(ui),
       onChange: (next) => {
         flips.current += 1
         setFeatureFlag("IS_EXPERIMENTAL", next)
@@ -386,7 +448,10 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
   const agentModes = useAgentModes(backend.agentModes)
   const agentMode = useAgentMode(backend.agentMode)
   const shippingGate = useShippingGate(backend.shippingGate)
+  const nova = useNova(backend.nova)
+  const murmurSwitch = useMurmurSwitch(backend)
   const worktrees = useWorktrees(backend.worktrees)
+  const keepMain = useKeepMain(backend.keepMain)
   const agents = useAgents(backend.agents, backend.projectWindows?.extra === true)
   const installs = useInstalls(backend.agents)
   const driver = useTourRun()
@@ -416,7 +481,7 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
   }
   const approval = useApproval(backend.approvals, setAside)
   const voice = useVoice(backend.voice)
-  const murmur = useMurmur(backend.murmur)
+  const murmur = useMurmur(useShownMurmur(backend))
   const { go, closeDialog } = navigation
   const { chooseRecent, updatePreferences, openSearchResult, closeSwitcher } = commands
   const { confirmClose, cancelClose, retryAfterCrashLoop, dismissCrashLoop } = commands
@@ -536,8 +601,8 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
             : {})}
           onDone={() => {
             // The welcome dialog offers Agent Chat too. Starting has applied its choice already:
-            // kept on, the offer is moot and answered; unticked on purpose, it is no answer, so
-            // the offer only waits out this run and comes at a later launch.
+            // ticked, the offer is moot and answered; left unticked, as it starts, it is no answer,
+            // so the offer only waits out this run and comes at a later launch.
             if (chatViewOn(ui.getSnapshot())) commands.declineChatOffer()
             else commands.holdChatOffer()
             backend.agents?.finishWelcome()
@@ -606,11 +671,9 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
       {tour && (
         <TourConsentDialog
           consent={tour.consent}
-          agents={tour.agents}
-          connecting={tour.connecting}
-          onAgent={tour.choose}
+          agent={tour.agent}
+          onRetry={tour.retry}
           onStart={tour.start}
-          onStartAgent={tour.startAgent}
           onClose={tour.close}
         />
       )}
@@ -708,11 +771,15 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
           {...(agentModes ? { agentModes } : {})}
           {...(agentMode ? { agentMode } : {})}
           {...(shippingGate ? { shippingGate } : {})}
+          {...(nova ? { nova } : {})}
+          {...(murmurSwitch ? { murmurSwitch } : {})}
           {...(worktrees ? { worktrees } : {})}
+          {...(keepMain ? { keepMain } : {})}
           tour={tour !== undefined}
           notices={backend.notices !== undefined}
           screenReaderKnown={backend.screenReader !== undefined}
           scalable={backend.showScale !== undefined}
+          awake={backend.keepAwake !== undefined}
           systemSounds={backend.notices?.sounds === true}
           hearSound={dingOf(backend, ui).preview}
           chat={backend.conversations !== undefined}
@@ -726,7 +793,6 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
             ? {
                 forges: {
                   list: forgeList,
-                  onChange: backend.forges.set,
                   onInstall: (forge: ForgeName, command: string) => {
                     afterClose(() => forgeRuns.install(forge, command))
                   },

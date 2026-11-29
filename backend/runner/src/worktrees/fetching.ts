@@ -17,8 +17,8 @@ export const fetchTimeoutMs = 300 * 1000
 export const fetchGraceMs = 10 * 1000
 /** A repository fetched this recently is not fetched again for a new worktree's base. */
 export const recentFetchMs = 60 * 1000
-/** A repository that keeps failing is tried this seldom at the most. */
-const longestWaitMs = 60 * 60 * 1000
+/** When the Worktrees footer starts showing a failure (see frontend/core/src/fetch-age.ts). */
+const staleFetchMs = 60 * 60 * 1000
 
 /**
  * The variables a fetch runs with so it can never ask the person for anything: no terminal
@@ -49,6 +49,8 @@ type State = {
   failures: number
   /** Why the last fetch failed; undefined once one succeeded. */
   failed?: string | undefined
+  /** When the fetches began failing: the first failure since the last success. */
+  failingSince?: number | undefined
 }
 
 export type FetcherOptions = {
@@ -63,16 +65,26 @@ export type FetcherOptions = {
    * under way as the runner closes, when omitted.
    */
   readonly hooksFolder?: string
-  /** Whether a fetch is followed by moving the repository's checkout; always, when omitted. */
+  /**
+   * Whether a fetch is followed by moving the repository's checkout (or its local main, where
+   * the checkout is on another branch); always, when omitted. Read at each fetch. The person's
+   * Update ignores it.
+   */
   readonly follow?: () => boolean
+  /**
+   * Told each time the runner itself (not the person's Update) moved a checkout to its main,
+   * with the commits it moved between, and `ref` where only the local main branch moved (the
+   * checkout was on another branch); what it throws is logged, never raised.
+   */
+  readonly landed?: (commonDir: string, from: string, to: string, ref: boolean) => void
 }
 
 /**
  * Brings each tracked repository's `origin` up to date, so a branch merged on the remote reads
  * as merged here, and then moves the repository's own checkout up to its main where that is
  * safe (`fastForward`). One fetch at a time, each repository at most every five minutes; a
- * failure (offline, no origin, no access) is ignored and the repository waits longer before the
- * next.
+ * failure backs off until the footer reports it. Once visible, retry on the usual schedule
+ * so the warning clears soon after the origin recovers.
  */
 export class MainFetcher {
   private readonly states = new Map<string, State>()
@@ -81,6 +93,7 @@ export class MainFetcher {
   private readonly every: number
   private readonly environment: NodeJS.ProcessEnv
   private readonly follow: () => boolean
+  private readonly landed: FetcherOptions["landed"]
   private readonly hooksFolder: string | undefined
   private readonly ending = new AbortController()
   /** How many times each repository's checkout was moved, by common dir. */
@@ -98,6 +111,7 @@ export class MainFetcher {
     this.every = options.every ?? fetchEveryMs
     this.environment = options.environment ?? process.env
     this.follow = options.follow ?? (() => true)
+    this.landed = options.landed
     this.hooksFolder = options.hooksFolder
   }
 
@@ -109,6 +123,11 @@ export class MainFetcher {
   /** Why the repository's last fetch failed, or undefined if it did not (or none was tried). */
   failure(commonDir: string): string | undefined {
     return this.states.get(commonDir)?.failed
+  }
+
+  /** When the repository's fetches began failing, or undefined while the last one succeeded. */
+  failingSince(commonDir: string): number | undefined {
+    return this.states.get(commonDir)?.failingSince
   }
 
   /** How many times the repository's checkout was moved to its main since the runner began. */
@@ -183,7 +202,11 @@ export class MainFetcher {
         env: fetchEnv(this.environment, true),
         allowChanges,
       })
-      if (done.ok && done.moved) this.moves.set(commonDir, this.moved(commonDir) + 1)
+      if (done.ok && done.moved) {
+        // A move of the ref alone changes no file, so it isn't a move of the checkout.
+        if (done.ref !== true) this.moves.set(commonDir, this.moved(commonDir) + 1)
+        if (!allowChanges) this.tellLanded(commonDir, done.from, done.to, done.ref === true)
+      }
       if (!done.ok)
         log.debug("worktrees.checkout-kept", "Novadeck left a repository's own checkout as it is", {
           data: { commonDir, said: done.said },
@@ -194,6 +217,16 @@ export class MainFetcher {
         err: error,
       })
       return { ok: false, said: "Novadeck couldn't update it." }
+    }
+  }
+
+  private tellLanded(commonDir: string, from: string, to: string, ref: boolean): void {
+    try {
+      this.landed?.(commonDir, from, to, ref)
+    } catch (error) {
+      log.warn("worktrees.landed-failed", "Novadeck could not record where main moved", {
+        err: error,
+      })
     }
   }
 
@@ -225,10 +258,10 @@ export class MainFetcher {
    * or not. A repository already being fetched is not fetched twice: its fetch is waited for.
    * A failure leaves the repository's own schedule as it was.
    */
-  async fetchNow(commonDirs: Iterable<string>): Promise<void> {
+  async fetchNow(commonDirs: Iterable<string>, follow = true): Promise<void> {
     await Promise.all(
       [...new Set(commonDirs)].map((commonDir) =>
-        this.fetching(commonDir, this.stateOf(commonDir), true, true),
+        this.fetching(commonDir, this.stateOf(commonDir), true, follow),
       ),
     )
   }
@@ -283,14 +316,25 @@ export class MainFetcher {
       if (done.ok) {
         state.fetchedAt = at
         state.failed = undefined
+        state.failingSince = undefined
         state.failures = 0
         state.nextAt = at + this.every
+      } else if (done.kind === "exit" && !(await this.hasOrigin(commonDir))) {
+        // There was nothing to fetch. Check again on the regular schedule in case an origin is added.
+        state.failed = undefined
+        state.failingSince = undefined
+        state.failures = 0
+        if (!asked) state.nextAt = at + this.every
       } else {
+        state.failed = done.kind === "timeout" ? "git took too long" : done.said || "git failed"
+        state.failingSince ??= at
         if (!asked) {
           state.failures += 1
-          state.nextAt = at + Math.min(longestWaitMs, this.every * 2 ** state.failures)
+          const untilStale = state.failingSince + staleFetchMs - at
+          const wait =
+            untilStale <= 0 ? this.every : Math.min(untilStale, this.every * 2 ** state.failures)
+          state.nextAt = at + wait
         }
-        state.failed = done.kind === "timeout" ? "git took too long" : done.said || "git failed"
         log.debug("worktrees.fetch-failed", "Novadeck could not fetch a repository's origin", {
           data: { commonDir, kind: done.kind, said: done.said },
         })
@@ -298,6 +342,15 @@ export class MainFetcher {
     })().finally(() => this.under.delete(commonDir))
     this.under.set(commonDir, run)
     return run
+  }
+
+  /** Whether the repository has a remote named origin: git config names its address. */
+  private async hasOrigin(commonDir: string): Promise<boolean> {
+    const said = await this.run(homeOf(commonDir), ["config", "--get", "remote.origin.url"], {
+      cap: 4096,
+    })
+    // Only git's own word that there is none (exit 1) says so; anything else may be passing.
+    return said.ok || said.kind !== "exit" || said.status !== 1
   }
 
   /** What a git run that reaches the repository's origin runs with: see `fetchEnv`. */

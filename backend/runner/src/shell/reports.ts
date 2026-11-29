@@ -16,7 +16,7 @@ import { mcpAnswer, type McpCall } from "./mcp.js"
 const log = logs.for("reports")
 
 /**
- * What a Stop or prompt-time hook hears back as it asks (see docs/agent-messaging.md):
+ * What a Stop or prompt-time hook hears back as it asks (see dev-docs/agent-messaging.md):
  * what it prints, exactly as its agent expects, and the lease it acknowledges once it has
  * printed it. A null `stdout` leaves the hook to print what it does without Novadeck.
  */
@@ -140,7 +140,7 @@ const maxRelayHook = 2_100_000
 const relayStart = '{"relay":'
 
 /**
- * The versions of the relay protocol the runner speaks (see docs/backend-api.md, "Relay
+ * The versions of the relay protocol the runner speaks (see dev-docs/backend-api.md, "Relay
  * protocol"). An agent's plugin starts whichever relay the install that connected it
  * last copied in, so a runner can meet a relay older or newer than its own: when the
  * protocol changes, the runner keeps taking the version before it for a release. A
@@ -339,6 +339,17 @@ export type ReportHandlers = {
     session: string,
     listed: boolean,
   ) => void
+  /**
+   * A launcher's fetch of Novadeck's own copy of an agent, by `name` (`nova`), in the terminal
+   * its relay named: settles once it is in place, with the variables the agent is given where
+   * there are any (its model service's), telling its `progress` in lines a person reads, or fails
+   * with a reason a person reads. Absent, every fetch fails.
+   */
+  readonly fetch?: (
+    name: string,
+    progress: (line: string) => void,
+    terminalId: string,
+  ) => Promise<Readonly<Record<string, string>> | void>
 }
 
 export type Reports = {
@@ -349,7 +360,7 @@ export type Reports = {
 
 /**
  * Listens for Novadeck's relays (see backend/relay), which speak only the relay
- * protocol (docs/backend-api.md, "Relay protocol"). Each connection's first line names
+ * protocol (dev-docs/backend-api.md, "Relay protocol"). Each connection's first line names
  * the relay's version and what it carries: an agent's hook, a report or an ask, answered
  * with one line, a `HookAnswer`, and then perhaps acknowledged (see `serveHook`); or an
  * agent's MCP session, which stays open for as long as the agent runs, its tool calls
@@ -477,6 +488,28 @@ export const listenForReports = async (
     socket.setTimeout(readMs, () => socket.destroy())
     take(from)
   }
+  /**
+   * Answers a relay's fetch (`novadeck-relay fetch <name>`, which a launcher of Nova
+   * runs where its program isn't in place) with a line for each step of its progress,
+   * `{ progress }`, then `{ ready: true }` or `{ error }`, and ends. A download takes as long as it
+   * takes; the fetch itself gives up on one that stalls.
+   */
+  const serveFetch = async (socket: Socket, value: Fields): Promise<void> => {
+    const say = (line: object) => {
+      if (socket.writable) socket.write(`${JSON.stringify(line)}\n`)
+    }
+    const { name } = value
+    const from = sender(value)
+    try {
+      if (!from || typeof name !== "string" || !handlers.fetch)
+        throw new Error("Novadeck has nothing to fetch by that name.")
+      const env = await handlers.fetch(name, (progress) => say({ progress }), from.terminalId)
+      say({ ready: true, ...(env && Object.keys(env).length > 0 && { env }) })
+    } catch (error) {
+      say({ error: error instanceof Error ? error.message : String(error) })
+    }
+    socket.end()
+  }
   // Every connection, so closing ends the sessions that stay open.
   const sockets = new Set<Socket>()
   // Half open: a relay that ends its side after its hook still reads the answer, where the
@@ -520,6 +553,14 @@ export const listenForReports = async (
         socket.setTimeout(0)
         socket.off("data", first)
         serveHook(socket, value, text.slice(end + 1)).catch(() => socket.destroy())
+        return
+      }
+      if (object(value) && version !== undefined && value.kind === "fetch") {
+        // A download's own wait, which holds no runner open.
+        socket.setTimeout(0)
+        socket.unref()
+        socket.off("data", first)
+        serveFetch(socket, value).catch(() => socket.destroy())
         return
       }
       if (object(value) && version !== undefined && value.kind === "mcp") {

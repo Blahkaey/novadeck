@@ -1,7 +1,12 @@
 import { afterEach } from "vitest"
 import { page, userEvent, type Locator } from "vitest/browser"
 
-import { pressShortcut } from "../support/keyboard"
+import {
+  closePreferences,
+  openPreferencesOn,
+  preferencesDialog,
+  pressShortcut,
+} from "../support/keyboard"
 import { expectStaysTrue } from "../support/layouts"
 import {
   chooseTerminalsView,
@@ -388,7 +393,7 @@ describe("what a panel holds", () => {
       await noteField().fill("Check the refund flow")
       await sidebarPanel("History").click()
       await historySearch().fill("tax")
-      await expect.element(page.getByRole("heading", { name: /^History 1\/14$/ })).toBeVisible()
+      await expect.element(page.getByRole("heading", { name: /^History 1\/15$/ })).toBeVisible()
 
       await page.getByRole("button", { name: "Hide history" }).click()
       await expect.element(drawer("History")).not.toBeInTheDocument()
@@ -397,7 +402,7 @@ describe("what a panel holds", () => {
       await expect.element(drawer("History")).toBeVisible()
       await expect.element(page.getByRole("button", { name: "Hide history" })).toHaveFocus()
       await expect.element(historySearch()).toHaveValue("tax")
-      await expect.element(page.getByRole("heading", { name: /^History 1\/14$/ })).toBeVisible()
+      await expect.element(page.getByRole("heading", { name: /^History 1\/15$/ })).toBeVisible()
       await sidebarPanel("Notes").click()
       await expect.element(noteField()).toHaveValue("Check the refund flow")
     })
@@ -419,5 +424,41 @@ describe("what a panel holds", () => {
       await expect.element(drawer("History")).toBeVisible()
       await expect.poll(() => topOf(closedRows().last())).toBeCloseTo(scrolled, 0)
     })
+  })
+})
+
+describe("the agent worktrees switch", () => {
+  const worktrees = () => preferencesDialog().getByRole("switch", { name: "Agent worktrees" })
+
+  it("shows the Worktrees panel only while agent worktrees are on", async () => {
+    await openWorkspace("/projects/storefront/sessions/initial/focus?panel=worktrees")
+    await expect.element(sidebar()).toHaveAccessibleName("Worktrees")
+    // Turned off with Worktrees open, the panel goes and the sidebar goes back to Terminals.
+    await openPreferencesOn("Agents")
+    await expect.element(worktrees()).toHaveAttribute("aria-checked", "true")
+    await worktrees().click()
+    await closePreferences()
+    await expect.element(sidebarPanel("Worktrees")).not.toBeInTheDocument()
+    await expect.element(sidebar()).toHaveAccessibleName("Terminals")
+    // On again, it comes back.
+    await openPreferencesOn("Agents")
+    await worktrees().click()
+    await closePreferences()
+    await sidebarPanel("Worktrees").click()
+    await expect.element(sidebar()).toHaveAccessibleName("Worktrees")
+  })
+
+  it("forgets a step back to the Worktrees panel once it is gone", async () => {
+    await openWorkspace()
+    await sidebarPanel("Worktrees").click()
+    await sidebarPanel("Inbox").click()
+    await expect.element(sidebar()).toHaveAccessibleName("Inbox")
+    await openPreferencesOn("Agents")
+    await worktrees().click()
+    await closePreferences()
+    await expect.element(sidebarPanel("Worktrees")).not.toBeInTheDocument()
+    // The Inbox's toggle, with no Worktrees to go back to, hides the sidebar.
+    await sidebarPanel("Inbox").click()
+    await expect.element(sidebar()).not.toBeInTheDocument()
   })
 })

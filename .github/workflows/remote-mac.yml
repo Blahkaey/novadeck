@@ -1,7 +1,7 @@
 name: Remote Mac App
 
 # This fork's own build of the desktop app for an Intel Mac, which connects to a runner on
-# another machine (see "The desktop app on another machine's runner" in docs/backend-api.md).
+# another machine (see "The desktop app on another machine's runner" in dev-docs/backend-api.md).
 # It is packaged as Package packages a pull request's: unsigned, as version 0.0.0, which looks
 # for no updates, and without the voice and murmur engines, which a remote runner's machine
 # holds; but for Intel alone, on an Intel runner. The disk image is kept as an artifact of the

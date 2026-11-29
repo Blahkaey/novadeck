@@ -128,6 +128,7 @@ export const SidebarRail = ({
   lastDrop,
   worksMade,
   sessionsAsk,
+  filesNews,
   todosLeft = 0,
   detached = noneDetached,
   ownWindows = noneDetached,
@@ -159,6 +160,9 @@ export const SidebarRail = ({
   // What the sessions other than the open one ask of the person, in words, while any does: the
   // Terminals toggle's dot, description and tooltip, as Sessions is a view of its panel.
   sessionsAsk?: string | undefined
+  // What the project's repositories hold that the person has yet to look at (main moved on, or is
+  // behind), in words, while any does: the Files toggle's dot and tooltip.
+  filesNews?: string | undefined
   // How many of the open project's todos are still to do, which the Todo toggle's tooltip
   // says: a count for the person, not news, so it draws no dot.
   todosLeft?: number
@@ -251,6 +255,7 @@ export const SidebarRail = ({
             }
             flares={id === "worktrees" ? (worksMade ?? noneMadeIn) : undefined}
             sessionsAsk={id === "terminals" ? sessionsAsk : undefined}
+            filesNews={id === "files" ? filesNews : undefined}
             todosLeft={id === "todo" ? todosLeft : 0}
             dragging={dragging}
             focusRequest={focusRequest}
@@ -281,6 +286,7 @@ const RailToggle = ({
   drops,
   flares,
   sessionsAsk,
+  filesNews,
   todosLeft,
   dragging,
   focusRequest,
@@ -310,6 +316,8 @@ const RailToggle = ({
   flares: WorksMadeIn | undefined
   // What the other sessions ask of the person, on the Terminals toggle.
   sessionsAsk: string | undefined
+  // What the repositories hold that is news, on the Files toggle.
+  filesNews: string | undefined
   // On the Todo toggle, how many of the open project's todos are still to do.
   todosLeft: number
   // Some toggle is being dragged, which leaves no tooltip open.
@@ -355,7 +363,7 @@ const RailToggle = ({
             ? drops.last
             : todosLeft > 0
               ? `${todosLeft} to do`
-              : sessionsAsk,
+              : (sessionsAsk ?? (open ? undefined : filesNews)),
         open,
         view,
         back,
@@ -366,10 +374,12 @@ const RailToggle = ({
       id={id}
       className="segment relative inline-flex size-8 shrink-0 items-center justify-center p-2 [&>svg]:shrink-0"
       aria-label={badge?.label ?? label}
-      // The Terminals toggle keeps its name, so it is found by it; what the other sessions ask
-      // is its description, as is a panel's being in a window.
+      // The Terminals toggle keeps its name, so it is found by it; what the other sessions ask,
+      // or the repositories' news, is its description, as is a panel's being in a window.
       aria-description={
-        [away && capitalized(awayWords[away]), sessionsAsk].filter(Boolean).join(". ") || undefined
+        [away && capitalized(awayWords[away]), sessionsAsk ?? filesNews]
+          .filter(Boolean)
+          .join(". ") || undefined
       }
       data-detached={away ? true : undefined}
       aria-keyshortcuts={[
@@ -393,6 +403,7 @@ const RailToggle = ({
       {away && <span aria-hidden="true" className="rail-detached-mark" />}
       {badge && <BellDot rings={bellRings} />}
       {sessionsAsk && <BellDot rings={0} />}
+      {filesNews && !open && <BellDot rings={0} />}
       {drops && !dropsShown && <FlareDot drops={drops.count} />}
       {/* A dot of its own for each project, so the count it finds at a switch is old news. */}
       {flares !== undefined && !open && <FlareDot key={flares.projectId} drops={flares.count} />}

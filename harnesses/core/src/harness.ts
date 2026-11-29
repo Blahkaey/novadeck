@@ -29,6 +29,15 @@ export type Effort = (typeof efforts)[number]
 /** A model a harness can start with, and the efforts it takes. */
 export type Model = { readonly id: string; readonly efforts: readonly Effort[] }
 
+/**
+ * Where a harness runs in a terminal, as its hooks would be asked about there: the install,
+ * and its own program and the words it was started with, where the platform tells them (Linux).
+ */
+export type Where = Install & {
+  readonly program?: string
+  readonly argv?: readonly string[]
+}
+
 /** Where a harness lives on this machine, as its setup and inspection need it. */
 export type Install = {
   /** The person's login environment, which may move the harness's home. */
@@ -81,6 +90,12 @@ export type Harness = {
    * catches up.
    */
   readonly fallbacks?: (install: Install) => readonly string[]
+  /**
+   * Whether the program found under its name is the harness's: for a harness whose name another
+   * program shares (Ubuntu's `pi` prints digits of π), so that one is never taken for it, nor
+   * launched. Absent where nothing else goes by the name.
+   */
+  readonly identifies?: (program: string, install: Install) => Promise<boolean>
   /**
    * The one-line command that installs it on `platform`, which Novadeck's terminal runs
    * for the person, so it works in any shell Novadeck starts there (see `installer.ts`).
@@ -265,12 +280,20 @@ export type Harness = {
    * of its own holds, is read back once its hooks and activity are gone.
    */
   readonly plans?: (line: string) => readonly WrittenPlan[]
+  /**
+   * Whether the shipping gate is its hook alone: no permission dialog of its own stands behind a
+   * hook that says nothing (opencode's built-in default allows a shell command, and pi never
+   * asks). The gate's deny is then the hook's refusal, a permitted command's permits are spent
+   * at the call, and where the runner gives no answer the relay refuses what looks like shipping
+   * (`backend/relay`, `hook_gated`, pinned equal to this by its `rule-cases.json`).
+   */
+  readonly hookGate?: true
   /** How much of each feature Novadeck tells of it, from the sources its adapter reads. */
   readonly coverage: AgentCoverage
   /**
    * Whether work a turn leaves running, as a background subagent or command, wakes the
    * agent with a turn of its own once done, so it works on until then (see
-   * docs/harness-coverage.md, "Activity").
+   * dev-docs/harness-coverage.md, "Activity").
    */
   readonly wakes: boolean
   /**
@@ -278,7 +301,7 @@ export type Harness = {
    * Escape: Claude Code's transcript and Codex's `Interrupt` hook and rollout record the
    * interruption or the finish, and their Stop fires for a turn they took the key just
    * after the reply of, so the Stop alone is not the end. Antigravity fires its Stop only
-   * for a turn that finished, so there it is (see docs/harness-coverage.md, "Escape against
+   * for a turn that finished, so there it is (see dev-docs/harness-coverage.md, "Escape against
    * a reply on its way").
    */
   readonly records: boolean
@@ -286,6 +309,11 @@ export type Harness = {
   readonly launch: LaunchProfile
   /** How it takes part in agents' messaging: what its hooks print, and how it behaves. */
   readonly messaging: MessagingProfile
+  /**
+   * How a release of it takes part in agents' messaging, where that differs from `messaging`,
+   * by the version its session is bound with; `messaging` holds where the version is unknown.
+   */
+  readonly messagingAt?: (version: string) => MessagingProfile
   /** How its input box reads off its screen, which a prompt checks before and after it pastes. */
   readonly box: BoxProfile
   /** Where it draws its own things at its input, for the chat's live slice. */
@@ -306,6 +334,11 @@ export type Harness = {
    * observe the session with its transcript, as Antigravity's hooks do.
    */
   readonly transcriptOf?: (report: Report) => { sessionId: string; transcript: string } | undefined
+  /**
+   * The release of the process a report came from, where the report names it whether or not
+   * a session is bound: what `messagingAt` reads while the session's binding names none yet.
+   */
+  readonly processVersion?: (report: Pick<Report, "event" | "payload">) => string | undefined
   /**
    * How its TUI's dialogs for requests waiting on the person read on screen and take an
    * answer, so the chat can answer them (see `dialogs.ts`); absent where none can be.
@@ -366,10 +399,7 @@ export type Harness = {
    * without them. `where` holds the terminal's own program and environment where the runner
    * can tell them. Undefined when the harness couldn't answer; trusted when omitted.
    */
-  readonly hooksTrusted?: (
-    where: Install & { readonly program?: string },
-    cwd: string,
-  ) => Promise<boolean | undefined>
+  readonly hooksTrusted?: (where: Where, cwd: string) => Promise<boolean | undefined>
   /**
    * Whether the session a title shows, whose id starts with `prefix`, is one it just
    * started as a new root (Codex's /clear), not another it only shows, as a forked side
@@ -432,6 +462,22 @@ export type Harness = {
    * Code's background service.
    */
   readonly apart?: Apart
+  /**
+   * How long, in milliseconds, its agent is left running after a turn's end was told before
+   * Novadeck ends it: where its hook reports a turn's end before the agent has saved the
+   * conversation, so ending it at once leaves the conversation looking interrupted, which its
+   * next process resumes and runs by itself (Antigravity's, as it starts).
+   */
+  readonly saveMs?: number
+  /**
+   * Set where a process that starts resumes the conversations of its home that look
+   * interrupted, running them by itself (Antigravity's 1.5.17, as it starts), and a conversation
+   * whose process ends mid-turn looks so. A terminal closed while its agent works then has the
+   * turn stopped first, as the person's Stop does, so the work they closed isn't carried on
+   * by the next agent started there. Unset for Claude Code, Codex, opencode and pi, which
+   * leave an interrupted conversation as it is until the person resumes it.
+   */
+  readonly resumesInterrupted?: true
 }
 
 /**
@@ -453,7 +499,7 @@ export type Apart = (closed: {
 }) => Promise<readonly ApartProcess[]>
 
 /**
- * What a harness knows of agents' messaging (see docs/agent-messaging.md): what its hooks
+ * What a harness knows of agents' messaging (see dev-docs/agent-messaging.md): what its hooks
  * print when they ask Novadeck, each a whole line of the JSON it reads, and how it
  * behaves, so shared code never asks which harness it is. Nothing here says how it draws
  * its screen: the doorbell's checks are the same for every TUI.
@@ -485,9 +531,15 @@ export type MessagingProfile = {
   readonly call?: (delivery: string, event: string) => string
   /**
    * Whether a prompt-time delivery lasts only for the model call it was printed for, so
-   * each later call of the turn gets it again, as in Antigravity.
+   * each later call of the turn gets it again, as in Antigravity before 1.5.18.
    */
   readonly reinjectPerCall: boolean
+  /**
+   * Whether its prompt-time hook asks before every model call of a turn, so a lead's message
+   * reaches the agent at its next model call, whether or not what it printed lasts (as in
+   * Antigravity). Implied by `reinjectPerCall`.
+   */
+  readonly asksEveryCall?: true
   /**
    * Whether a prompt given while a turn runs runs its prompt hook as it is queued, not as it
    * is sent. What that hook prints rides the queued prompt, which the person or a Stop may
@@ -520,7 +572,7 @@ export type MessagingProfile = {
   /**
    * What an Escape in its question dialog does: `interrupts`, as Claude Code's and Codex's
    * end the turn there, or `skips`, as Antigravity's skips the question on screen and the
-   * turn goes on with that answer (see docs/harness-coverage.md). A skipping Escape ends
+   * turn goes on with that answer (see dev-docs/harness-coverage.md). A skipping Escape ends
    * no turn for delivery or the agent's activity. An Escape in a confirmation ends the turn
    * in all three.
    */
@@ -567,12 +619,15 @@ export type LaunchProfile = {
    * The words that continue its session by id, with the model and effort `choose` puts,
    * where each is given: after its program, or where its resume command takes its options.
    * Then the `kept` flags of the launch it resumes (see `kept`), but for the model and effort
-   * `choice` sets itself.
+   * `choice` sets itself. `transcript` is the session's file as its harness named it at bind,
+   * where the runner has it: for a harness whose resume by id asks a question from another folder
+   * than the session's (pi's), and which takes the file itself.
    */
   readonly resume?: (
     session: string,
     choice?: Choice,
     kept?: readonly string[],
+    transcript?: string,
   ) => readonly string[]
   /**
    * The flags of a launch a resume carries over, from the words an agent was started with
@@ -581,6 +636,11 @@ export type LaunchProfile = {
    * positional, the session, a print mode or a flag it doesn't know (`kept-flags.ts`).
    */
   readonly kept?: (argv: readonly string[]) => readonly string[]
+  /**
+   * The model and effort that words `kept` gave set, as a new agent of this harness, started
+   * by an agent of its own, takes them for its own: none of its other flags (`chosenFlags`).
+   */
+  readonly chosen?: (kept: readonly string[]) => Choice
   /**
    * Whether a resume of `claim` worked, from what the terminal shows so far: its bound
    * session (Claude Code's and Antigravity's id equals the claim) and whether its prompt
@@ -743,4 +803,10 @@ export type Run = {
   readonly instance: string | null
   /** Its transcript, as its hooks named it. */
   readonly transcript: string
+  /**
+   * The folder Novadeck writes the harness's own files to (`Install.plugin`), for a harness
+   * whose plugin keeps a record of its own beside the harness's transcript; asked for only by
+   * the watch that reads one.
+   */
+  readonly plugin?: () => Promise<string | undefined>
 }

@@ -4,11 +4,10 @@ import { isDemoForges, type ForgesScenario } from "@novadeck/demo/forges"
 import { isDemoWorks, type DemoWorks } from "@novadeck/demo/works"
 
 import type { DemoLaunch } from "./debug-demo"
-import { pageUpdateChannel } from "./desktop/updates"
 import type { DemoAction, DemoActionContext, DemoActionGroup } from "./types"
 import { placed } from "./works"
 
-const where = "Preferences > Experimental > Forge integrations"
+const where = "Preferences > Agents > Worktrees and pull requests"
 
 // One action per state the forges' rows can be in, each moving the demo's forges to it.
 const scenarios: readonly {
@@ -19,27 +18,27 @@ const scenarios: readonly {
   {
     label: "GitHub signed in, GitLab signed out",
     scenario: "start",
-    hint: `${where}: GitHub on, github.com Signed in; GitLab on, gitlab.com Signed out with a Sign in button; Azure DevOps not installed, with Install and its command (the state the demo starts in)`,
+    hint: `${where}: GitHub, github.com Signed in; GitLab, gitlab.com Signed out with a Sign in button; Azure DevOps not installed, with Install and its command (the state the demo starts in)`,
   },
   {
     label: "All signed in",
     scenario: "signed-in",
-    hint: `${where}: the three forges on, each host Signed in, no buttons`,
+    hint: `${where}: each forge's host Signed in, no buttons`,
   },
   {
     label: "All signed out",
     scenario: "signed-out",
-    hint: `${where}: the three forges on, each host Signed out with a Sign in button; Sign in closes Preferences and runs the command in a terminal, and when it ends the host reads Signed in`,
+    hint: `${where}: each forge's host Signed out with a Sign in button; Sign in closes Preferences and runs the command in a terminal, and when it ends the host reads Signed in`,
   },
   {
     label: "CLI missing",
     scenario: "missing",
-    hint: `${where}: GitHub reads Not installed. Needs gh with a disabled switch; GitLab and Azure DevOps offer Install with their command, which runs in a terminal, then the forge's switch appears`,
+    hint: `${where}: GitHub reads Not installed. Needs gh; GitLab and Azure DevOps offer Install with their command, which runs in a terminal, then the forge's host appears, Signed out`,
   },
   {
     label: "Token refused",
     scenario: "refused",
-    hint: `${where}: the three forges on, each host reads Token refused with the command that mends it shown under it`,
+    hint: `${where}: each forge's host reads Token refused with the command that mends it shown under it`,
   },
   {
     label: "Token refused, nothing to run",
@@ -49,22 +48,7 @@ const scenarios: readonly {
   {
     label: "Several hosts",
     scenario: "several-hosts",
-    hint: `${where}: GitHub on with two hosts, github.com Signed in and github.example.com Signed out with a Sign in button; the others off`,
-  },
-  {
-    label: "On, CLI since uninstalled",
-    scenario: "on-but-missing",
-    hint: `${where}: the three forges switched on but their tools gone: each row reads not installed, with Install where there is an installer, and lists no hosts`,
-  },
-  {
-    label: "Switch under way",
-    scenario: "busy",
-    hint: `${where}: GitHub's switch is pending and its note reads Switching off…; the others are off`,
-  },
-  {
-    label: "Switch failed",
-    scenario: "error",
-    hint: `${where}: GitHub is off and its note, in red, says gh could not read its token`,
+    hint: `${where}: GitHub with two hosts, github.com Signed in and github.example.com Signed out with a Sign in button; the others Signed in`,
   },
 ]
 
@@ -76,27 +60,27 @@ const states: readonly {
   {
     label: "No pull request",
     state: undefined,
-    hint: "Open Worktrees: the row has no #812 at its detail line's end, and its work's changes item has no #812 chip in its row",
+    hint: "Open Worktrees: the selected row has no #812 at its name line's end, and its work's changes item has no #812 chip in its row",
   },
   {
     label: "Pull request: draft",
     state: "draft",
-    hint: "Open Worktrees: the row's detail line ends in a muted dashed glyph and #812, a link Tab reaches; select the row to open its changes item, whose row has a #812 chip to open in the browser",
+    hint: "Open Worktrees: the selected row's name line ends in a muted #812; hover the row: its open-in-browser button stands where its handle was; select it to open its changes item, whose row has a #812 chip",
   },
   {
     label: "Pull request: open",
     state: "open",
-    hint: "Open Worktrees: the row's detail line ends in #812 in the text color; its changes item's row has a #812 chip",
+    hint: "Open Worktrees: the selected row's #812 is green; its changes item's row has a #812 chip",
   },
   {
     label: "Pull request: merged",
     state: "merged",
-    hint: "Open Worktrees: the row's #812 has a merge glyph, while the row's own merged icon follows git as before",
+    hint: "Open Worktrees: the selected row's #812 turns violet and its glyph a bold green ✓ (landed), with no bar under the number",
   },
   {
     label: "Pull request: closed",
     state: "closed",
-    hint: "Open Worktrees: the row's #812 has a closed glyph, muted",
+    hint: "Open Worktrees: the selected row's #812 turns rust, its glyph a ×, and the row is hatched as an ended tab is",
   },
 ]
 
@@ -110,22 +94,51 @@ const checks: readonly {
   {
     label: "CI failing",
     ci: "failing",
-    hint: "Open Worktrees: the selected row's pull request #812 (made open where it had none) shows its checks failing, in the failing color",
+    hint: "Open Worktrees: the selected row's #812 (made open where it had none) has a red segment in its bar, and its glyph is a bold red ✗",
   },
   {
     label: "CI running",
     ci: "running",
-    hint: "Open Worktrees: the selected row's pull request #812 (made open where it had none) shows its checks running",
+    hint: "Open Worktrees: the selected row's #812 (made open where it had none) has gray segments still running or waiting in its bar, and its glyph is ⣤",
   },
   {
     label: "CI passed",
     ci: "passed",
-    hint: "Open Worktrees: the selected row's pull request #812 (made open where it had none) shows its checks passed",
+    hint: "Open Worktrees: the selected row's #812 (made open where it had none) has an all-green bar, and a bold amber ? follows its branch (checks passed: yours to merge)",
   },
   {
     label: "No CI",
     ci: "none",
-    hint: "Open Worktrees: the selected row's pull request #812 (made open where it had none) shows no checks, as one that ran none does",
+    hint: "Open Worktrees: the selected row's #812 (made open where it had none) has no check segments, only its review's",
+  },
+]
+
+// Where a pull request's review stands, set on the selected terminal's work: an open pull request
+// is made where it had none: the last segment of the bar under its number.
+const reviews: readonly {
+  readonly label: string
+  readonly review: NonNullable<PullRequest["review"]>
+  readonly hint: string
+}[] = [
+  {
+    label: "Review approved",
+    review: "approved",
+    hint: "Open Worktrees: the selected row's #812 (made open where it had none) ends its bar in a green review segment",
+  },
+  {
+    label: "Changes requested",
+    review: "changes_requested",
+    hint: "Open Worktrees: the selected row's #812 (made open where it had none) ends its bar in a red review segment",
+  },
+  {
+    label: "Review required",
+    review: "required",
+    hint: "Open Worktrees: the selected row's #812 (made open where it had none) ends its bar in an outlined review segment (approval missing)",
+  },
+  {
+    label: "No review",
+    review: "none",
+    hint: "Open Worktrees: the selected row's #812 (made open where it had none) has no review segment, as none was asked for, and its tooltip says nothing of review",
   },
 ]
 
@@ -164,6 +177,14 @@ export const forgesGroups = (
             if (own) works.setCi(own.root, ci)
           },
         })),
+        ...reviews.map(({ label, review, hint }) => ({
+          label,
+          hint,
+          run: (context: DemoActionContext) => {
+            const own = target(works, context)
+            if (own) works.setReview(own.root, review)
+          },
+        })),
       ]
     : []
   return [
@@ -172,17 +193,14 @@ export const forgesGroups = (
       title: "Forges",
       actions: [
         {
-          label: "Offered, experimental channel",
-          hint: `Boots on the experimental channel with forge integrations offered: ${where} shows the three forges as the demo starts`,
+          label: "Offered",
+          hint: `${where} shows the three forges, as the demo starts`,
           reboots: true,
-          run: () => {
-            pageUpdateChannel.channel = "experimental"
-            launch.setForges(true)
-          },
+          run: () => launch.setForges(true),
         },
         {
           label: "Not offered",
-          hint: `${where} has no section, as on a runner without forges (needs the experimental channel to see the tab)`,
+          hint: `${where} has no section, as on a runner without forges`,
           reboots: true,
           run: () => launch.setForges(false),
         },

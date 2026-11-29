@@ -34,7 +34,7 @@ describe("the models call", () => {
     ).call(call)
     expect(answer).toEqual({
       ok: true,
-      models: { claude, codex: [], agy: [], opencode: [] },
+      models: { claude, codex: [], agy: [], opencode: [], pi: [] },
     })
   })
 
@@ -50,7 +50,13 @@ describe("the models call", () => {
 describe("the open call", () => {
   // Calls over a runner of fakes: a caller `moth` in /work, a client that opens every
   // terminal it is asked for as `t2`, and a record of what was asked, sent and noticed.
-  const setup = (bound: string[] = [], resting: string[] = [], rows: { agents: object }[] = []) => {
+  const setup = (
+    bound: string[] = [],
+    resting: string[] = [],
+    rows: { agents: object }[] = [],
+    // The transcript of a session that is Nova's (`Claims.isNova`).
+    own?: string,
+  ) => {
     const records = new Map<string, unknown>([
       [
         "t1",
@@ -71,8 +77,12 @@ describe("the open call", () => {
     let briefed = false
     let plain = 0
     let barred: string | undefined
+    let unwanted: AgentName | undefined
     let flagged: readonly string[] | undefined
     let given: { model: string; effort?: "low" | "max" } | undefined
+    // The program word its policy starts agents by, and whether the person's harness is connected.
+    let word: string | undefined
+    let online = true
     // How the client answers: it confirms the terminal in time, confirms it only after the
     // runner made it and the deadline passed, or makes none in time.
     let window: "confirms" | "slow" | "late" = "confirms"
@@ -105,12 +115,17 @@ describe("the open call", () => {
         ),
       openPolicy: () => ({
         ...(barred !== undefined && { refusal: barred }),
+        ...(unwanted !== undefined && {
+          refuseAgent: (agent: AgentName) =>
+            agent === unwanted ? "Not that one here." : undefined,
+        }),
         ...(flagged !== undefined && { flags: () => flagged! }),
-        ...(given !== undefined && { choice: () => given }),
+        ...(given !== undefined && { pinned: () => given }),
+        ...(word !== undefined && { program: () => word }),
       }),
       claims: () => claims,
       launcher: () => ({
-        connected: () => Promise.resolve(true),
+        connected: () => Promise.resolve(online),
         startsCommands: () => Promise.resolve(true),
         directory: (path: string) => Promise.resolve(path),
       }),
@@ -170,6 +185,12 @@ describe("the open call", () => {
     } as unknown as CallsHost
     const claims = new Claims({
       boundElsewhere: (_id, agent, session) => bound.includes(`${agent}:${session}`),
+      nova: {
+        owns: (agent: AgentName, transcript: string | undefined) =>
+          agent === "pi" && own !== undefined && transcript === own,
+        starts: () => true,
+        followSwitch: () => () => {},
+      },
     })
     const run = new Calls(1000, host)
     // The person's client: what it is asked, and its answer to the next request.
@@ -197,8 +218,17 @@ describe("the open call", () => {
       claims,
       opened,
       bar: (reason: string) => (barred = reason),
+      barAgent: (agent: AgentName) => (unwanted = agent),
       flag: (flags: readonly string[]) => (flagged = flags),
+      // The agent the caller runs, and the words it was launched with.
+      caller: (agent: AgentName, launch: readonly string[]) =>
+        Object.assign(records.get("t1") as object, {
+          summary: { id: "t1", handle: "moth", cwd: "/work", sessionId: "s", agent },
+          agents: { [agent]: { sessionId: "s", seq: 1, launch } },
+        }),
       give: (choice: { model: string; effort?: "low" | "max" }) => (given = choice),
+      word: (next: string) => (word = next),
+      offline: () => (online = false),
       mode: (next: AgentMode) => (mode = next),
       window: (next: typeof window) => (window = next),
       open: (request: object) =>
@@ -247,6 +277,32 @@ describe("the open call", () => {
     expect(run.sent).toEqual([])
     expect(run.notices).toEqual([{ to: "t2", text: leadNotice.openedLed("moth") }])
     expect(run.opened.startedWith).toBeUndefined()
+  })
+
+  it("starts an agent by its policy's own program, with no connection of the person's", async () => {
+    const run = setup()
+    run.offline()
+    // Without its own program, the person's harness must be connected.
+    expect(await run.open({ agent: "pi" })).toMatchObject({ ok: false })
+    run.word("novadeck-nova")
+    run.give({ model: "nova/gpt-6-luna" })
+    expect(await run.open({ agent: "pi", lead: true })).toMatchObject({ ok: true })
+    expect(run.asked.map(({ command }) => command)).toEqual([
+      "novadeck-nova --model nova/gpt-6-luna",
+    ])
+  })
+
+  it("resumes a session of Nova with no connection of the person's", async () => {
+    const own = "/data/nova/agent/sessions/--t--/1_s-9.jsonl"
+    const rows = [{ agents: { pi: { sessionId: "s-9", seq: 1, transcript: own } } }]
+    const run = setup([], [], rows, own)
+    run.offline()
+    expect(await run.open({ agent: "pi", resume: "s-9" })).toMatchObject({ ok: true })
+    expect(run.asked.map(({ command }) => command)).toEqual([`novadeck-nova --session ${own}`])
+    // The person's own pi's session still needs their pi.
+    const theirs = setup([], [], [{ agents: { pi: { sessionId: "s-8", seq: 1 } } }], own)
+    theirs.offline()
+    expect(await theirs.open({ agent: "pi", resume: "s-8" })).toMatchObject({ ok: false })
   })
 
   it("lets a lead open fifteen teammates a minute, from a budget that keeps other opens to five", async () => {
@@ -299,28 +355,57 @@ describe("the open call", () => {
     )
   })
 
-  it("starts an agent the call names no model for on the one the runner's policy gives", async () => {
+  it("starts an agent on the one the runner's policy pins", async () => {
     const run = setup()
     run.give({ model: "opus", effort: "low" })
     await run.open({ agent: "claude" })
     expect(run.asked[0]!.command).toBe("claude --model opus --effort low")
   })
 
-  it("still refuses an effort with no model, whatever the runner's policy gives", async () => {
+  it("starts an agent of the caller's own harness on the caller's model and effort", async () => {
     const run = setup()
-    run.give({ model: "opus", effort: "low" })
-    expect(await run.open({ agent: "claude", effort: "max" })).toEqual({
-      ok: false,
-      reason: "Give a model with effort: Claude Code's efforts depend on the model.",
-    })
+    run.caller("claude", ["--model", "opus", "--effort", "low", "--permission-mode", "plan"])
+    await run.open({ agent: "claude" })
+    // Only the model and effort come along, never the permission mode.
+    expect(run.asked[0]!.command).toBe("claude --model opus --effort low")
   })
 
-  it("starts an opencode agent the call names no model for on the policy's, by its own flag", async () => {
+  it("starts the agent on the model the call names, with nothing inherited", async () => {
     const run = setup()
-    run.give({ model: "opencode/e2e-free" })
+    run.caller("claude", ["--model", "opus", "--effort", "low"])
+    await run.open({ agent: "claude", model: "opus", effort: "max" })
+    expect(run.asked[0]!.command).toBe("claude --model opus --effort max")
+    expect(await run.open({ agent: "claude", effort: "max" })).toMatchObject({ ok: false })
+  })
+
+  it("starts an agent of another harness on the user's defaults", async () => {
+    const run = setup()
+    run.caller("claude", ["--model", "opus", "--effort", "low"])
+    await run.open({ agent: "codex" })
+    expect(run.asked[0]!.command).toBe("codex")
+  })
+
+  it("starts an agent on the pinned choice, not the caller's", async () => {
+    const run = setup()
+    run.caller("claude", ["--model", "opus", "--effort", "low"])
+    run.give({ model: "opus", effort: "max" })
+    await run.open({ agent: "claude" })
+    expect(run.asked[0]!.command).toBe("claude --model opus --effort max")
+  })
+
+  it("starts on the user's defaults when the caller's model isn't one its harness offers", async () => {
+    const run = setup()
+    run.caller("claude", ["--model", "retired", "--effort", "low"])
+    expect(await run.open({ agent: "claude" })).toMatchObject({ ok: true })
+    expect(run.asked[0]!.command).toBe("claude")
+  })
+
+  it("starts an opencode agent on the policy's model, though the person's models don't list it", async () => {
+    const run = setup()
+    run.give({ model: "openrouter/not-listed" })
     const answer = await run.open({ agent: "opencode" })
     expect(answer).toMatchObject({ ok: true })
-    expect(run.asked[0]!.command).toBe("opencode --model opencode/e2e-free")
+    expect(run.asked[0]!.command).toBe("opencode --model openrouter/not-listed")
   })
 
   it("starts on the runner's policy model with no effort where it gives none", async () => {
@@ -330,11 +415,11 @@ describe("the open call", () => {
     expect(run.asked[0]!.command).toBe("claude --model opus")
   })
 
-  it("keeps the model the call names over the one the runner's policy gives", async () => {
+  it("starts on the policy's model whatever the call names", async () => {
     const run = setup()
     run.give({ model: "haiku" })
     await run.open({ agent: "claude", model: "opus", effort: "max" })
-    expect(run.asked[0]!.command).toBe("claude --model opus --effort max")
+    expect(run.asked[0]!.command).toBe("claude --model haiku")
   })
 
   it("starts an agent with a brief as its prompt's doorbell, and leads it by default", async () => {
@@ -527,6 +612,15 @@ describe("the open call", () => {
     expect(run.sent).toEqual([])
   })
 
+  it("refuses the one agent the host bars in the folder, and opens another", async () => {
+    const run = setup()
+    run.person()
+    run.barAgent("claude")
+    expect(await run.open({ agent: "claude" })).toEqual({ ok: false, reason: "Not that one here." })
+    expect(run.asked).toEqual([])
+    expect(await run.open({ agent: "codex" })).toMatchObject({ ok: true })
+  })
+
   it("refuses a command that would start an agent session", async () => {
     const run = setup()
     run.person()
@@ -704,6 +798,63 @@ describe("the mode call", () => {
   })
 })
 
+describe("the describe call", () => {
+  // A caller `moth` (t1), and `fox` (t2), each led by whomever `ledBy` names, in the mode given.
+  const setup = (mode: AgentMode, ledBy: { t1?: string; t2?: string } = {}) => {
+    const naming = { own: null as { title: string } | null, summary: "", murmur: null }
+    const records = new Map<string, unknown>([
+      ["t1", { terminal: { exiting: false }, token, summary: { id: "t1" }, naming, nudges: {} }],
+      [
+        "t2",
+        {
+          terminal: { exiting: false },
+          token,
+          summary: { id: "t2" },
+          naming: { ...naming },
+          nudges: {},
+        },
+      ],
+    ])
+    const host = {
+      agentMode: () => mode,
+      records: () => records,
+      stopping: () => false,
+      peers: () => ({ facts: () => Promise.resolve({}) }),
+      retitle: () => undefined,
+      save: () => undefined,
+      summarized: () => undefined,
+      messaging: () => ({
+        leadOf: (id: "t1" | "t2") =>
+          ledBy[id] === undefined ? undefined : { terminalId: ledBy[id], handle: "lead" },
+      }),
+    } as unknown as CallsHost
+    const describing = new Calls(1000, host)
+    const describes = (title: string, summary = "Builds the game.") =>
+      describing.call({ type: "describe", terminalId: "t1", token, request: { title, summary } })
+    return { describes }
+  }
+
+  it("asks, in a swarm, for parts that can go side by side as work starts with no team around it", async () => {
+    const { describes } = setup("swarm")
+    expect(await describes("Neon game")).toEqual({ ok: true, plan: true })
+    // The same work, said again or summed up anew, starts nothing.
+    expect(await describes("Neon game", "Builds the game's server.")).toEqual({ ok: true })
+    expect(await describes("neon GAME")).toEqual({ ok: true })
+    // Work on another subject starts again.
+    expect(await describes("Release notes")).toEqual({ ok: true, plan: true })
+  })
+
+  it("asks nothing in Herd or Solo", async () => {
+    expect(await setup("herd").describes("Neon game")).toEqual({ ok: true })
+    expect(await setup("solo").describes("Neon game")).toEqual({ ok: true })
+  })
+
+  it("asks nothing of a teammate, whose lead split the work, nor of a lead, which has", async () => {
+    expect(await setup("swarm", { t1: "t9" }).describes("Neon game")).toEqual({ ok: true })
+    expect(await setup("swarm", { t2: "t1" }).describes("Neon game")).toEqual({ ok: true })
+  })
+})
+
 describe("the permit call", () => {
   const permit = {
     type: "permit",
@@ -748,5 +899,146 @@ describe("the permit call", () => {
       reason: "Novadeck couldn't declare it.",
     })
     expect(on.declared).toEqual([])
+  })
+})
+
+describe("the done call", () => {
+  // A lead `moth` (t1), its member `fox` (t2) and another agent `owl` (t3), in the mode
+  // given; `fox` has no lead where `led` is false, and was opened by `opener`, by default its
+  // lead, or by the person where null.
+  const setup = (
+    mode: AgentMode,
+    led = true,
+    opener: string | null = "t1",
+    onItsWay: readonly unknown[] = [],
+  ) => {
+    const summary = (id: string, handle: string, openedBy: string | null = null) => ({
+      id,
+      handle,
+      title: `${handle}'s work`,
+      sessionId: "s",
+      openedBy,
+    })
+    const records = new Map<string, unknown>([
+      ["t1", { terminal: { exiting: false }, token, summary: summary("t1", "moth") }],
+      ["t2", { terminal: { exiting: false }, token, summary: summary("t2", "fox", opener) }],
+      ["t3", { terminal: { exiting: false }, token, summary: summary("t3", "owl") }],
+    ])
+    const notices: { to: string; text: string }[] = []
+    const saved: unknown[] = []
+    const host = {
+      agentMode: () => mode,
+      records: () => records,
+      inbox: () => ({
+        call: (_id: string, kind: string, request: unknown) => {
+          saved.push([kind, request])
+          return { ok: true, id: "r-1" }
+        },
+      }),
+      messaging: () => ({
+        leadOf: (id: string) =>
+          led && id === "t2" ? { terminalId: "t1", handle: "moth" } : undefined,
+        notice: (to: string, text: string, options?: { always?: boolean }) => {
+          // A message already on its way, as the caller's own report, stands in for it.
+          expect(options?.always).toBeUndefined()
+          notices.push({ to, text })
+        },
+        stillOnTheWay: (id: string) => (id === "t2" ? onItsWay : []),
+      }),
+    } as unknown as CallsHost
+    const runner = new Calls(1000, host)
+    const as = (terminalId: string) =>
+      runner.call({
+        type: "done",
+        terminalId,
+        token,
+        request: { subject: "Server built", body: "It runs." },
+      })
+    return { as, notices, saved }
+  }
+
+  it("tells a member's lead, in every mode, once the report is saved: the fact alone", async () => {
+    for (const mode of ["herd", "solo", "swarm"] as const) {
+      const run = setup(mode)
+      // eslint-disable-next-line no-await-in-loop -- In turn.
+      await run.as("t2")
+      expect(run.saved).toHaveLength(1)
+      expect(run.notices).toEqual([
+        {
+          to: "t1",
+          text: 'Novadeck · Team\n@fox · fox\'s work reported its task done: "Server built".',
+        },
+      ])
+    }
+  })
+
+  it("tells the agent that opened the caller, in every mode, where it isn't its lead", async () => {
+    for (const mode of ["herd", "solo", "swarm"] as const) {
+      const run = setup(mode, false, "t3")
+      // eslint-disable-next-line no-await-in-loop -- In turn.
+      await run.as("t2")
+      expect(run.notices).toEqual([
+        {
+          to: "t3",
+          text: 'Novadeck · Terminals\n@fox · fox\'s work reported its task done: "Server built".',
+        },
+      ])
+    }
+    const both = setup("herd", true, "t3")
+    await both.as("t2")
+    expect(both.notices.map(({ to }) => to)).toEqual(["t1", "t3"])
+  })
+
+  it("tells nobody where the person opened the caller and it has no lead", async () => {
+    const run = setup("swarm", false, null)
+    expect(await run.as("t2")).toEqual({ ok: true, id: "r-1" })
+    expect(run.notices).toEqual([])
+  })
+
+  it("tells nobody of an opener that is gone", async () => {
+    const run = setup("swarm", false, "t9")
+    await run.as("t2")
+    expect(run.notices).toEqual([])
+  })
+
+  it("says, in a swarm only, that an agent another agent opened may end itself, lead or none", async () => {
+    expect(await setup("swarm").as("t2")).toEqual({ ok: true, id: "r-1", ends: true })
+    expect(await setup("swarm", false, "t3").as("t2")).toEqual({ ok: true, id: "r-1", ends: true })
+    expect(await setup("swarm", true, null).as("t2")).toEqual({ ok: true, id: "r-1" })
+    expect(await setup("herd").as("t2")).toEqual({ ok: true, id: "r-1" })
+    expect(await setup("solo").as("t2")).toEqual({ ok: true, id: "r-1" })
+  })
+
+  it("says, in every mode, which of the caller's messages are still on their way", async () => {
+    const queued = {
+      ok: true,
+      to: "moth",
+      id: "m-1",
+      state: "queued",
+      route: "when its current turn ends",
+      asleep: undefined,
+    }
+    const held = { ok: true, to: "owl", id: "m-2", state: "held", held: "paused" }
+    const refused = { ok: false, reason: "no" }
+    for (const mode of ["herd", "solo"] as const)
+      // eslint-disable-next-line no-await-in-loop -- In turn.
+      expect(await setup(mode, true, "t1", [queued, held, refused]).as("t2")).toEqual({
+        ok: true,
+        id: "r-1",
+        waiting: [
+          { id: "m-1", to: "moth", state: "queued", route: "when its current turn ends" },
+          { id: "m-2", to: "owl", state: "held", held: "paused" },
+        ],
+      })
+    expect(await setup("swarm", true, "t1", [queued]).as("t2")).toEqual({
+      ok: true,
+      id: "r-1",
+      waiting: [{ id: "m-1", to: "moth", state: "queued", route: "when its current turn ends" }],
+      ends: true,
+    })
+  })
+
+  it("answers a caller that isn't a terminal here with nothing", async () => {
+    expect(await setup("swarm").as("t9")).toMatchObject({ ok: false })
   })
 })

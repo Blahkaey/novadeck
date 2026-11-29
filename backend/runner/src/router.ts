@@ -11,6 +11,8 @@ import {
   maxClientStateLength,
 } from "@novadeck/protocol"
 import { TerminalError } from "@novadeck/terminal"
+import { TourError } from "@novadeck/tour-runner/errors"
+import type { Tour } from "@novadeck/tour-runner/tour"
 import { dropUnknownKeys, type SessionContext } from "@novadeck/wire/server"
 import { implement, ORPCError } from "@orpc/server"
 
@@ -21,6 +23,7 @@ import { planSaveFolders } from "./companions/plan-folders.js"
 import type { Devices } from "./devices/devices.js"
 import { DomainError } from "./errors.js"
 import type { Forges } from "./forges/service.js"
+import type { Nova } from "./harnesses/nova.js"
 import type { Harnesses } from "./harnesses/service.js"
 import type { History } from "./history.js"
 import { logs } from "./log.js"
@@ -32,7 +35,6 @@ import type { ClientWindows } from "./terminals/client-windows.js"
 import type { Terminals } from "./terminals/index.js"
 import type { SeenTerminals } from "./terminals/seen.js"
 import type { Uploads } from "./terminals/uploads.js"
-import type { Tour } from "./tour/tour.js"
 import type { Voice } from "./voice/service.js"
 import type { Works } from "./works/works.js"
 import { copyEntry, createEntry, moveEntry, removeEntry } from "./workspaces/entries.js"
@@ -43,9 +45,10 @@ import type { Notes } from "./workspaces/notes.js"
 import { keptPreferences } from "./workspaces/preferences.js"
 import type { Preferences } from "./workspaces/preferences.js"
 import type { Projects } from "./workspaces/projects.js"
-import { SettingsFeed } from "./workspaces/settings-feed.js"
+import { LatestFeed, SettingsFeed } from "./workspaces/settings-feed.js"
 import type { WorkspaceStore } from "./workspaces/store.js"
 import type { MainCheckouts } from "./worktrees/main-checkout.js"
+import type { MainSync } from "./worktrees/main-sync.js"
 
 const log = logs.for("router")
 
@@ -54,7 +57,7 @@ const told = new Set<string>()
 
 // The wire serves its own handshake; the runner serves the rest of the contract. A newer UI
 // may send a field this runner doesn't know: it is dropped before the handler runs, so the
-// field must be one an older runner may ignore (docs/backend-api.md, "Versions"). The
+// field must be one an older runner may ignore (dev-docs/backend-api.md, "Versions"). The
 // contract's own schemas, which the runner also parses agents' tool arguments with, stay strict.
 const { wire: _, ...contracted } = contract
 const served = dropUnknownKeys(contracted, (procedure, keys) => {
@@ -75,8 +78,8 @@ export const apiError = (error: unknown): unknown => {
       message: error.message,
       data: error.data ?? (error.reason ? { reason: error.reason } : undefined),
     })
-  // The terminal library's codes are the contract's own, under the same names.
-  if (error instanceof TerminalError)
+  // The terminal library's codes, and the tour's, are the contract's own, under the same names.
+  if (error instanceof TerminalError || error instanceof TourError)
     return new ORPCError(error.code, {
       status: contractErrors[error.code].status,
       message: error.message,
@@ -124,11 +127,19 @@ const noWorks = {
   closeWork: () => Promise.reject(new DomainError("NOT_FOUND")),
   preview: () => Promise.resolve({ main: null, works: [], renames: [] }),
   fetch: () => Promise.resolve(),
+  origins: () => [],
 }
 
 // What the Files panel's checkout state is without a worktrees service: nothing to say or move.
 const noCheckouts = {
   read: () => Promise.resolve({ behind: null, moved: 0, head: null }),
+  update: () => Promise.resolve({ ok: false as const, said: "There is nothing to update." }),
+}
+
+// What the Files panel's repositories are without a worktrees service: none to tell of or move.
+const noSync = {
+  sync: () => Promise.resolve({ repos: [] }),
+  seen: () => Promise.resolve(),
   update: () => Promise.resolve({ ok: false as const, said: "There is nothing to update." }),
 }
 
@@ -175,6 +186,8 @@ export const createRouter = (options: {
   notes: Notes
   /** The projects' own checkouts against their remote's main. */
   checkouts?: Pick<MainCheckouts, "read" | "update">
+  /** Every repository of the projects against its origin's main; without it none is told of. */
+  mainSync?: Pick<MainSync, "sync" | "seen" | "update">
   agents: Harnesses
   /** The forges pull requests come from; without it none is offered. */
   forges?: Forges
@@ -196,6 +209,8 @@ export const createRouter = (options: {
   settingsSaved?: () => void
   /** The shipping gate was switched on or off by a settings change. */
   shippingSwitched?: () => void
+  /** Nova: its switch's change starts or stops its fetch, whose state settings report. */
+  nova?: Pick<Nova, "state" | "switched" | "follow">
   /** The shipping gate, whose standing permits the person takes back; without it, none stand. */
   shipping?: Pick<Shipping, "takeBack">
   /** Novadeck's tour; without it, starting one is a CONFLICT. */
@@ -210,6 +225,7 @@ export const createRouter = (options: {
   const works = options.works ?? noWorks
   const { notes } = options
   const checkouts = options.checkouts ?? noCheckouts
+  const mainSync = options.mainSync ?? noSync
   const forges = options.forges ?? noForges
   const tour: Pick<Tour, "prepare" | "brief" | "nudge" | "artist" | "keep"> = options.tour ?? noTour
   const devices: Pick<Devices, "mint" | "list" | "revoke"> = options.devices ?? noDevices
@@ -225,11 +241,36 @@ export const createRouter = (options: {
   // The projects' and sessions' changes, for clients that share them.
   const { projectFeed, sessionFeed } = projects
   // The person's settings and preferences as they change, for every device they use.
-  const runnerSettings = async () => ({
-    ...store.settings.runner(),
-    transcriptsAvailable: await options.transcriptsAvailable(),
-  })
+  // Nova's switch only where this runner can fetch it (it has the shell files): a
+  // UI offers the row only where the settings report the switch.
+  const runnerSettings = async () => {
+    const { nova, ...settings } = store.settings.runner()
+    return {
+      ...settings,
+      transcriptsAvailable: await options.transcriptsAvailable(),
+      ...(options.nova && { nova, novaFetch: options.nova.state() }),
+    }
+  }
   const settingsFeed = new SettingsFeed(runnerSettings)
+  // Where Nova's fetch stands, told as it moves.
+  options.nova?.follow(
+    () =>
+      void settingsFeed.changed().catch((error: unknown) =>
+        log.error("settings.feed-failed", "Novadeck could not tell clients of a change.", {
+          err: error,
+        }),
+      ),
+  )
+  // Where each agent stands, told again as one's connection changes, however it did.
+  const agentsFeed = new LatestFeed(() => agents.list())
+  agents.follow(
+    () =>
+      void agentsFeed.changed().catch((error: unknown) =>
+        log.error("agents.feed-failed", "Novadeck could not tell clients of an agent's change.", {
+          err: error,
+        }),
+      ),
+  )
   const preferences = options.preferences ?? keptPreferences(store.settings)
 
   return api.router({
@@ -298,7 +339,15 @@ export const createRouter = (options: {
         checkouts.read(store.project(input.projectId).cwd),
       ),
       updateCheckout: api.projects.updateCheckout.handler(({ input }) =>
-        checkouts.update(store.project(input.projectId).cwd),
+        options.mainSync || input.path !== undefined
+          ? mainSync.update(store.project(input.projectId).cwd, input.path)
+          : checkouts.update(store.project(input.projectId).cwd),
+      ),
+      sync: api.projects.sync.handler(({ input }) =>
+        mainSync.sync(store.project(input.projectId).cwd),
+      ),
+      syncSeen: api.projects.syncSeen.handler(({ input }) =>
+        mainSync.seen(store.project(input.projectId).cwd, input.path, input.to),
       ),
     },
     sessions: {
@@ -423,6 +472,9 @@ export const createRouter = (options: {
     },
     agents: {
       list: api.agents.list.handler(({ input }) => agents.list(input)),
+      watch: api.agents.watch.handler(({ signal }) =>
+        agentsFeed.watch(signal ?? new AbortController().signal),
+      ),
       detail: api.agents.detail.handler(({ input, signal }) =>
         terminals.detail(input.terminalId, signal),
       ),
@@ -433,7 +485,7 @@ export const createRouter = (options: {
         terminals.transcript(input.terminalId, input.actor, signal),
       ),
       transcriptImage: api.agents.transcriptImage.handler(({ input }) =>
-        terminals.transcriptImage(input.terminalId, input),
+        terminals.transcriptImage(input.terminalId, input, (path) => uploads.savedImage(path)),
       ),
       prompt: api.agents.prompt.handler(async ({ input }) => {
         // Only images this runner saved are pasted into an agent's box.
@@ -498,6 +550,7 @@ export const createRouter = (options: {
         works.closeWork(input.root, input.force === true),
       ),
       fetch: api.works.fetch.handler(({ input }) => works.fetch(input.projectId)),
+      origins: api.works.origins.handler(({ input }) => works.origins(input.projectId)),
     },
     companions: {
       list: api.companions.list.handler(({ input }) => {
@@ -644,6 +697,8 @@ export const createRouter = (options: {
         store.settings.saveRunner(input)
         options.settingsSaved?.()
         if (input.shippingGate !== undefined) options.shippingSwitched?.()
+        if (input.nova !== undefined) options.nova?.switched()
+        if (input.murmur !== undefined) murmur.switched()
         if (input.transcripts !== undefined) terminals.keepTranscripts(input.transcripts)
         void settingsFeed.changed().catch((error: unknown) =>
           log.error("settings.feed-failed", "Novadeck could not tell clients of a change.", {
@@ -675,7 +730,9 @@ export const createRouter = (options: {
       ),
     },
     tour: {
-      prepare: api.tour.prepare.handler(({ input }) => tour.prepare(input.agent)),
+      prepare: api.tour.prepare.handler(() => tour.prepare()),
+      // For UIs before 26 alone (the contract's `tour.fetch`): Nova's switch downloads Nova.
+      fetch: api.tour.fetch.handler(() => {}),
       brief: api.tour.brief.handler(({ input }) => tour.brief(input.terminalId)),
       nudge: api.tour.nudge.handler(({ input }) => tour.nudge(input.terminalId)),
       artist: api.tour.artist.handler(({ input }) => tour.artist(input.terminalId)),

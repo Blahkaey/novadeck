@@ -170,6 +170,14 @@ jobs:
           cache: ${{ env.NOVADECK_E2E_CACHE }}
           harness: opencode
 
+      - name: Restore pi
+        id: pi
+        if: env.NOVADECK_E2E_HARNESS == 'pinned' && contains(format(',{0},', matrix.setup.agents), ',pi,')
+        uses: ./.github/actions/e2e-harness-cache/restore
+        with:
+          cache: ${{ env.NOVADECK_E2E_CACHE }}
+          harness: pi
+
       # With the network, as the relay's build may install the Rust it names.
       - name: Build Protocol and Relay
         run: pnpm --filter @novadeck/protocol... --filter @novadeck/relay build
@@ -271,6 +279,14 @@ jobs:
           harness: opencode
           key: ${{ steps.opencode.outputs.cache-primary-key }}
 
+      - name: Save pi
+        if: ${{ !cancelled() && steps.pi.outcome == 'success' && steps.pi.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/e2e-harness-cache/save
+        with:
+          cache: ${{ env.NOVADECK_E2E_CACHE }}
+          harness: pi
+          key: ${{ steps.pi.outputs.cache-primary-key }}
+
   # Windows's jobs, beside Linux's, when the plan chose Windows.
   e2e-windows:
     needs: plan
@@ -311,17 +327,19 @@ jobs:
 
   # The probes (src/e2e/probes): how each harness behaves where Novadeck's design depends on
   # it, recorded rather than checked, so they run nightly against each harness's latest
-  # release (or when a dispatch asks), never on a pull request (docs/e2e-testing.md,
+  # release (or when a dispatch asks), never on a pull request (dev-docs/e2e-testing.md,
   # "Probes and CI"). A probe fails only on its setup or a timeout, except launch-flags,
   # cron-id and agy-schedule, which fail when a release changes what sleeping agents rely on;
   # what it saw is the job's artifact, with the fixtures the probes rewrote in place as a diff,
   # and the summary says which changed. Linux only, in the e2e jobs' network namespace: macOS and
   # Windows runners queue longest, and the probes' findings are about the harness, not the
-  # system. A harness's probes run in five jobs (`slice`), as in one they took over 90
+  # system. A harness's probes run in six jobs (`slice`), as in one they took over 90
   # minutes (`interrupt-held-reply` alone 35 to 40, the ask probes and `box-leftover`
   # 10 to 20 each; the files run one after another): the held reply's runs in halves, then
-  # the box probes, the ask probes, and the rest, so a new probe lands in `rest`, and no job
-  # takes much over 30 minutes.
+  # the box probes, the ask probes, the long ones, and the rest, so a new probe lands in
+  # `rest`, and no job takes much over 30 minutes. The long ones have their own since `rest`
+  # grew to 45 to 59 minutes of its 60 by 2026-11-25: `agent-exit` took opencode 13 to 19,
+  # and with `add-dir-git`, `startup-screens` and `queued-stop` Claude Code 18 of its 56.
   probes:
     if: github.event_name == 'schedule' || inputs.probes
     name: Probes (${{ matrix.setup.name }}, ${{ matrix.slice.name }})
@@ -337,7 +355,8 @@ jobs:
           - { name: Claude Code, agents: claude }
           - { name: Codex, agents: codex }
           - { name: Antigravity, agents: agy }
-          - { name: opencode, agents: opencode }
+          - { name: OpenCode, agents: opencode }
+          - { name: Pi, agents: pi }
         # `files` are what vitest runs: paths it matches by substring, and `--exclude` globs
         # for the rest, which keeps exactly what the others leave. `part` is the held
         # reply's share of its runs (PROBE_PART).
@@ -365,9 +384,14 @@ jobs:
               files: src/e2e/probes/claude-ask src/e2e/probes/claude-elicit src/e2e/probes/codex-ask src/e2e/probes/agy-ask,
             }
           - {
+              id: long,
+              name: long ones,
+              files: src/e2e/probes/agent-exit.e2e.ts src/e2e/probes/add-dir-git.e2e.ts src/e2e/probes/startup-screens.e2e.ts src/e2e/probes/queued-stop.e2e.ts,
+            }
+          - {
               id: rest,
               name: rest,
-              files: src/e2e/probes --exclude **/interrupt-held-reply.e2e.ts --exclude **/box-leftover.e2e.ts --exclude **/ring-reading.e2e.ts --exclude **/claude-ask* --exclude **/claude-elicit* --exclude **/codex-ask* --exclude **/agy-ask*,
+              files: src/e2e/probes --exclude **/interrupt-held-reply.e2e.ts --exclude **/agent-exit.e2e.ts --exclude **/add-dir-git.e2e.ts --exclude **/startup-screens.e2e.ts --exclude **/queued-stop.e2e.ts --exclude **/box-leftover.e2e.ts --exclude **/ring-reading.e2e.ts --exclude **/claude-ask* --exclude **/claude-elicit* --exclude **/codex-ask* --exclude **/agy-ask*,
             }
     env:
       NOVADECK_E2E_CACHE: ${{ github.workspace }}/.e2e-cache

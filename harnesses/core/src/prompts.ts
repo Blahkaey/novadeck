@@ -38,7 +38,7 @@ const handlesOf = (from: readonly string[]): string => {
 
 /**
  * The line Novadeck's doorbell types, with the bare handles of the senders of the messages
- * waiting, in delivery order, and its nonce last (see docs/agent-messaging.md).
+ * waiting, in delivery order, and its nonce last (see dev-docs/agent-messaging.md).
  */
 export const doorbellLine = (nonce: string, from: readonly string[] = []): string =>
   `<novadeck-doorbell from="${handlesOf(from)}" ring="${nonce}"/>`
@@ -299,6 +299,14 @@ export const quotedLine = (line: string): string => {
     throw new RangeError("The line holds a character no shell quotes safely.")
   return `"${line}"`
 }
+
+/**
+ * A command line for the words, as Novadeck starts an agent with: every word but a quoted
+ * line is a plain word, and a line holds nothing a shell expands. A line that holds such a
+ * character throws a `RangeError` (`quotedLine`).
+ */
+export const commandLine = (argv: readonly string[]): string =>
+  argv.map((word) => (/^[\w./-]+$/.test(word) ? word : quotedLine(word))).join(" ")
 
 /**
  * Whether a prompt is a delivery of agents' messages rather than the person's, in any

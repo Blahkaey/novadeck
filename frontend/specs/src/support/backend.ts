@@ -5,6 +5,7 @@ import type { InboxEntry, InboxSource } from "@novadeck/core/inbox"
 import type { Approval, Approvals, Backend, BackendSink, Notice } from "@novadeck/core/port"
 import { createStore, type Store } from "@novadeck/core/store"
 import { createDemoBackend } from "@novadeck/demo"
+import { createDemoKeepAwake } from "@novadeck/demo-debug/desktop/keep-awake"
 import {
   createDemoPortable,
   type DemoPortable,
@@ -144,6 +145,18 @@ const requestedScreenReader = (): boolean | undefined => {
   if (reader === "running") return true
   if (reader === "none") return false
   return undefined
+}
+
+// Specs open the demo as a desktop app that keeps the computer awake with `?awake=desktop`: it
+// takes the page's wish and says whether it holds, as the footer's coffee cup shows. The
+// stand-ins the page's backends were made with, which `setAgentsWorking` drives, as the runner
+// does when an agent starts or stops work.
+const keepAwakeStandIns: ReturnType<typeof createDemoKeepAwake>[] = []
+
+/** Says to the app that an agent is at work or none is, as the runner does. */
+export const setAgentsWorking = (working: boolean): void => {
+  if (!keepAwakeStandIns.length) throw new Error("Open the workspace with ?awake=desktop first")
+  for (const standIn of keepAwakeStandIns) standIn.setWorking(working)
 }
 
 // Specs open the demo as a desktop app that scales its windows with `?scale=desktop`; the
@@ -578,6 +591,21 @@ export const buildStudioShows = (sample: SampleArtifact): void => {
       )
 }
 
+/** The backend reports that the worktree on `branch` now heads to `to`, another's branch (its
+ * home and its pull request's target), so the Worktrees panel hangs it under that one. */
+export const worktreeHeadsTo = (branch: string, to: string): void => {
+  for (const { backend } of started) {
+    const { works } = backend
+    if (!works || !isDemoWorks(works)) continue
+    for (const work of works.state.getSnapshot().works)
+      if (work.branch === branch && work.terminalId !== null)
+        works.setHome(
+          { projectId: work.projectId, terminalId: work.terminalId, root: work.root },
+          to,
+        )
+  }
+}
+
 /** The backend reports that the terminal named `name` now works for the one named `lead`, in
  * the session that has both: it joins that lead's team, or forms one with it. */
 export const joinTeam = (name: string, lead: string): void => {
@@ -701,7 +729,17 @@ const plainSpecBackend = (): ReturnType<typeof createDemoBackend> => {
     addressParams().get("scale") === "desktop"
       ? { ...withReader, showScale: (scale: number) => void scalesShown.push(scale) }
       : withReader
-  const withUninstall = uninstall ? { ...withScale, uninstall } : withScale
+  const awake = addressParams().get("awake") === "desktop" ? createDemoKeepAwake() : undefined
+  if (awake) keepAwakeStandIns.push(awake)
+  const withAwake = awake
+    ? {
+        ...withScale,
+        keepAwake: awake.keepAwake,
+        keepAwakeFor: awake.keepAwakeFor,
+        keepAwakeHolding: awake.keepAwakeHolding,
+      }
+    : withScale
+  const withUninstall = uninstall ? { ...withAwake, uninstall } : withAwake
   const windowControls = requestedWindowControls()
   const withControls = windowControls ? { ...withUninstall, windowControls } : withUninstall
   return portable
@@ -720,6 +758,7 @@ const plainSpecBackend = (): ReturnType<typeof createDemoBackend> => {
 export const forgetEarlierPages = (): void => {
   clearDemoWindowControls()
   screenReaderStandIns.length = 0
+  keepAwakeStandIns.length = 0
   scalesShown.length = 0
   approvalBackends.length = 0
   made.length = 0

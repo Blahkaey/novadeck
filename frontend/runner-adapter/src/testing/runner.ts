@@ -172,6 +172,8 @@ export const recordingRunner = (runner: Runner, io: string[]): RunnerApi => {
       browse: (input) => runner.projects.browse(input),
       checkout: (input) => runner.projects.checkout(input),
       updateCheckout: (input) => runner.projects.updateCheckout(input),
+      sync: (input) => runner.projects.sync(input),
+      syncSeen: (input) => runner.projects.syncSeen(input),
     },
     sessions: {
       list: (input) => runner.sessions.list(input),
@@ -216,6 +218,7 @@ export const recordingRunner = (runner: Runner, io: string[]): RunnerApi => {
     },
     agents: {
       list: () => runner.agents.list(),
+      watch: () => runner.agents.watch(),
       detail: (terminalId) => runner.agents.detail(terminalId),
       slice: (terminalId, screen) => runner.agents.slice(terminalId, screen),
       transcript: (terminalId, actor) => runner.agents.transcript(terminalId, actor),
@@ -333,6 +336,8 @@ export const recordingRunner = (runner: Runner, io: string[]): RunnerApi => {
       close: (root, force) => note(`close work ${root}`, () => runner.works.close(root, force)),
       preview: (projectId, path) => runner.works.preview(projectId, path),
       fetch: (projectId) => note(`fetch works ${projectId}`, () => runner.works.fetch(projectId)),
+      origins: (projectId) =>
+        note(`origins of works ${projectId}`, () => runner.works.origins(projectId)),
     },
     settings: {
       get: () => runner.settings.get(),

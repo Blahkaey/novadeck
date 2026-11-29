@@ -88,26 +88,24 @@ const setup = (
       resting: (id: string) => (sleeping.has(id) ? { agent: "claude" } : undefined),
     }),
     close: async (id: string) => {
-      sleeping.delete(id)
-      steps.push(`closed the row of ${id}`)
+      const record = records.get(id)
+      if (!record) {
+        sleeping.delete(id)
+        steps.push(`closed the row of ${id}`)
+        return
+      }
+      record.closed = true
+      steps.push(
+        `closing ${record.summary.handle}`,
+        `stopped ${record.summary.handle}`,
+        `ended ${record.summary.handle}`,
+      )
+      records.delete(id)
+      steps.push(`removed ${record.summary.handle}`, `forgot ${id}`)
+      calls.forgetOpener(id)
     },
     trees: () => ({ read: async () => undefined }),
     closingNow: () => false,
-    closeForGood: (record: Record) => {
-      record.closed = true
-      steps.push(`closing ${record.summary.handle}`)
-    },
-    terminate: async (record: Record) => {
-      steps.push(`ended ${record.summary.handle}`)
-    },
-    remove: (record: Record) => {
-      records.delete(record.summary.id)
-      steps.push(`removed ${record.summary.handle}`)
-    },
-    forget: (id: string) => {
-      steps.push(`forgot ${id}`)
-      calls.forgetOpener(id)
-    },
   } as unknown as CallsHost
   const calls = new Calls(1_000, host)
   const close = (from: string, to: string) =>
@@ -157,7 +155,13 @@ describe("an agent closing its own terminal", () => {
     await vi.advanceTimersByTimeAsync(selfCloseMs - 1)
     expect(run.steps).toEqual([])
     await vi.advanceTimersByTimeAsync(1)
-    expect(run.steps).toEqual(["closing moth", "ended moth", "removed moth", "forgot id-moth"])
+    expect(run.steps).toEqual([
+      "closing moth",
+      "stopped moth",
+      "ended moth",
+      "removed moth",
+      "forgot id-moth",
+    ])
     expect(run.records.has("id-fox")).toBe(true)
   })
 
@@ -215,6 +219,13 @@ describe("an agent closing a teammate it leads, or a terminal with no agent", ()
     })
     expect(requested).toEqual([])
     expect(run.steps).toContain("removed fox")
+  })
+
+  it("calls a Nova teammate Nova, as its summary says", async () => {
+    const run = setup({ moth: "claude", fox: "pi" }, { fox: "moth" })
+    const fox = run.records.get("id-fox")!
+    fox.summary = { ...fox.summary, nova: true }
+    await expect(run.close("moth", "fox")).resolves.toMatchObject({ ok: true, ran: "Nova" })
   })
 
   it("names the teammate's messages to it still on the way, which arrive after", async () => {
@@ -363,7 +374,13 @@ describe("an agent closing another agent's terminal", () => {
     await settle()
     run.approvals.answer({ requestId: requested[0]!.requestId, approved: true }, "person")
     await settle()
-    expect(run.steps).toEqual(["closing fox", "ended fox", "removed fox", "forgot id-fox"])
+    expect(run.steps).toEqual([
+      "closing fox",
+      "stopped fox",
+      "ended fox",
+      "removed fox",
+      "forgot id-fox",
+    ])
     expect(run.notices).toEqual([
       { to: "id-moth", always: true, text: closeNotice.confirmed("fox", "Terminal", "Codex") },
     ])
@@ -506,7 +523,13 @@ describe("an agent closing a terminal where agents decide for themselves", () =>
     })
     await settle()
     expect(requested).toEqual([])
-    expect(run.steps).toEqual(["closing fox", "ended fox", "removed fox", "forgot id-fox"])
+    expect(run.steps).toEqual([
+      "closing fox",
+      "stopped fox",
+      "ended fox",
+      "removed fox",
+      "forgot id-fox",
+    ])
   })
 
   it("closes at once a busy terminal an agent opened, though no client could be asked", async () => {

@@ -119,7 +119,7 @@ const extractTools = (anchors: Anchors, packages: HarnessPackage[]): McpTool[] =
   // The constants the literals spread or name, each ending at a blank line or a comment.
   const preamble = [
     ...source.matchAll(
-      /^const (reused|userApproves|gate|teamTo|sharing|meets|agentsHere|together|onward|anchored|decides|peers|approvals|gateApprovals|leadRules|peerRules|rules|gatedRules|agentChoices|entryFields|cwdProperty|focusProperty|effortProperty|noModel)\b[^=]*=\s*([\s\S]*?)\n(?=\n|\/\/)/gm,
+      /^const (reused|userApproves|gate|teamTo|sharing|meets|agentsMean|teamMeans|ownAgents|agentsHere|planning|together|onward|anchored|decides|peers|approvals|gateApprovals|leadRules|peerRules|rules|gatedRules|agentChoices|entryFields|cwdProperty|focusProperty|effortProperty|noModel)\b[^=]*=\s*([\s\S]*?)\n(?=\n|\/\/)/gm,
     ),
   ]
     .map(([, name, value]) => `const ${name} = ${value}`)
@@ -207,16 +207,21 @@ const titles: Record<string, string> = {
   codex: "Codex",
   agy: "Antigravity",
   opencode: "opencode",
+  pi: "pi",
 }
 
-// Every `harnesses/*` package but the shared core is a harness.
+// The `harnesses/*` packages that are no harness of their own: the shared core, and Nova, which
+// is agent pi on pi's adapter (harnesses/nova adds its pin, launcher and model to it).
+const notHarnesses = new Set(["core", "nova"])
+
+// Every `harnesses/*` package but those is a harness.
 const findHarnessPackages = (repo: string, anchors: Anchors): HarnessPackage[] => {
   // Packages in the working tree: a folder left behind with just an ignored node_modules
   // is none.
   const ids = [
     ...new Set(workingFiles(repo, ["harnesses/*/package.json"]).map((file) => file.split("/")[1])),
   ]
-    .filter((id): id is string => id !== undefined && id !== "core")
+    .filter((id): id is string => id !== undefined && !notHarnesses.has(id))
     .toSorted()
   if (ids.length === 0) anchors.report("harnesses", "harnesses", "found 0 harness packages")
   return ids.map((id) => {

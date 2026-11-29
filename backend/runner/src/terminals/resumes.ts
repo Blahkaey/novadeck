@@ -2,12 +2,14 @@ import { rmSync } from "node:fs"
 
 import type { Choice } from "@novadeck/harness-core/harness"
 import { doorbell } from "@novadeck/harness-core/prompts"
+import { novaProgram } from "@novadeck/harness-nova/launcher"
 import type { AgentName } from "@novadeck/protocol"
 
 import { DomainError } from "../errors.js"
 import { resumeAvailability, type UnavailableReason } from "../harnesses/eligibility.js"
+import type { Nova } from "../harnesses/nova.js"
 import { harnesses } from "../harnesses/registry.js"
-import { agentLabel } from "../messaging/messages.js"
+import { agentLabel, agentLabelOf } from "../messaging/messages.js"
 import { sessionFolder } from "../worktrees/root.js"
 import { expectedAgent } from "./commands.js"
 import type { Record } from "./record.js"
@@ -62,13 +64,20 @@ export const endExpecting = (
   murmur?.released(record.summary.id)
 }
 
-/** Why an agent can't be started on a session an agent asked to resume, in a sentence for it. */
+/** The agent as its sentences call it: Nova for a session of Nova's (`nova`), else its own. */
+export const labelOf = (agent: AgentName, nova = false): string => agentLabelOf(agent, nova)
+
+/**
+ * Why an agent can't be started on a session an agent asked to resume, in a sentence for it;
+ * `nova` where the session is Nova's.
+ */
 export const resumeRefusal = (
   agent: AgentName,
   reason: UnavailableReason,
   asleep = false,
+  nova = false,
 ): string => {
-  const label = agentLabel(agent)
+  const label = labelOf(agent, nova)
   switch (reason) {
     case "not-connected":
       return `Novadeck isn't connected to ${label}, so it can't resume its sessions.`
@@ -91,10 +100,11 @@ export const resumeRefusal = (
 
 /**
  * Why a sleeping agent could not be woken for the messages waiting for it, in a sentence
- * for their senders: they are gone, and the terminal stays asleep as it was.
+ * for their senders: they are gone, and the terminal stays asleep as it was. `nova` where the
+ * session is Nova's.
  */
-export const wakeRefusal = (agent: AgentName, reason: UnavailableReason): string => {
-  const label = agentLabel(agent)
+export const wakeRefusal = (agent: AgentName, reason: UnavailableReason, nova = false): string => {
+  const label = labelOf(agent, nova)
   const why = {
     "not-connected": `Novadeck isn't connected to ${label}`,
     unsupported: `${label} can't resume a session by its id here`,
@@ -104,6 +114,19 @@ export const wakeRefusal = (agent: AgentName, reason: UnavailableReason): string
     "conversation-gone": `${label} no longer has that conversation`,
   }[reason]
   return `${label} was asleep there and could not be woken: ${why}.`
+}
+
+/** Why a sleeping Nova can't be woken now, as `stuckReason` says it of a harness. */
+export const novaOffReason =
+  "Nova is switched off (the user turns it on in Novadeck's Preferences > Experimental)"
+
+/**
+ * Why a sleeping agent can't be woken now, its harness not being connected, in words for its
+ * messages' senders, which wait for it: what the person does about it.
+ */
+export const stuckReason = (agent: AgentName): string => {
+  const label = agentLabel(agent)
+  return `Novadeck isn't connected to ${label} (the user connects it again in Novadeck's Preferences, under Agents)`
 }
 
 /**
@@ -117,7 +140,7 @@ export const resumeNote = (
   took: boolean,
 ): string | undefined => {
   if (!checked || !agent) return undefined
-  const label = agentLabel(agent)
+  const label = labelOf(agent, !checked.ok && checked.nova === true)
   const why = checked.ok
     ? took
       ? undefined
@@ -133,14 +156,17 @@ export const resumeNote = (
   return why && `${label} was running here, but wasn't resumed: ${why}.`
 }
 
-/** Whether a session may resume now: its command and claim, or why not. */
+/**
+ * Whether a session may resume now: its command and claim, or why not, with `nova` where the
+ * session is Nova's, which the sentences saying why call it.
+ */
 export type ResumeCheck =
   | {
       readonly ok: true
       readonly argv: readonly string[]
       readonly key: string
     }
-  | { readonly ok: false; readonly reason: UnavailableReason }
+  | { readonly ok: false; readonly reason: UnavailableReason; readonly nova?: true }
 
 /**
  * Whether a terminal other than `terminalId` has the agent's session: bound, or, where the
@@ -221,6 +247,24 @@ export const launchFor = (
   return found?.launch
 }
 
+/**
+ * The transcript path `session` of `agent` was bound with, as any of the terminals' rows kept it
+ * (`AgentReport.transcript`): for a resume asked by an agent, as `launchFor`. The newest report wins.
+ */
+export const transcriptFor = (
+  rows: Iterable<Pick<SavedTerminal, "agents">>,
+  agent: AgentName,
+  session: string,
+): string | undefined => {
+  let found: { readonly seq: number; readonly transcript: string } | undefined
+  for (const row of rows) {
+    const report = row.agents[agent]
+    if (report?.sessionId !== session || !report.transcript) continue
+    if (!found || report.seq > found.seq) found = { seq: report.seq, transcript: report.transcript }
+  }
+  return found?.transcript
+}
+
 export type ClaimsHost = {
   /** Whether another terminal than this one has the agent's session bound. */
   readonly boundElsewhere: (
@@ -228,6 +272,13 @@ export type ClaimsHost = {
     agent: AgentName,
     session: string | undefined,
   ) => boolean
+  /**
+   * Nova (`Nova`, the runner's harnesses/nova.ts): whether a session, by its transcript, is its
+   * (`owns`), which resumes on Nova (`novaProgram`) with no connection of the person's; whether
+   * it may start in a terminal now (`starts`); and its switch's changes (`followSwitch`). No session is
+   * its where omitted.
+   */
+  readonly nova?: Pick<Nova, "owns" | "starts" | "followSwitch">
 }
 
 /**
@@ -272,7 +323,15 @@ export class Claims {
     const { id, command, resume } = input
     if (command !== undefined || !resume) return undefined
     const report = saved?.agents[resume]
-    return this.check(id, resume, report?.sessionId, connected, undefined, report?.launch)
+    return this.check(
+      id,
+      resume,
+      report?.sessionId,
+      connected,
+      undefined,
+      report?.launch,
+      report?.transcript,
+    )
   }
 
   /**
@@ -289,8 +348,10 @@ export class Claims {
     connected: boolean,
     choice?: Choice,
     launch?: readonly string[],
+    transcript?: string,
   ): ResumeCheck {
     const { resume } = harnesses[agent].launch
+    const nova = this.isNova(agent, transcript)
     const key = `${agent}:${session}`
     const claimant = this.claims.get(key)
     const bound = this.host.boundElsewhere(terminalId, agent, session)
@@ -298,13 +359,33 @@ export class Claims {
     const availability = resumeAvailability({
       agent,
       resumes: resume !== undefined,
-      connected,
+      connected: connected || nova,
       session,
       inUse,
     })
-    if (availability.state !== "ready") return { ok: false, reason: availability.reason }
-    if (!resume || session === undefined) return { ok: false, reason: "unsupported" }
-    return { ok: true, argv: resume(session, choice, launch), key }
+    const marked = nova ? { nova: true as const } : {}
+    if (availability.state !== "ready") return { ok: false, reason: availability.reason, ...marked }
+    if (!resume || session === undefined) return { ok: false, reason: "unsupported", ...marked }
+    const [program = "", ...rest] = resume(session, choice, launch, transcript)
+    return { ok: true, argv: [nova ? novaProgram : program, ...rest], key }
+  }
+
+  /** Whether the agent's session, by its transcript, resumes on Nova. */
+  isNova(agent: AgentName, transcript: string | undefined): boolean {
+    return this.host.nova?.owns(agent, transcript) === true
+  }
+
+  /**
+   * Whether the session is Nova's and Nova can't start in `terminalId` now, as it is switched
+   * off: its launcher would refuse the resume.
+   */
+  novaOff(terminalId: string, agent: AgentName, transcript: string | undefined): boolean {
+    return this.isNova(agent, transcript) && this.host.nova?.starts() === false
+  }
+
+  /** Calls `listener` as Nova is switched on or off; the returned function stops it. */
+  followNova(listener: () => void): () => void {
+    return this.host.nova?.followSwitch(listener) ?? (() => {})
   }
 
   /**
@@ -318,7 +399,11 @@ export class Claims {
   ): string | undefined {
     if (!resume) return undefined
     const found = this.check(terminalId, resume.agent, resume.session, true)
-    if (!found.ok) throw new DomainError("CONFLICT", resumeRefusal(resume.agent, found.reason))
+    if (!found.ok)
+      throw new DomainError(
+        "CONFLICT",
+        resumeRefusal(resume.agent, found.reason, false, found.nova === true),
+      )
     return found.key
   }
 

@@ -1,4 +1,5 @@
-import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises"
+import { execFileSync } from "node:child_process"
+import { mkdtemp, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -14,7 +15,8 @@ import { startTestRunner } from "./testing/runner"
 type Projects = Pick<
   Runner["projects"],
   | "folder"
-  | "checkout"
+  | "sync"
+  | "syncSeen"
   | "updateCheckout"
   | "filesExclude"
   | "setFilesExclude"
@@ -40,7 +42,8 @@ const projects = (
 ): { readonly projects: Projects; readonly status: { readonly state: typeof state } } => ({
   projects: {
     folder: unused,
-    checkout: unused,
+    sync: unused,
+    syncSeen: unused,
     updateCheckout: unused,
     filesExclude: unused,
     setFilesExclude: unused,
@@ -74,13 +77,15 @@ describe("the runner's files", () => {
       }),
       there,
       {
-        mark: unused,
-        read: async () => ({ id: "picked", entries: [{ path: "Notes.txt", size: 3 }] }),
-        chunk: async () => {
-          throw new Error("The file changed.")
-        },
-        release: async (id) => {
-          asked.push(`release ${id}`)
+        clipboard: {
+          mark: unused,
+          read: async () => ({ id: "picked", entries: [{ path: "Notes.txt", size: 3 }] }),
+          chunk: async () => {
+            throw new Error("The file changed.")
+          },
+          release: async (id) => {
+            asked.push(`release ${id}`)
+          },
         },
       },
     )
@@ -221,31 +226,71 @@ describe("the runner's files", () => {
     })
   })
 
-  it("asks how the checkout stands and updates it, by project", async () => {
+  it("asks how the repositories stand, tells what was seen and updates one, by project and path", async () => {
     const asked: string[] = []
     const files = createRunnerFiles(
       projects({
-        checkout: async (input) => {
-          asked.push(`checkout ${input.projectId}`)
+        sync: async (input) => {
+          asked.push(`sync ${input.projectId}`)
           return {
-            behind: { branch: "main", remote: "origin/main", count: 3 },
-            moved: 1,
-            head: "abc",
+            repos: [
+              {
+                path: "source/api",
+                name: "api",
+                branch: "main",
+                behind: { remote: "origin/main", count: 3, why: null, merges: [] },
+                ahead: 0,
+                landing: null,
+                moved: 1,
+                head: "abc",
+              },
+            ],
           }
         },
+        syncSeen: async (input) => {
+          asked.push(`seen ${input.projectId} ${input.path} ${input.to}`)
+        },
         updateCheckout: async (input) => {
-          asked.push(`update ${input.projectId}`)
+          asked.push(`update ${input.projectId} ${input.path}`)
           return { ok: false, said: "Your local changes would be overwritten." }
         },
       }),
       there,
     )
-    await expect(files.checkout?.("p")).resolves.toMatchObject({ behind: { count: 3 } })
-    await expect(files.update?.("p")).resolves.toEqual({
+    await expect(files.sync?.("p")).resolves.toMatchObject({
+      repos: [{ path: "source/api", behind: { count: 3 } }],
+    })
+    await files.seen?.("p", "source/api", "def")
+    await expect(files.update?.("p", "source/api")).resolves.toEqual({
       ok: false,
       said: "Your local changes would be overwritten.",
     })
-    expect(asked).toEqual(["checkout p", "update p"])
+    expect(asked).toEqual(["sync p", "seen p source/api def", "update p source/api"])
+  })
+
+  it("tells of no repository, and sends no word of what was seen, to a runner that doesn't know them", async () => {
+    const asked: string[] = []
+    const files = createRunnerFiles(
+      projects({
+        sync: async () => {
+          asked.push("sync")
+          return { repos: [] }
+        },
+        syncSeen: async () => {
+          asked.push("seen")
+        },
+        updateCheckout: async (input) => {
+          asked.push(`update ${"path" in input}`)
+          return { ok: true }
+        },
+      }),
+      there,
+      { supports: () => false },
+    )
+    await expect(files.sync?.("p")).resolves.toEqual({ repos: [] })
+    await files.seen?.("p", "")
+    await files.update?.("p")
+    expect(asked).toEqual(["update false"])
   })
 
   context("on a real runner", () => {
@@ -271,11 +316,60 @@ describe("the runner's files", () => {
         await expect(files.list(project.id, "..")).rejects.toMatchObject({
           code: "INVALID_DIRECTORY",
         })
-        await expect(files.checkout?.(project.id)).resolves.toEqual({
-          behind: null,
-          moved: 0,
-          head: null,
+        await expect(files.sync?.(project.id)).resolves.toEqual({ repos: [] })
+        await expect(files.update?.(project.id)).resolves.toEqual({
+          ok: false,
+          said: "It isn't in a git repository.",
         })
+      } finally {
+        await runner.close()
+      }
+    })
+
+    it("tells how a repository nested in the project stands against its origin, and updates it by its path", async () => {
+      const runner = await startTestRunner()
+      try {
+        const git = (cwd: string, ...args: string[]): void => {
+          execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], {
+            cwd,
+            stdio: "ignore",
+          })
+        }
+        const directory = await realpath(await mkdtemp(join(tmpdir(), "novadeck-sync-")))
+        const bare = join(directory, "origin.git")
+        await mkdir(join(directory, "source"), { recursive: true })
+        await mkdir(bare)
+        git(bare, "init", "--bare", "-b", "main")
+        const clone = join(directory, "source", "api")
+        git(directory, "clone", bare, clone)
+        git(clone, "checkout", "-b", "main")
+        await writeFile(join(clone, "a.txt"), "a\n")
+        git(clone, "add", "-A")
+        git(clone, "commit", "-m", "first")
+        git(clone, "push", "-u", "origin", "main")
+        git(clone, "remote", "set-head", "origin", "main")
+        const other = join(directory, "other")
+        git(directory, "clone", bare, other)
+        await writeFile(join(other, "b.txt"), "b\n")
+        git(other, "add", "-A")
+        git(other, "commit", "-m", "Add b (#5)")
+        git(other, "push", "origin", "main")
+        git(clone, "fetch", "origin")
+        const project = await runner.client.projects.create({
+          id: crypto.randomUUID(),
+          name: "Workspace",
+          cwd: join(directory, "source"),
+        })
+        const files = createRunnerFiles(runner.client, there)
+        const { repos } = (await files.sync?.(project.id)) ?? { repos: [] }
+        expect(repos).toMatchObject([
+          { path: "api", name: "api", behind: { count: 1, why: null }, ahead: 0, landing: null },
+        ])
+        await expect(files.update?.(project.id, "api")).resolves.toEqual({ ok: true, moved: true })
+        await expect(files.sync?.(project.id)).resolves.toMatchObject({
+          repos: [{ path: "api", behind: null, moved: 1 }],
+        })
+        await expect(files.seen?.(project.id, "api")).resolves.toBeUndefined()
       } finally {
         await runner.close()
       }

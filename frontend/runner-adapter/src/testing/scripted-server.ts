@@ -177,6 +177,8 @@ export const scriptedRunner = ({
       browse: api.projects.browse.handler(unplayed("projects.browse")),
       checkout: api.projects.checkout.handler(() => ({ behind: null, moved: 0, head: null })),
       updateCheckout: api.projects.updateCheckout.handler(unplayed("projects.updateCheckout")),
+      sync: api.projects.sync.handler(() => ({ repos: [] })),
+      syncSeen: api.projects.syncSeen.handler(() => {}),
     },
     sessions: {
       list: api.sessions.list.handler(() => [session]),
@@ -298,6 +300,7 @@ export const scriptedRunner = ({
       list: api.agents.list.handler(() => [
         { agent: "claude" as const, available: true, connected: true },
       ]),
+      watch: api.agents.watch.handler(idle),
       detail: api.agents.detail.handler(idle),
       slice: api.agents.slice.handler(idle),
       transcript: api.agents.transcript.handler(idle),
@@ -339,6 +342,7 @@ export const scriptedRunner = ({
       close: api.works.close.handler(unplayed("works.close")),
       preview: api.works.preview.handler(unplayed("works.preview")),
       fetch: api.works.fetch.handler(unplayed("works.fetch")),
+      origins: api.works.origins.handler(unplayed("works.origins")),
     },
     companions: {
       list: api.companions.list.handler(() => ({ items: [], windows: [] })),
@@ -412,6 +416,7 @@ export const scriptedRunner = ({
     },
     tour: {
       prepare: api.tour.prepare.handler(unplayed("tour.prepare")),
+      fetch: api.tour.fetch.handler(unplayed("tour.fetch")),
       brief: api.tour.brief.handler(unplayed("tour.brief")),
       nudge: api.tour.nudge.handler(unplayed("tour.nudge")),
       artist: api.tour.artist.handler(unplayed("tour.artist")),
@@ -429,6 +434,8 @@ export const scriptedRunner = ({
         agentModes: false,
         agentMode: "herd",
         shippingGate: false,
+        // Off, unlike a runner's default: the counter run measures busy terminals, and its
+        // script has no works to answer the Worktrees panel with.
         worktrees: false,
       })),
       set: api.settings.set.handler(() => {}),

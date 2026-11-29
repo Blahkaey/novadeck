@@ -60,7 +60,13 @@ import { Controls } from "./controls.js"
 import { conversationDetail } from "./conversation.js"
 import { Murmur } from "./descriptions.js"
 import { agentWorking } from "./doorbell-host.js"
-import { closing, shutdownTreeGraceMs, shutdownTreesMs, treeGraceMs } from "./ending.js"
+import {
+  closing,
+  shutdownTreeGraceMs,
+  shutdownTreesMs,
+  stopBeforeClose,
+  treeGraceMs,
+} from "./ending.js"
 import { failed } from "./failures.js"
 import { Hibernation } from "./hibernation.js"
 import { historyHost } from "./history-host.js"
@@ -77,6 +83,7 @@ import { OpenRequests } from "./opens.js"
 import type { TerminalOptions } from "./options.js"
 import { TerminalPeers } from "./peers-host.js"
 import { PendingOwners } from "./pending-owners.js"
+import { positive } from "./positive.js"
 import { QueueNotices, queueEntries } from "./queue-notices.js"
 import type { Record } from "./record.js"
 import { createTranscriptRedactor } from "./redaction.js"
@@ -94,6 +101,7 @@ import {
 import { alive, busyReader, markBusy, Sampler, shellProcess } from "./sampling.js"
 import { hasRun, keptState, type TerminalRecords } from "./saved-terminals.js"
 import { Saves } from "./saving.js"
+import { scheduledUntil } from "./schedules.js"
 import { ShellCommands } from "./shell-commands.js"
 import { Sleepers } from "./sleepers.js"
 import { slicingOf } from "./slices.js"
@@ -101,7 +109,7 @@ import { StartupWatch } from "./startup-watch.js"
 import { Streams } from "./streams.js"
 import { noAgent, summaryOf, type AgentSummary } from "./summary.js"
 import { openedWith, renamed as renamedTo, summaryTitle, unnamed, type Naming } from "./titles.js"
-import { transcriptImage } from "./transcript-images.js"
+import { transcriptImage, type ImageAsk, type OwnImage } from "./transcript-images.js"
 import { followTranscript } from "./transcripts.js"
 import { Typing, type InterruptInput, type Prompted, type PromptInput } from "./typing.js"
 
@@ -126,13 +134,6 @@ type Create = {
 }
 type Size = { cols: number; rows: number }
 type Attach = { terminalId: string; afterSequence?: number; mode?: "control" | "observe" }
-
-const positive = (value: number | undefined, fallback: number): number => {
-  const result = value ?? fallback
-  if (!Number.isSafeInteger(result) || result < 1)
-    throw new RangeError("Terminal limits must be positive integers.")
-  return result
-}
 
 /**
  * Owns PTYs for one runner lifetime. Exited, unattached records are retained up to a
@@ -215,6 +216,7 @@ export class Terminals {
       | "baseEnv"
       | "shellArgs"
       | "shellFiles"
+      | "nova"
       | "records"
       | "closed"
       | "projects"
@@ -251,6 +253,7 @@ export class Terminals {
       | "agentMode"
       | "shipping"
       | "hibernation"
+      | "connections"
     >
   > & {
     env: NodeJS.ProcessEnv
@@ -289,6 +292,7 @@ export class Terminals {
   readonly history: ClosedTerminals
   /** Terminals closed in this runner's lifetime, which no create brings back. */
   private readonly closedIds = new Set<string>()
+  private readonly closingRecords = new WeakMap<Record, Promise<void>>()
   /** Sessions going or gone, in which no terminal starts again; History keeps a lone one's. */
   private readonly closingSessions = new Map<string, "project" | "session">()
   private stopping = false
@@ -378,6 +382,7 @@ export class Terminals {
     this.claims = new Claims({
       boundElsewhere: (terminalId, agent, session) =>
         sessionHeldElsewhere(this.records.values(), terminalId, agent, session),
+      ...(options.nova && { nova: options.nova }),
     })
     // Read once now, so the first terminal doesn't wait for it; see `Launcher.environment`.
     // After the deletes, as the relay, or PowerShell, that reads it gets this environment.
@@ -482,6 +487,7 @@ export class Terminals {
       detailed: (record) => this.streams.detailed(record),
       cards: (id) => this.options.shipping?.cardsOf(id).length ?? 0,
       permits: (id) => this.options.shipping?.held(id).permits.length ?? 0,
+      isNova: (agent, transcript) => this.claims.isNova(agent, transcript),
       trackRoot: (record, events, statusLine) =>
         this.reporting.trackRoot(record, events, statusLine),
       rebound: (record) => this.reporting.rebound(record),
@@ -566,6 +572,7 @@ export class Terminals {
       inbox: () => this.inbox,
       claims: () => this.claims,
       connected: (agent) => this.launcher.connected(agent),
+      ...(options.connections !== undefined && { connections: options.connections }),
       resumes: () =>
         this.options.shellArgs === undefined &&
         options.shellFiles !== undefined &&
@@ -650,6 +657,7 @@ export class Terminals {
         this.typing.settleBox(record)
         this.typing.watchQueue(record)
         this.bindings.publishReported(record)
+        this.startups.noticed(record) // a hooks mark is shown by the startup watch
       }
     })
     this.typing = new Typing(
@@ -754,10 +762,6 @@ export class Terminals {
       models: (agent) => this.options.models(agent),
       openPolicy: (terminalId) => this.options.openPolicy(terminalId),
       closingNow: (terminalId) => this.host.closing(terminalId),
-      closeForGood: (record, closedBy) => this.closeForGood(record, closedBy),
-      terminate: (record) => this.terminate(record),
-      remove: (record) => this.remove(record),
-      forget: (terminalId) => this.forget(terminalId),
       save: (record) => this.saves.save(record, false),
       retitle: (record) => this.names.retitle(record),
       summarized: (terminalId) => this.murmur?.summarized(terminalId),
@@ -786,7 +790,7 @@ export class Terminals {
       savedChanged: (row) => this.streams.savedChanged(row),
       names: () => this.names,
     })
-    this.launcher.integrate(options.shellFiles)
+    this.launcher.integrate(options.shellFiles, options.nova)
     this.sleepers.start()
     this.hibernation.start()
     this.queueNotices.start()
@@ -853,11 +857,10 @@ export class Terminals {
         throw new DomainError("TERMINAL_NOT_FOUND")
       // A concurrent creation may have taken the id meanwhile.
       this.available(input.id)
-      // Read again after every wait above: a rename meanwhile, as from another window,
-      // stands. Nothing waits between this and saving it, and a terminal that can't be
-      // given a handle fails before its shell starts. Only one saved for this session counts:
-      // another's handle and opener mean nothing here, and must never give a terminal
-      // there a lead.
+      // Read again after every wait above: a rename meanwhile, as from another window, stands.
+      // Nothing waits between this and saving it, and a terminal that can't be given a handle fails
+      // before its shell starts. Only one saved for this session counts: another's handle and
+      // opener mean nothing here, and must never give a terminal there a lead.
       const kept = plan
         ? plan.identity(input.sessionId)
         : saved
@@ -1050,6 +1053,7 @@ export class Terminals {
     )
     this.messaging.expect(id, agent)
     record.expecting = agent
+    record.summary = { ...record.summary, expecting: this.startups.starting(record) }
     if (agent) this.startups.start()
   }
 
@@ -1367,27 +1371,29 @@ export class Terminals {
       this.streams.end(input.terminalId)
       return
     }
-    this.closeForGood(record, closedBy)
-    await this.terminate(record)
-    this.remove(record)
-    // What its programs left on their way out, as an agent registering again, goes too.
-    this.forget(input.terminalId)
+    await this.closeRunning(record, closedBy)
   }
 
   /**
-   * Starts closing a running terminal for good: watchers hear it is gone, nothing
-   * announces or saves it again, and what restores it is forgotten before its shell ends.
+   * Closes a running terminal once, so overlapping closes wait for the same Stop and hangup.
+   * What restores it is forgotten at once, but its session claims last until its shell ends.
    */
-  private closeForGood(record: Record, closedBy: string | null = null): void {
-    if (record.closed) return
-    // Kept in History first: its screen is taken while the terminal still shows it.
+  private closeRunning(record: Record, closedBy: string | null = null): Promise<void> {
+    const underway = this.closingRecords.get(record)
+    if (underway) return underway
+    const id = record.summary.id
     this.history.closing(record, closedBy)
     record.closed = true
-    this.closedIds.add(record.summary.id)
+    this.closedIds.add(id)
     this.streams.removed(record.summary)
-    // The agent sessions it claimed stay its own until its shell has ended, so none
-    // resumes elsewhere while it still runs there.
-    this.forget(record.summary.id, { claims: false })
+    this.forget(id, { claims: false })
+    const done = stopBeforeClose(record, this.typing).then(async () => {
+      await this.terminate(record)
+      this.remove(record)
+      this.forget(id)
+    })
+    this.closingRecords.set(record, done)
+    return done
   }
 
   /**
@@ -1433,14 +1439,7 @@ export class Terminals {
     const running = [...this.records.values()].filter(({ summary }) =>
       sessions.has(summary.sessionId),
     )
-    for (const record of running) this.closeForGood(record)
-    await Promise.all(
-      running.map(async (record) => {
-        await this.terminate(record)
-        this.remove(record)
-        this.forget(record.summary.id)
-      }),
-    )
+    await Promise.all(running.map((record) => this.closeRunning(record)))
     for (const sessionId of sessions) {
       for (const terminal of this.saves.terminals(sessionId)) {
         this.closedIds.add(terminal.id)
@@ -1592,6 +1591,12 @@ export class Terminals {
   async *slice(id: string, signal?: AbortSignal, screen?: boolean): AsyncGenerator<SliceChange> {
     if (this.stopping) throw new DomainError("CLOSING")
     yield* this.streams.watchSlice(this.record(id).summary.id, signal, screen)
+  }
+
+  /** When the last schedule held by a terminal's agent expires, or null while one repeats. */
+  scheduledUntil(id: string): number | null | undefined {
+    const record = this.records.get(id)
+    if (record) return scheduledUntil(record, record.bound?.binding.sessionId)
   }
 
   /** The terminals whose shell holds work a restart would end, read now (see `busyTerminals`). */
@@ -1748,9 +1753,9 @@ export class Terminals {
   }
 
   /** A prompt image of the terminal's session, found in its transcript (see `transcript-images.ts`). */
-  transcriptImage(terminalId: string, image: { sessionId: string; offset: number; index: number }) {
+  transcriptImage(terminalId: string, image: ImageAsk, ownImage?: OwnImage) {
     if (this.stopping) throw new DomainError("CLOSING")
-    return transcriptImage(this.record(terminalId), image)
+    return transcriptImage(this.record(terminalId), image, ownImage)
   }
 
   ack(input: { terminalId: string; sequence: number }, ownerId: string): void {

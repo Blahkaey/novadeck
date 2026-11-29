@@ -23,7 +23,7 @@ import { savedSession } from "./binding/standing.js"
 import { mention } from "./handles.js"
 import type { Former } from "./introductions.js"
 import type { Record } from "./record.js"
-import { resumeNote } from "./resumes.js"
+import { labelOf, resumeNote } from "./resumes.js"
 import {
   hasRun,
   type AgentReport,
@@ -109,6 +109,12 @@ export type HistoryHost = {
   readonly restoredAs: (terminalId: string, row: string) => TerminalSummary | undefined
   /** The transcript path the running terminal's session reported at bind. */
   readonly transcriptOf: (agent: AgentName, sessionId: string) => string | undefined
+  /**
+   * Whether the agent's session, by its transcript, is Nova's (`Claims.isNova`): it
+   * needs no connection of the person's, and its conversation is the file it named. None is
+   * where omitted.
+   */
+  readonly isNova?: (agent: AgentName, transcript: string | undefined) => boolean
   /** Whether a line was ever entered in a terminal kept only as saved. */
   readonly ran: (terminalId: string) => boolean
   /** Tells watchers of the terminal's summary. */
@@ -485,6 +491,10 @@ export class ClosedTerminals {
       summary: clip(row.naming.summary, historyLimits.summary),
       handle: row.handle,
       agent: row.agent,
+      ...(row.agent !== null &&
+        this.host.isNova?.(row.agent, row.agents[row.agent]?.transcript) === true && {
+          nova: true,
+        }),
       program: row.agent === null ? clip(row.lastProgram, historyLimits.program) : null,
       cwd: row.cwd,
       closedAt: row.closedAt,
@@ -587,6 +597,7 @@ export class ClosedTerminals {
     }
     const report = row.agents[agent]
     if (!report) return { state: "gone", reason: "conversation" }
+    if (this.host.isNova?.(agent, report.transcript) === true) return this.novaFiles(report, row)
     let asked = pass?.connected.get(agent)
     if (!asked) {
       asked = this.host.connected(agent).catch(() => true)
@@ -628,15 +639,34 @@ export class ClosedTerminals {
     }
   }
 
+  // Nova's session: its folder, and the file it named in its own agent folder,
+  // which the person's pi never reads; held in another terminal as any session is.
+  private async novaFiles(
+    report: AgentReport,
+    row: Pick<ListedClosed, "cwd">,
+  ): Promise<ClosedTerminalState> {
+    const holder = this.host.holder("pi", report.sessionId)
+    if (holder !== undefined) return { state: "open", ...holder }
+    if (await folderGone(this.folderOf(report, row))) return { state: "gone", reason: "folder" }
+    const there = await stat(report.transcript!).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => error.code !== "ENOENT",
+    )
+    return there ? { state: "ready" } : { state: "gone", reason: "conversation" }
+  }
+
   /**
    * Whether an agent running with this session could be restored if closed (see `restorable`).
    * Until `settled`, a turn having ended, no conversation file reads as gone: it is not written yet.
    */
   async restorable(agent: AgentName, sessionId: string, settled = true): Promise<boolean> {
+    const transcript = this.host.transcriptOf(agent, sessionId)
+    // Nova's: kept in its own folder, which it writes as its session starts.
+    if (this.host.isNova?.(agent, transcript) === true) return true
     if (!(await this.host.connected(agent).catch(() => true))) return false
     const install = await this.host.install(agent).catch(() => undefined)
     if (!install) return true
-    const known = { transcript: this.host.transcriptOf(agent, sessionId) }
+    const known = { transcript }
     const found = await harnesses[agent]
       .conversation(install, sessionId, known)
       .catch(() => "unknown")
@@ -868,12 +898,18 @@ export class ClosedTerminals {
       const state = await this.availability(row)
       this.announce(row)
       if (!say) return
-      const label = agentLabel(waiting.agent)
+      // Nova's session is told by its name.
+      const nova = this.host.isNova?.(waiting.agent, row.agents[waiting.agent]?.transcript) === true
+      const label = labelOf(waiting.agent, nova)
       const note =
         why !== undefined
           ? `${label} was running here, but wasn't resumed: ${why}.`
           : state.state === "gone" && state.reason === "conversation"
-            ? resumeNote({ ok: false, reason: "conversation-gone" }, waiting.agent, true)
+            ? resumeNote(
+                { ok: false, reason: "conversation-gone", ...(nova && { nova }) },
+                waiting.agent,
+                true,
+              )
             : `${label} was running here, but its conversation didn't open.`
       if (note) this.host.say(record, note)
     })().catch((error: unknown) =>

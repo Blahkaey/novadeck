@@ -4,7 +4,7 @@ import { describe, e2e, expect, supported, type E2E } from "./fixture.js"
 import { asked, tool } from "./model/script.js"
 import { own, result, sends, sent, start, through } from "./scenarios.js"
 
-// Notes the person asks an agent for (docs/agent-messaging.md, "Notes the person asks for"):
+// Notes the person asks an agent for (dev-docs/agent-messaging.md, "Notes the person asks for"):
 // in a turn the person's own prompt started, the agent's `note` adds a todo first in the To do
 // column of the project's Todo board, marked as that agent's; in a turn another agent's message woke it for,
 // the runner refuses it and adds nothing. The same for every harness (see messaging.e2e.ts

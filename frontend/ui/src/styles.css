@@ -1,4 +1,4 @@
-/* The cascade order every stylesheet fits into; see docs/theming.md. */
+/* The cascade order every stylesheet fits into; see dev-docs/theming.md. */
 @layer theme, base, components, themes, accessibility, utilities;
 
 /* Where Tailwind looks for classes, whichever entry's page Vite serves from: the UI's package
@@ -67,6 +67,8 @@
 @import "@novadeck/toolkit/nova-logo.css" layer(components);
 @import "@novadeck/toolkit/terminal-status.css" layer(components);
 @import "@novadeck/toolkit/handle-chip.css" layer(components);
+@import "@novadeck/toolkit/phase-glyph.css" layer(components);
+@import "@novadeck/toolkit/need-mark.css" layer(components);
 @import "@novadeck/toolkit/toast.css" layer(components);
 @import "@novadeck/toolkit/drag-pull.css" layer(components);
 /* The items package's recipes, before those split from the old styles.css, which win a tie
@@ -85,6 +87,7 @@
 @import "./app/visitor.css" layer(components);
 @import "./shell/region.css" layer(components);
 @import "./shell/footer-murmur.css" layer(components);
+@import "./shell/footer-awake.css" layer(components);
 @import "./terminals/name-chip.css" layer(components);
 @import "./terminals/approval.css" layer(components);
 @import "./shell/panels.css" layer(components);
@@ -106,6 +109,7 @@
 @import "@novadeck/chat/chat.css" layer(components);
 @import "@novadeck/requests/requests.css" layer(components);
 @import "./terminals/tabs.css" layer(components);
+@import "@novadeck/toolkit/team-rows.css" layer(components);
 @import "./terminals/team-wire.css" layer(components);
 @import "./terminals/close-team.css" layer(components);
 @import "./terminals/switcher.css" layer(components);

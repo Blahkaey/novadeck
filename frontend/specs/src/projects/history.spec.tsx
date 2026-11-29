@@ -21,6 +21,17 @@ const closed = () => page.getByRole("list", { name: "Closed terminals" })
 const find = () => page.getByRole("searchbox", { name: "Find a closed terminal" })
 const clear = () => page.getByRole("button", { name: "Clear History", exact: true })
 const clearQuestion = () => page.getByRole("alertdialog", { name: "Clear History?" })
+// A row's select button, by its title and how it stands.
+const row = (label: string) =>
+  closed().getByRole("button", { name: `Select ${label}`, exact: true })
+// Restores a row from its Restore button, which comes in under the pointer.
+const restore = async (title: string) => {
+  await row(title).hover()
+  await closed()
+    .getByRole("button", { name: `Restore ${title}` })
+    .click()
+}
+const emptyWords = "Terminals you close appear here, so you can bring them back."
 const openHistory = async () => {
   await openWorkspace(agents)
   await sidebarPanel("History").click()
@@ -37,24 +48,23 @@ describe("The History panel", () => {
         .elements()
         .map((each) => each.getAttribute("aria-label"))
       expect(toggles.at(-1)).toBe("History")
-      await expect.element(page.getByRole("button", { name: "Restore Coupon codes" })).toBeVisible()
-      await expect.element(page.getByRole("heading", { name: /^History 14$/ })).toBeVisible()
+      await expect.element(row("Coupon codes")).toBeVisible()
+      await expect.element(page.getByRole("heading", { name: /^History 15$/ })).toBeVisible()
     })
 
-    it("names a plain terminal's folder after its title", async () => {
+    it("names a plain terminal's folder after its title, where a tab names its program", async () => {
       await openHistory()
-      const row = closed().getByRole("button", { name: "Restore pnpm dev" })
-      await expect.poll(() => row.element().textContent).toMatch(/^pnpm dev.*web$/)
+      await expect.poll(() => row("pnpm dev").element().textContent).toMatch(/^pnpm devweb/)
     })
 
     it("shows a row's summary under its title, without the handle it had", async () => {
       await openHistory()
-      const row = closed().getByRole("button", { name: "Restore Coupon codes" })
+      const coupon = row("Coupon codes")
       await expect
-        .poll(() => row.element().textContent)
+        .poll(() => coupon.element().textContent)
         .toMatch(/^Coupon codes.*Coupon codes in the cart and at checkout$/)
-      expect(row.element().textContent).not.toMatch(/@wren/)
-      expect(row.element().querySelector("mark")).toBeNull()
+      expect(coupon.element().textContent).not.toMatch(/@wren/)
+      expect(coupon.element().querySelector("mark")).toBeNull()
     })
   })
 
@@ -62,25 +72,23 @@ describe("The History panel", () => {
     it("finds a row by its title, with the matches over the total as the count", async () => {
       await openHistory()
       await find().fill("tax")
-      await expect.element(page.getByRole("button", { name: "Restore Tax rounding" })).toBeVisible()
-      await expect
-        .element(page.getByRole("button", { name: "Restore Coupon codes" }))
-        .not.toBeInTheDocument()
-      await expect.element(page.getByRole("heading", { name: /^History 1\/14$/ })).toBeVisible()
+      await expect.element(row("Tax rounding")).toBeVisible()
+      await expect.element(row("Coupon codes")).not.toBeInTheDocument()
+      await expect.element(page.getByRole("heading", { name: /^History 1\/15$/ })).toBeVisible()
     })
 
     it("finds a row by its handle, typed with its @", async () => {
       await openHistory()
       await find().fill("@pike")
-      await expect.element(page.getByRole("button", { name: "Restore Tax rounding" })).toBeVisible()
+      await expect.element(row("Tax rounding")).toBeVisible()
     })
 
     it("lights a search's match in the summary", async () => {
       await openHistory()
       await find().fill("webhook")
-      const row = page.getByRole("button", { name: "Restore Payment retries" })
-      await expect.poll(() => row.element().textContent).toMatch(/Stripe webhook retries/)
-      expect(row.element().querySelector("mark")?.textContent).toBe("webhook")
+      const payment = row("Payment retries")
+      await expect.poll(() => payment.element().textContent).toMatch(/Stripe webhook retries/)
+      expect(payment.element().querySelector("mark")?.textContent).toBe("webhook")
     })
 
     it("says what it looked for when nothing matches", async () => {
@@ -99,34 +107,62 @@ describe("The History panel", () => {
         .getByRole("dialog", { name: "Switch workspace" })
         .getByRole("button", { name: /^docs-site / })
         .click()
-      await expect
-        .element(page.getByText("Terminals you close show up here, so you can bring them back."))
-        .toBeVisible()
+      await expect.element(page.getByText(emptyWords)).toBeVisible()
       await expect.element(find()).not.toBeInTheDocument()
     })
   })
 
-  context("when a row can't be restored", () => {
-    it("says why without a tooltip, to assistive technology, and takes no click", async () => {
+  context("when a row is clicked", () => {
+    it("selects it and does nothing more, its Restore in sight", async () => {
       await openHistory()
-      const gone = closed().getByRole("button", { name: "Product filters, unavailable" })
-      await expect.element(gone).toHaveAttribute("aria-disabled", "true")
+      await row("Coupon codes").click()
+      const item = row("Coupon codes").element().closest(".history-row")!
+      await expect.poll(() => item.getAttribute("data-selected")).toBe("true")
+      await expect.element(row("Coupon codes")).toHaveAttribute("aria-current", "true")
+      // No terminal came of it: the row is still listed, and so is every other.
+      await expect.element(page.getByRole("heading", { name: /^History 15$/ })).toBeVisible()
+      expect(document.body.textContent).toMatch(/6 terminals/)
+      // Its Restore stays out while the pointer is elsewhere, as it is selected.
+      await page.getByRole("heading", { name: /^History/ }).hover()
+      const action = item.querySelector(".history-row-action")!
+      await expect.poll(() => getComputedStyle(action).transform).toBe("none")
+      await expect.poll(() => getComputedStyle(action).opacity).toBe("1")
+    })
+
+    it("moves the selection to the next row clicked", async () => {
+      await openHistory()
+      await row("Coupon codes").click()
+      await row("Tax rounding").click()
+      await expect.element(row("Tax rounding")).toHaveAttribute("aria-current", "true")
+      await expect.element(row("Coupon codes")).not.toHaveAttribute("aria-current")
+    })
+  })
+
+  context("when a row can't be restored", () => {
+    it("says why without a tooltip, to assistive technology, and offers no restore", async () => {
+      await openHistory()
+      const gone = row("Product filters, unavailable")
       await expect
         .element(gone)
         .toHaveAccessibleDescription(/Claude Code no longer has this conversation/)
       await expect
-        .element(closed().getByRole("button", { name: "Image CDN, unavailable" }))
+        .element(row("Image CDN, unavailable"))
         .toHaveAccessibleDescription(/folder it ran in is gone/)
-      // A person's click lands on it and does nothing.
-      ;(gone.element() as HTMLElement).click()
-      await expect.element(gone).toBeVisible()
+      await expect
+        .element(closed().getByRole("button", { name: "Restore Product filters" }))
+        .not.toBeInTheDocument()
+      // A click selects it, as any row, and restores nothing.
+      await gone.click()
+      await expect.element(gone).toHaveAttribute("aria-current", "true")
+      await expect.element(page.getByRole("heading", { name: /^History 15$/ })).toBeVisible()
     })
 
     it("offers to connect a disconnected agent, reachable by keyboard, in Preferences", async () => {
       await openHistory()
-      const row = closed().getByRole("button", { name: "Release notes, not connected" })
-      await expect.element(row).toHaveAttribute("aria-disabled", "true")
-      await expect.element(row).toHaveAccessibleDescription(/Connect Codex to restore this/)
+      const disconnected = row("Release notes, not connected")
+      await expect
+        .element(disconnected)
+        .toHaveAccessibleDescription(/Connect Codex to restore this/)
       const plug = page.getByRole("button", { name: "Connect Codex in Preferences" })
       plug.element().focus()
       await expect.element(plug).toHaveFocus()
@@ -138,40 +174,57 @@ describe("The History panel", () => {
 
     it("says an agent that isn't installed can't be connected, and offers nothing", async () => {
       await openHistory()
-      const row = closed().getByRole("button", { name: "Receipt emails, not connected" })
-      await expect.element(row).toHaveAccessibleDescription(/Antigravity isn't installed/)
+      await expect
+        .element(row("Receipt emails, not connected"))
+        .toHaveAccessibleDescription(/Antigravity isn't installed/)
       await expect
         .element(page.getByRole("button", { name: /Connect Antigravity/ }))
         .not.toBeInTheDocument()
     })
 
-    it("goes to the terminal that holds an open conversation", async () => {
+    it("goes to the terminal that holds an open conversation, from its Show", async () => {
       await openWorkspace(agents)
       await sidebarPanel("History").click()
-      await closed()
-        .getByRole("button", { name: /^Show Shipping rates, open as @fox/ })
-        .click()
+      await row("Shipping rates, open as @fox").hover()
+      await closed().getByRole("button", { name: "Show Shipping rates in @fox" }).click()
       // @fox is the second terminal, "Dev server".
       await expect.element(terminal("Dev server")).toBeVisible()
+    })
+  })
+
+  context("from a row's menu", () => {
+    it("restores it, as its Restore does", async () => {
+      await openHistory()
+      await userEvent.click(row("Coupon codes"), { button: "right" })
+      await page.getByRole("menuitem", { name: "Restore" }).click()
+      await expect.element(terminal("Coupon codes")).toBeVisible()
+    })
+
+    it("offers a disconnected agent's connection, and no restore", async () => {
+      await openHistory()
+      await userEvent.click(row("Release notes, not connected"), { button: "right" })
+      await expect
+        .element(page.getByRole("menuitem", { name: "Restore" }))
+        .toHaveAttribute("aria-disabled", "true")
+      await page.getByRole("menuitem", { name: "Connect Codex…" }).click()
+      await expect.element(page.getByRole("dialog", { name: /Preferences/ })).toBeVisible()
     })
   })
 
   context("when restoring", () => {
     it("adds a new terminal beside the session's, selected, and the row leaves once restored", async () => {
       await openHistory()
-      await closed().getByRole("button", { name: "Restore Coupon codes" }).click()
+      await restore("Coupon codes")
       await expect.element(terminal("Coupon codes")).toBeVisible()
       // The sidebar stays on History, and the row shows it is restoring, inert, until it goes.
       await expect.element(sidebarPanel("History")).toBeChecked()
-      await expect
-        .element(closed().getByRole("button", { name: "Restore Coupon codes" }))
-        .not.toBeInTheDocument()
-      await expect.element(page.getByRole("heading", { name: /^History 13$/ })).toBeVisible()
+      await expect.element(row("Coupon codes")).not.toBeInTheDocument()
+      await expect.element(page.getByRole("heading", { name: /^History 14$/ })).toBeVisible()
     })
 
     it("lists the restored terminal at the top of the Terminals list", async () => {
       await openHistory()
-      await closed().getByRole("button", { name: "Restore Coupon codes" }).click()
+      await restore("Coupon codes")
       await expect.element(terminal("Coupon codes")).toBeVisible()
       await sidebarPanel("Terminals").click()
       await expect.poll(() => terminalTabNames()[0]).toBe("Coupon codes")
@@ -186,13 +239,13 @@ describe("The History panel", () => {
       await expect
         .poll(() => clearQuestion().element().textContent)
         .toMatch(
-          /14 closed terminals are removed from History for good\. You can’t restore them after\./,
+          /15 closed terminals are removed from History for good\. You can’t restore them after\./,
         )
       // Nothing went while it asked.
       await clearQuestion().getByRole("button", { name: "Cancel" }).click()
       await expect.element(clearQuestion()).not.toBeInTheDocument()
-      await expect.element(page.getByRole("heading", { name: /^History 14$/ })).toBeVisible()
-      await expect.element(page.getByRole("button", { name: "Restore Coupon codes" })).toBeVisible()
+      await expect.element(page.getByRole("heading", { name: /^History 15$/ })).toBeVisible()
+      await expect.element(row("Coupon codes")).toBeVisible()
     })
 
     it("is asked and called off by the keyboard, which goes back to Clear", async () => {
@@ -204,16 +257,14 @@ describe("The History panel", () => {
       await userEvent.keyboard("{Escape}")
       await expect.element(clearQuestion()).not.toBeInTheDocument()
       await expect.element(clear()).toHaveFocus()
-      await expect.element(page.getByRole("heading", { name: /^History 14$/ })).toBeVisible()
+      await expect.element(page.getByRole("heading", { name: /^History 15$/ })).toBeVisible()
     })
 
     it("empties the list once confirmed, and is gone with the rows", async () => {
       await openHistory()
       await clear().click()
       await clearQuestion().getByRole("button", { name: "Clear History" }).click()
-      await expect
-        .element(page.getByText("Terminals you close show up here, so you can bring them back."))
-        .toBeVisible()
+      await expect.element(page.getByText(emptyWords)).toBeVisible()
       await expect.element(page.getByRole("heading", { name: /^History$/ })).toBeVisible()
       await expect.element(closed().getByRole("button")).not.toBeInTheDocument()
       await expect.element(clear()).not.toBeInTheDocument()
@@ -223,15 +274,13 @@ describe("The History panel", () => {
     it("clears the rows a search leaves out too", async () => {
       await openHistory()
       await find().fill("tax")
-      await expect.element(page.getByRole("heading", { name: /^History 1\/14$/ })).toBeVisible()
+      await expect.element(page.getByRole("heading", { name: /^History 1\/15$/ })).toBeVisible()
       await clear().click()
       await expect
         .poll(() => clearQuestion().element().textContent)
-        .toMatch(/14 closed terminals are removed/)
+        .toMatch(/15 closed terminals are removed/)
       await clearQuestion().getByRole("button", { name: "Clear History" }).click()
-      await expect
-        .element(page.getByText("Terminals you close show up here, so you can bring them back."))
-        .toBeVisible()
+      await expect.element(page.getByText(emptyWords)).toBeVisible()
     })
 
     it("has no Clear in a project with nothing closed", async () => {
@@ -242,9 +291,7 @@ describe("The History panel", () => {
         .getByRole("dialog", { name: "Switch workspace" })
         .getByRole("button", { name: /^docs-site / })
         .click()
-      await expect
-        .element(page.getByText("Terminals you close show up here, so you can bring them back."))
-        .toBeVisible()
+      await expect.element(page.getByText(emptyWords)).toBeVisible()
       await expect.element(clear()).not.toBeInTheDocument()
     })
   })
@@ -252,13 +299,11 @@ describe("The History panel", () => {
   context("when removing a row", () => {
     it("takes just that row away, without asking, and restores nothing", async () => {
       await openHistory()
-      await closed().getByRole("button", { name: "Restore Coupon codes" }).hover()
+      await row("Coupon codes").hover()
       await page.getByRole("button", { name: "Remove Coupon codes from History" }).click()
-      await expect
-        .element(closed().getByRole("button", { name: "Restore Coupon codes" }))
-        .not.toBeInTheDocument()
-      await expect.element(page.getByRole("heading", { name: /^History 13$/ })).toBeVisible()
-      await expect.element(page.getByRole("button", { name: "Restore Tax rounding" })).toBeVisible()
+      await expect.element(row("Coupon codes")).not.toBeInTheDocument()
+      await expect.element(page.getByRole("heading", { name: /^History 14$/ })).toBeVisible()
+      await expect.element(row("Tax rounding")).toBeVisible()
       await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument()
       await expect.element(terminal("Coupon codes")).not.toBeInTheDocument()
     })
@@ -269,36 +314,45 @@ describe("The History panel", () => {
       remove.element().focus()
       await expect.element(remove).toHaveFocus()
       await userEvent.keyboard("{Enter}")
-      await expect
-        .element(closed().getByRole("button", { name: "Product filters, unavailable" }))
-        .not.toBeInTheDocument()
-      await expect
-        .element(closed().getByRole("button", { name: "Image CDN, unavailable" }))
-        .toHaveFocus()
+      await expect.element(row("Product filters, unavailable")).not.toBeInTheDocument()
+      await expect.element(row("Image CDN, unavailable")).toHaveFocus()
     })
 
-    it("keeps a press where Remove will show the row's own, until the pointer is on the row", async () => {
+    it("removes it from its menu too, without asking", async () => {
       await openHistory()
-      const row = closed().getByRole("button", { name: "Restore Tax rounding" })
+      await userEvent.click(row("Coupon codes"), { button: "right" })
+      await page.getByRole("menuitem", { name: "Remove from History" }).click()
+      await expect.element(row("Coupon codes")).not.toBeInTheDocument()
+      await expect.element(page.getByRole("heading", { name: /^History 14$/ })).toBeVisible()
+      await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument()
+    })
+
+    it("keeps a press where Remove shows the row's own, until the pointer is on the row", async () => {
+      await openHistory()
       const remove = page.getByRole("button", { name: "Remove Tax rounding from History" })
+      // Where Remove stands once it is in.
+      await row("Tax rounding").hover()
+      await expect.poll(() => getComputedStyle(remove.element()).opacity).toBe("1")
       const place = remove.element().getBoundingClientRect()
       const pressed = () =>
         document.elementFromPoint(place.left + place.width / 2, place.top + place.height / 2)
-      expect(row.element().contains(pressed())).toBe(true)
-      await row.hover()
-      await expect.poll(() => remove.element().contains(pressed())).toBe(true)
+      expect(remove.element().contains(pressed())).toBe(true)
+      // With the pointer away, a press there is the row's.
+      await userEvent.unhover(row("Tax rounding"))
+      await expect.poll(() => row("Tax rounding").element().contains(pressed())).toBe(true)
     })
   })
 
-  context("when a row is clicked twice at once", () => {
+  context("when Restore is clicked twice at once", () => {
     it("restores it once", async () => {
       await openHistory()
-      const row = closed().getByRole("button", { name: "Restore Coupon codes" })
-      const button = row.element() as HTMLElement
+      const button = closed()
+        .getByRole("button", { name: "Restore Coupon codes" })
+        .element() as HTMLElement
       button.click()
       button.click()
       await expect.element(terminal("Coupon codes")).toBeVisible()
-      await expect.element(page.getByRole("heading", { name: /^History 13$/ })).toBeVisible()
+      await expect.element(page.getByRole("heading", { name: /^History 14$/ })).toBeVisible()
       // However long the runner takes, one terminal was made from the row.
       await sleep(300)
       // The footer counts six terminals and the one restored, not two.
@@ -315,9 +369,7 @@ describe("The History panel", () => {
       await confirmClose()
       await expect.element(terminalTab("Dev server")).not.toBeInTheDocument()
       await sidebarPanel("History").click()
-      await expect
-        .element(closed().getByRole("button", { name: "Restore Dev server" }))
-        .toBeVisible()
+      await expect.element(row("Dev server")).toBeVisible()
     })
 
     it("flares a dot on the History toggle for a moment, and names what landed", async () => {

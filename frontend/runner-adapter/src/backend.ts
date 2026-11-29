@@ -10,10 +10,10 @@ import type {
   TerminalKey,
   ThemeSource,
 } from "@novadeck/core/port"
-import { TourNeedsAgent, type TourRun } from "@novadeck/core/port"
+import type { NovaFetchState, TourRun } from "@novadeck/core/port"
 import { sameArgv } from "@novadeck/core/roster"
 import { projectFromSeed } from "@novadeck/core/seed"
-import { createStore } from "@novadeck/core/store"
+import { createStore, type Store } from "@novadeck/core/store"
 import { handleText } from "@novadeck/core/terminals/handle"
 import { createTerminalRegistry } from "@novadeck/core/terminals/registry"
 import { sameTitleSource } from "@novadeck/core/terminals/title-source"
@@ -39,6 +39,7 @@ import {
   type Approval as RunnerApproval,
   type TerminalExit,
   type PageLook,
+  type RunnerSettingsState,
   type TerminalRequest,
   type TerminalRequestAnswer,
   type TerminalSummary,
@@ -141,13 +142,13 @@ const settleLimitMs = 3_000
 export const runnerTour = (
   tour: Runner["tour"],
   track: <T>(work: Promise<T>) => Promise<T>,
+  // Where the download of Nova, the tour's agent, stands (the runner's settings).
+  agent: Store<NovaFetchState>,
   // Wraps each prepare, which removes the tours before on the runner itself.
   preparing: (work: Promise<TourRun>) => Promise<TourRun> = (work) => work,
 ): NonNullable<Backend["tour"]> => ({
-  prepare: (agent) =>
-    preparing(track(tour.prepare(agent))).catch((error: unknown) => {
-      throw hasCode(error, "MODELS_UNLISTED") ? new TourNeedsAgent(error.message, agent) : error
-    }),
+  agent,
+  prepare: () => preparing(track(tour.prepare())),
   brief: (terminalId) => track(tour.brief(terminalId)),
   nudge: (terminalId) => track(tour.nudge(terminalId)),
   artist: (terminalId) => track(tour.artist(terminalId)),
@@ -170,6 +171,12 @@ export type RunnerBackendOptions = {
   readonly showAppearance?: Backend["showAppearance"]
   // Where the app's windows follow the person's scale.
   readonly showScale?: Backend["showScale"]
+  // Where the app keeps the computer awake while agents work.
+  readonly keepAwake?: Backend["keepAwake"]
+  // Where the app takes what the person wishes of it (how long, whatever agents do), and says
+  // whether it holds now.
+  readonly keepAwakeFor?: Backend["keepAwakeFor"]
+  readonly keepAwakeHolding?: Backend["keepAwakeHolding"]
   // Where the app shows desktop notifications.
   readonly notices?: Backend["notices"]
   // Where the app shows the Inbox count on the app icon.
@@ -219,6 +226,16 @@ export type RunnerBackendOptions = {
   // Whether the shipping gate is on (an Experimental switch), as the runner said at startup;
   // not offered when absent.
   readonly shippingGate?: boolean
+  // Whether Nova is on (an Experimental switch), and where its download stands, as
+  // the runner said at startup; not offered when absent, as from a runner before revision 16.
+  readonly nova?: boolean
+  readonly novaFetch?: RunnerSettingsState["novaFetch"]
+  // Whether Murmur may run (an Experimental switch), as the runner said at startup; absent from
+  // a runner before revision 20, whose Murmur has no switch.
+  readonly murmur?: boolean
+  // Whether the runner keeps main current in the repositories of open projects, as it said at
+  // startup; absent from a runner before revision 24, which does so always.
+  readonly keepMain?: boolean
   // Whether the runner lets agents open worktrees, as it said at startup; not offered when
   // absent.
   readonly worktrees?: boolean
@@ -1086,6 +1103,8 @@ export const runnerBackend = (
         : undefined
     const busy =
       (current.busy ?? false) !== (summary.busy ?? false) ? (summary.busy ?? false) : undefined
+    const nova =
+      (current.nova ?? false) !== (summary.nova ?? false) ? (summary.nova ?? false) : undefined
     // While the person's name is on its way, it is theirs, whatever the runner said before.
     const titleSource =
       unconfirmed === undefined && !sameTitleSource(current.titleSource, summary.titleSource)
@@ -1102,6 +1121,7 @@ export const runnerBackend = (
         agentRan,
         restorable,
         busy,
+        nova,
         titleSource,
       ].every((fact) => fact === undefined)
     )
@@ -1120,6 +1140,7 @@ export const runnerBackend = (
         ...(agentRan !== undefined && { agentRan }),
         ...(restorable !== undefined && { restorable }),
         ...(busy !== undefined && { busy }),
+        ...(nova !== undefined && { nova }),
         ...(titleSource !== undefined && { titleSource }),
       },
     ]
@@ -1496,7 +1517,13 @@ export const runnerBackend = (
     },
     track,
   )
-  const { take: takeSettings, ...switches } = runnerSwitches(runner, options, track)
+  const {
+    take: takeSettings,
+    followAgents,
+    stopAgents,
+    novaDownload,
+    ...switches
+  } = runnerSwitches(runner, options, track)
   // Whether the runner has the call, as one from before it has none: the shipping gate's
   // standing permits are neither shown nor taken back there.
   const takeBack = takeBackCall(runner)
@@ -1616,7 +1643,13 @@ export const runnerBackend = (
     track,
   })
   // Works, read once at the start and followed while the Worktrees panel is watched.
-  const works = createRunnerWorks(runner.works, track)
+  const works = createRunnerWorks(
+    runner.works,
+    track,
+    () =>
+      typeof (runner as Partial<typeof runner>).supports === "function" &&
+      runner.supports("works.origins"),
+  )
   let following = false
   // Follows a terminal's messages once the runner has it: it answers "not found" before
   // then. Called whenever a shell is created or started afresh.
@@ -2256,6 +2289,7 @@ export const runnerBackend = (
       listed: listing.map(({ project }) => project.id),
     })
     followSettings()
+    followAgents()
     person?.follow()
     window.addEventListener("pagehide", flush)
     // The app waits for these saves, removals and closes before a close or quit can end
@@ -2286,6 +2320,7 @@ export const runnerBackend = (
       liveProjects?.stop()
       liveProjects = undefined
       stopSettings()
+      stopAgents()
       person?.stop()
       // The last changes are saved; nothing retries after this.
       flush()
@@ -2410,7 +2445,11 @@ export const runnerBackend = (
           await untilAnswered(() => runner.projects.arrange(arrangement))
         }),
       ),
-    files: createRunnerFiles(runner, () => connected(), options.filesClipboard),
+    files: createRunnerFiles(runner, () => connected(), {
+      clipboard: options.filesClipboard,
+      supports: (path) =>
+        typeof (runner as Partial<typeof runner>).supports !== "function" || runner.supports(path),
+    }),
     history: history.history,
     notes: notes.notes,
     // Once the session it goes to exists on the runner, as one the person just made does
@@ -2455,26 +2494,32 @@ export const runnerBackend = (
     boot: boot.store,
     ...switches,
     ...(person && { preferences: person.preferences }),
-    ...(runner.tour && {
-      // The tours it removes are this window's to remove, as it opens the new one: the projects
-      // feed holds what goes meanwhile, and lets go only of what the run didn't remove.
-      tour: runnerTour(runner.tour, track, async (work) => {
-        tourPreparing += 1
-        let removed: readonly string[] = []
-        try {
-          const run = await work
-          removed = run.removed
-          return run
-        } finally {
-          tourPreparing -= 1
-          for (const projectId of removed) removedProjects.add(projectId)
-          liveProjects?.released()
-        }
+    // Only from a runner with Nova's switch (revision 26), which the tour runs on and is offered
+    // with: one before it runs the tour on its own.
+    ...(runner.tour &&
+      switches.nova && {
+        // The tours it removes are this window's to remove, as it opens the new one: the projects
+        // feed holds what goes meanwhile, and lets go only of what the run didn't remove.
+        tour: runnerTour(runner.tour, track, novaDownload, async (work) => {
+          tourPreparing += 1
+          let removed: readonly string[] = []
+          try {
+            const run = await work
+            removed = run.removed
+            return run
+          } finally {
+            tourPreparing -= 1
+            for (const projectId of removed) removedProjects.add(projectId)
+            liveProjects?.released()
+          }
+        }),
       }),
-    }),
     ...(options.pickDirectory ? { pickDirectory: options.pickDirectory } : {}),
     ...(options.showAppearance ? { showAppearance: options.showAppearance } : {}),
     ...(options.showScale ? { showScale: options.showScale } : {}),
+    ...(options.keepAwake ? { keepAwake: options.keepAwake } : {}),
+    ...(options.keepAwakeFor ? { keepAwakeFor: options.keepAwakeFor } : {}),
+    ...(options.keepAwakeHolding ? { keepAwakeHolding: options.keepAwakeHolding } : {}),
     ...(options.notices ? { notices: options.notices } : {}),
     ...(options.badge ? { badge: options.badge } : {}),
     ...(options.windowFocus ? { windowFocus: options.windowFocus } : {}),

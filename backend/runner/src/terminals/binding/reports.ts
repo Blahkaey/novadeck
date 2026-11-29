@@ -2,12 +2,13 @@ import { firedFacts } from "@novadeck/harness-core/decode"
 import type { HarnessEvent, SessionObserved } from "@novadeck/harness-core/events"
 import { silentFor } from "@novadeck/harness-core/harness"
 import type { Report } from "@novadeck/harness-core/report"
+import { fromNova } from "@novadeck/harness-nova/launcher"
 import type { AgentName } from "@novadeck/protocol"
 import { relayMs, shellInForeground, type ProcessTrees } from "@novadeck/terminal/pty"
 
 import { boundSince, started as fresh } from "../../harnesses/activity.js"
 import { observe, type Binding } from "../../harnesses/bindings.js"
-import { askOf, harnesses } from "../../harnesses/registry.js"
+import { askOf, harnesses, hookGated } from "../../harnesses/registry.js"
 import { unreplied, withReplies } from "../../harnesses/replies.js"
 import { followRoot, rootedIn, type Root, type RootChange } from "../../harnesses/roots.js"
 import { transcriptWaitMs, typedPromptStart } from "../../harnesses/typed-prompts.js"
@@ -39,7 +40,8 @@ import {
 } from "../nudges.js"
 import { peerOf, type TerminalPeers } from "../peers-host.js"
 import type { Record } from "../record.js"
-import { boundProgram } from "../sampling.js"
+import { sessionHeldElsewhere } from "../resumes.js"
+import { alive, boundProgram } from "../sampling.js"
 import { scheduleChange, trackSchedules } from "../schedules.js"
 import { retold, toldOf } from "../told.js"
 import type { Typing } from "../typing.js"
@@ -62,6 +64,55 @@ export const withoutAside = async (
     events.map(async (event) => event.type !== "session-observed" || !(await aside(event))),
   )
   return events.filter((_, at) => kept[at])
+}
+
+/** Whether a terminal's own resume claims a session (`agent:session`), its binding not ended since. */
+const claims = (record: Record | undefined, key: string): boolean =>
+  record?.resumeClaim === key && !record.resumeEnded
+
+/**
+ * Whether a report's facts name a conversation another terminal's agent holds. Antigravity
+ * 1.5.17's process, as it starts, resumes any conversation of its home that a process still
+ * running one has left looking interrupted ("Resuming 1 conversation(s) interrupted by server
+ * restart"), cancels that process's tool call in flight ("Tool execution was canceled"), and
+ * runs the conversation itself: its hooks, in the new terminal, then name the other's
+ * conversation, and would bind both terminals to it (probed 2026-11-25 on Linux,
+ * e2e/agy-second-terminal.e2e.ts; the same on CI's Windows run).
+ *
+ * The conversation belongs to the terminal whose own resume claims it (`resumeClaim`, until
+ * that resume's binding ends), even before its hooks bind it: after a runner restart every
+ * terminal resumes at once, and another's process may name it first. Else to the terminal that
+ * has it bound, or as its root, while the process bound to it lives: one that crashed with
+ * nothing to tell the runner leaves its binding, which mustn't keep the person's own resume of
+ * that conversation elsewhere from binding.
+ */
+export const namesHeldConversation = (
+  records: ReadonlyMap<string, Record>,
+  terminalId: string,
+  events: readonly HarnessEvent[],
+  live: (pid: string) => boolean = alive,
+): boolean => {
+  const own = records.get(terminalId)
+  return events.some(({ agent, sessionId }) => {
+    const key = `${agent}:${sessionId}`
+    if (claims(own, key)) return false
+    for (const other of records.values()) {
+      if (other.summary.id === terminalId) continue
+      if (claims(other, key)) return true
+      const binding = other.bound?.binding
+      const running = !other.hibernating && (!binding?.instance || live(binding.instance))
+      if (!running) continue
+      if (sessionHeldElsewhere([other], terminalId, agent, sessionId)) return true
+      // One its process cleared away for another is its own still, as long as it runs.
+      if (
+        binding?.instance &&
+        other.passed?.instance === binding.instance &&
+        other.passed.sessions.has(key)
+      )
+        return true
+    }
+    return false
+  })
 }
 
 export type ReportsHost = {
@@ -112,6 +163,26 @@ const questionTools: ReadonlySet<string> = new Set([
  * session each binds, the facts it applies, the root session it follows and what that root
  * worked on, and, for an ask, what its hook prints.
  */
+
+/**
+ * The release of each terminal's harness process as its reports named it (`processVersion`),
+ * whether or not a session was bound: what a hook's answer reads while the binding names none,
+ * as on a new session's first turn.
+ */
+const processVersions = new WeakMap<
+  Record,
+  { readonly agent: AgentName; readonly instance: string | null; readonly version: string }
+>()
+
+/** The release `report`'s own process named, if it has. */
+export const processVersionOf = (
+  record: Record,
+  report: Pick<Report, "agent" | "instance">,
+): string | null => {
+  const known = processVersions.get(record)
+  return known?.agent === report.agent && known.instance === report.instance ? known.version : null
+}
+
 export class Reports {
   /** Each terminal's agent reports and asks waiting their turn, in the order they came. */
   readonly queues = new Map<string, Promise<void>>()
@@ -161,9 +232,10 @@ export class Reports {
         // Raced against the hook's own deadline: an answer that comes later is no answer.
         const given = await shipping.answer(report.terminalId, report.agent, gate, deadline)
         if (given !== undefined) {
-          // opencode's plugin reports every shell call, and a permitted one is answered with a
-          // lease that spends its permit: the call is still reported, as when it had no answer.
-          if (report.agent === "opencode" && report.event === "PreToolUse" && given.leaseId)
+          // A hook-gated harness's plugin (opencode's, pi's) reports every shell call, and a
+          // permitted one is answered with a lease that spends its permit: the call is still
+          // reported, as when it had no answer.
+          if (hookGated(report.agent) && report.event === "PreToolUse" && given.leaseId)
             this.queueReport(report)
           return given
         }
@@ -202,6 +274,13 @@ export class Reports {
     if (this.ignored(report)) return silent
     const record = this.host.records().get(report.terminalId)
     if (!record || record.terminal.exiting || !sameToken(record.token, report.token)) return silent
+    const release = harnesses[report.agent].processVersion?.(report)
+    if (release)
+      processVersions.set(record, {
+        agent: report.agent,
+        instance: report.instance,
+        version: release,
+      })
     // Antigravity's mode, as its status line says it, so the shipping gate stays silent where it
     // runs every command unasked (and follows a Shift+Tab switch). Only the bound process's own:
     // a nested `agy -p` in the terminal names a mode of its own. Silence only ever leaves a
@@ -224,6 +303,12 @@ export class Reports {
       firedFacts(harnesses[report.agent].decode(report), report),
       harnesses[report.agent].aside,
     )
+    // Antigravity's alone: the others never run a conversation another terminal has.
+    if (
+      report.agent === "agy" &&
+      namesHeldConversation(this.host.records(), report.terminalId, decoded)
+    )
+      return silent
     // A turn's end its hook named no reply for reads the reply from the agent's
     // transcript; any other report goes on at once.
     const events =
@@ -265,7 +350,8 @@ export class Reports {
     const [foreground, connected, reused] = observes
       ? await Promise.all([
           shellInForeground(child.pid),
-          this.host.connected(report.agent),
+          // Nova counts as connected whether or not the person's is.
+          (report.agent === "pi" && fromNova(report.payload)) || this.host.connected(report.agent),
           this.reusedBinding(record, events, deadline),
         ])
       : [undefined, true, undefined]
@@ -294,7 +380,14 @@ export class Reports {
     // Its prompt shows, as the agent holding the terminal tells, as for a session it names;
     // one whose hooks its harness says don't run there can take no message.
     if (shown && foreground !== true && (process.platform !== "win32" || record.submitted)) {
-      const trust = await this.host.shown().promptTrust(record, report.agent)
+      const trust = await this.host
+        .shown()
+        .promptTrust(
+          record,
+          report.agent,
+          undefined,
+          report.agent === "pi" && fromNova(report.payload),
+        )
       if (record.terminal.pty === child && shown.startedAt > (record.promptedAt ?? 0)) {
         if (trust === "counts") this.host.shown().showPrompt(record, shown)
         else if (trust === "untrusted")
@@ -462,6 +555,9 @@ export class Reports {
       deadline,
       person,
       payload: report.payload,
+      version:
+        (record.bound?.binding.agent === report.agent ? record.bound.binding.version : undefined) ??
+        processVersionOf(record, report),
     })
     this.quoted(record, told, submission)
     if (stopAsk) {
@@ -733,7 +829,22 @@ export class Reports {
       statusLine,
       awaited: (sessionId) => this.host.messaging().awaits(id, sessionId),
     })
+    const before = record.root
     record.root = root
+    // A session its process left for another stays its own while that process runs.
+    if (
+      before?.instance &&
+      root?.instance === before.instance &&
+      root.sessionId !== before.sessionId &&
+      changes.some((change) => change.type === "new")
+    )
+      record.passed = {
+        instance: before.instance,
+        sessions: new Set([
+          ...(record.passed?.instance === before.instance ? record.passed.sessions : []),
+          `${before.agent}:${before.sessionId}`,
+        ]),
+      }
     // What the root session was told before and holds still, kept with its report: a
     // session resumed after a restart is the same session, while another holds nothing.
     const told = toldOf(record.agents, root)

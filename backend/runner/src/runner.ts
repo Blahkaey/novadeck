@@ -3,13 +3,19 @@ import { unwatchFile, watchFile } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { compatibility, errors } from "@novadeck/protocol"
+import { noFreeModel, NovaTickets } from "@novadeck/harness-nova/ticket"
+import { compatibility, errors, forgeName } from "@novadeck/protocol"
 import { relayPath } from "@novadeck/relay"
 import { TerminalError } from "@novadeck/terminal"
 import { taggedScopes, terminalPriorities, userScopes, windowsJobs } from "@novadeck/terminal/pty"
+import { TourError } from "@novadeck/tour-runner/errors"
+import { TourRecords } from "@novadeck/tour-runner/records"
+import type { TourAssets } from "@novadeck/tour-runner/seed"
+import { Tour } from "@novadeck/tour-runner/tour"
 import { createSessions, type Sessions, type Verdict } from "@novadeck/wire/server"
 import { ORPCError } from "@orpc/server"
 
+import { git } from "./checkouts/git.js"
 import { Snapshots } from "./checkouts/snapshots.js"
 import { CompanionItems } from "./companions/items.js"
 import { secrets } from "./companions/secrets.js"
@@ -17,9 +23,11 @@ import { Devices } from "./devices/devices.js"
 import { DomainError } from "./errors.js"
 import { repositoriesOf } from "./forges/repositories.js"
 import { Forges } from "./forges/service.js"
+import { Nova } from "./harnesses/nova.js"
 import { createHarnesses, type HarnessesOptions } from "./harnesses/service.js"
 import { logs } from "./log.js"
 import { Murmur } from "./murmur/service.js"
+import { findProgram } from "./programs.js"
 import { apiError, createRouter } from "./router.js"
 import { codexConfig, installShellFiles } from "./shell/install.js"
 import { Shipping } from "./shipping/service.js"
@@ -29,8 +37,7 @@ import { Terminals, type TerminalOptions } from "./terminals/index.js"
 import { createTranscriptSealer, transcriptsAvailable } from "./terminals/sealing.js"
 import { SeenTerminals } from "./terminals/seen.js"
 import { Uploads } from "./terminals/uploads.js"
-import type { TourAssets } from "./tour/seed.js"
-import { Tour } from "./tour/tour.js"
+import { watchWorking } from "./terminals/working.js"
 import { Voice } from "./voice/service.js"
 import { Works } from "./works/works.js"
 import { FileImports } from "./workspaces/file-imports.js"
@@ -45,11 +52,17 @@ import {
 } from "./workspaces/store.js"
 import { keepWorktreeChanges } from "./worktrees/changes-shown.js"
 import { MainCheckouts } from "./worktrees/main-checkout.js"
+import { mainNotice, terminalsToTell } from "./worktrees/main-notice.js"
+import { MainSync } from "./worktrees/main-sync.js"
 import { repositoryKnown } from "./worktrees/repo.js"
 import { RootFolder } from "./worktrees/root-folder.js"
 import { Worktrees } from "./worktrees/worktrees.js"
 
 const log = logs.for("runner")
+
+// The owner `RunnerOptions.working`'s watch of the terminals is under: no client's session,
+// so none releases it; it ends as the runner closes.
+const workingWatcher = "runner:working"
 
 export type RunnerOptions = {
   /** SQLite file for project and session metadata; in memory when omitted. */
@@ -124,6 +137,12 @@ export type RunnerOptions = {
   softwareGraphics?: boolean
   /** Where agents are looked for and how their plugin commands run; for tests. */
   agents?: HarnessesOptions
+  /**
+   * Told whether any agent is at work (`watchWorking`), each time that changes: nothing until
+   * one is, and false once the runner closes. The desktop app keeps the computer awake while
+   * one is.
+   */
+  working?: (working: boolean) => void
 }
 
 export type Runner = {
@@ -358,14 +377,18 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
   // Not awaited: the runner starts at once, and the first voice call waits for the load.
   voice.start()
   started.push(voice)
+  const murmurDirectory =
+    options.murmur?.directory ??
+    (options.database === undefined
+      ? join(tmpdir(), `novadeck-murmur-${randomUUID()}`)
+      : join(dirname(options.database), "murmur"))
+  // Murmur is Experimental: it installs only while its switch is on. One already on disk keeps
+  // working, and keeps its Uninstall, with the switch off.
   const murmur = new Murmur(store.settings, {
+    switchedOn: () => store.settings.runner().murmur === true,
     engine: options.murmur?.engine,
     source: options.murmur?.source,
-    directory:
-      options.murmur?.directory ??
-      (options.database === undefined
-        ? join(tmpdir(), `novadeck-murmur-${randomUUID()}`)
-        : join(dirname(options.database), "murmur")),
+    directory: murmurDirectory,
     ...(options.softwareGraphics !== undefined && {
       softwareGraphics: options.softwareGraphics,
     }),
@@ -421,12 +444,21 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
       terminals.place(terminalId) !== undefined || store.terminalExists(terminalId),
     ...(options.worktreesRoot !== undefined && { root: options.worktreesRoot }),
     repositories: () => items.remoteRepositories(),
+    // Every repository of an open project follows its origin's main, as a worktree's does.
+    followed: () => mainSync.followed(),
+    landed: (commonDir, from, to, ref) => void mainSync.landed(commonDir, from, to, ref),
+    // The person's "Keep main current": off, fetches still run but move no checkout and no main.
+    keepMain: () => keepMainOn(),
     // Beside the database, owner-only: where a repository's hooks are pointed away to.
     ...(options.database !== undefined &&
       options.database !== ":memory:" && {
         hooksFolder: join(dirname(options.database), "no-hooks"),
       }),
   })
+  // On unless the person turned them off, carried on once for everyone as they left Experimental.
+  store.settings.carryWorktreesSwitch()
+  // On unless the person turned it off, whatever the worktrees switch says.
+  const keepMainOn = (): boolean => store.settings.runner().keepMain !== false
   // The person's setting, except that the tour's terminals have worktrees whatever it says.
   const worktreesOn = (terminalId?: string): boolean =>
     store.settings.runner().worktrees || (terminalId !== undefined && tour.isTours(terminalId))
@@ -447,10 +479,33 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
   })
   // The terminals below are made with the gate, which asks them only once it is answering.
   const shippingTerminals = (): Terminals => terminals
+  // The ticket the runner's Novas share (`NovaTickets`), the tour's too, for the runner's life.
+  const novaTickets = new NovaTickets()
+  // Nova (Experimental), fetched into the data folder beside the shell files: its
+  // launcher asks for it, and its switch, read live, starts its fetch, here as the runner starts.
+  // Only with the shell files, which hold its launcher.
+  const nova =
+    options.shell === undefined
+      ? undefined
+      : new Nova({
+          data: dirname(options.shell),
+          enabled: () => store.settings.runner().nova === true,
+          // What `nova` in Novadeck's terminals reads to start it, kept while the switch is on.
+          on: join(options.shell, "nova", "on"),
+          // Every Nova runs on Nova's model service with the ticket the runner's Novas share.
+          service: async (progress) => {
+            const given = await novaTickets.service()
+            if (given.ok) return given.env
+            progress(`${noFreeModel} ${given.reason}`)
+            return undefined
+          },
+        })
+  nova?.switched()
   // The person's notes on each project, kept in the store, which agents add to as they ask.
   const notes = new Notes(store)
   const terminals = new Terminals({
     shipping,
+    ...(nova && { nova }),
     records: store,
     closed: store,
     projects: () => store.projects().map(({ id }) => id),
@@ -470,6 +525,7 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
     // Codex runs through Novadeck's shim while it is connected; see `posixCodexShim`.
     shims: () => agents.shims(),
     connected: (agent) => agents.connected(agent),
+    connections: agents,
     // Where each harness lives, which says how it may start with a task.
     install: (agent) => agents.install(agent),
     models: (agent) => agents.models(agent),
@@ -506,16 +562,34 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
   const projects = new Projects(store, terminals, items, worktrees)
   // In the person's home, where the agents are looked for too.
   const tour = new Tour({
+    git,
+    findProgram,
+    // Each run's lead, beside the database, so a lead resumed in a runner started again still
+    // opens its teammates.
+    ...(options.database !== undefined &&
+      options.database !== ":memory:" && {
+        records: new TourRecords(join(dirname(options.database), "tour-runs.json")),
+      }),
     ...(options.tour !== undefined && { assets: options.tour }),
     ...(options.agents?.home !== undefined && { home: options.agents.home }),
     // Where the game's server command is looked for: the person's terminal's PATH.
     environment: () => agents.environment(),
-    connected: (agent) => agents.connected(agent),
-    models: (agent) => agents.models(agent),
+    // Nova, which the tour's agents run, once in place; refused while switched off.
+    ...(nova && { nova: () => nova.ready() }),
+    // A new tour's ticket of Nova's model service for each run, which the runner's Novas then
+    // share: the runner never learns that a kept one is spent.
+    service: () => novaTickets.service({ tour: true }),
     // Every project, those being removed too, whose removal the tour waits for.
     projects: {
       list: () => store.projects(),
-      remove: (id) => projects.remove(id),
+      // Through a promise, as the store refuses a missing project at once.
+      remove: (id) =>
+        Promise.resolve()
+          .then(() => projects.remove(id))
+          .catch((error: unknown) => {
+            // Removed meanwhile, as from another window.
+            if (!(error instanceof DomainError && error.code === "NOT_FOUND")) throw error
+          }),
     },
     notice: (terminalId, text) => terminals.messaging.notice(terminalId, text, { always: true }),
     cwdOf: (terminalId) => terminals.get(terminalId).cwd,
@@ -533,11 +607,14 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
     )
     // After it: the owners it found gone leave their merged worktrees to cleanup.
     .finally(() => worktrees.start())
-  // Pull requests of the works' branches, from the forges the person switched on, while the
-  // works are watched.
+  // Pull requests of the works' branches, from every forge whose tool is there, while the works
+  // are watched. There are no switches: a `forges.set` from a client before them saves nothing
+  // and leaves the forge on.
   const forges = new Forges({
-    enabled: () => store.settings.forges(),
-    save: (names) => store.settings.saveForges(names),
+    // A pull request of a watched branch merged: its origin's main is fetched now, and followed where the sweep would.
+    merged: (commonDir) => void worktrees.fetchMerged(commonDir),
+    enabled: () => forgeName.options,
+    save: () => {},
     // The branches the works' checkouts are on now, not those they were opened on.
     repositories: () =>
       repositoriesOf(works.branches(), (commonDir) => worktrees.fetchedAt(commonDir)),
@@ -563,15 +640,18 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
   const works = new Works({
     pullRequest: (commonDir, branch) => forges.pullRequest(commonDir, branch),
     tracked: () =>
-      worktrees.all().map(({ path, projectId, terminalId, createdAt, commonDir, base }) => ({
-        commonDir,
-        root: path,
-        projectId,
-        terminalId,
-        createdAt,
-        base,
-        fetchedAt: worktrees.fetchedAt(commonDir),
-      })),
+      worktrees
+        .all()
+        .map(({ path, projectId, terminalId, createdAt, commonDir, base, adopted }) => ({
+          commonDir,
+          root: path,
+          projectId,
+          terminalId,
+          createdAt,
+          adopted,
+          base,
+          fetchedAt: worktrees.fetchedAt(commonDir),
+        })),
     presences: async () =>
       (await terminals.checkouts()).map(({ terminalId, root, working }) => ({
         terminalId,
@@ -594,6 +674,7 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
     remove: (root, force, safe) => worktrees.closeAt(root, force, workingIn, safe),
     onMade: (listener) => worktrees.onMade(listener),
     fetch: (commonDirs) => worktrees.fetchNow(commonDirs),
+    origin: (commonDir) => worktrees.originStatus(commonDir),
     projectFolder: (projectId) => {
       try {
         return store.project(projectId).cwd
@@ -609,6 +690,47 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
     moved: (commonDir) => worktrees.moved(commonDir),
     update: (commonDir) => worktrees.update(commonDir),
   })
+  // The handle of an agent's terminal, none where it has gone.
+  const handleOfOrNone = (terminalId: string): string | undefined => {
+    try {
+      return terminals.get(terminalId).handle ?? undefined
+    } catch {
+      return undefined
+    }
+  }
+  // Every repository of every project against its origin's main: what a move of main brought, and
+  // who is told of it (agents working in the repository's own checkout).
+  const mainSync = new MainSync({
+    projects: () => store.projects().map(({ id, cwd }) => ({ id, cwd })),
+    keepMain: () => keepMainOn(),
+    moved: (commonDir) => worktrees.moved(commonDir),
+    update: (commonDir) => worktrees.update(commonDir),
+    // The pull requests of the worktrees agents hold in a repository, as the forge knows them.
+    own: (commonDir) =>
+      worktrees.all().flatMap((row) => {
+        const pull =
+          row.commonDir === commonDir ? forges.pullRequest(commonDir, row.branch) : undefined
+        if (!pull) return []
+        const handle = row.terminalId === null ? undefined : handleOfOrNone(row.terminalId)
+        return [{ number: pull.number, title: pull.title, handle }]
+      }),
+    landed: ({ home, name, landing, ref }) => {
+      // Agents on another branch see no file change when only the local main branch moved: no notice.
+      if (ref) return
+      const text = mainNotice(name, landing)
+      void terminals
+        .checkouts()
+        .then((all) => {
+          for (const terminalId of terminalsToTell(all, home))
+            terminals.messaging.notice(terminalId, text)
+        })
+        .catch((error: unknown) =>
+          log.warn("worktrees.main-notice-failed", "Novadeck could not tell agents main moved", {
+            err: error,
+          }),
+        )
+    },
+  })
   const uploads = new Uploads(options.uploads)
   void uploads.sweepOld()
   return {
@@ -618,11 +740,13 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
     agents,
     terminals,
     shipping,
+    nova,
     notes,
     items,
     projects,
     works,
     checkouts,
+    mainSync,
     forges,
     worktrees,
     snapshots,
@@ -689,7 +813,12 @@ export const createRunner = (options: RunnerOptions = {}): Runner => {
 const logFailure = (path: readonly string[], error: unknown): void => {
   const code: unknown = (error as { code?: unknown } | undefined)?.code
   const procedure = path.join(".")
-  if (error instanceof DomainError || error instanceof TerminalError || error instanceof ORPCError)
+  if (
+    error instanceof DomainError ||
+    error instanceof TerminalError ||
+    error instanceof TourError ||
+    error instanceof ORPCError
+  )
     log.info("rpc.failed", "A call failed as the contract says.", {
       data: { path: procedure, code: typeof code === "string" ? code : null },
     })
@@ -707,11 +836,13 @@ const startRunner = (options: RunnerOptions): Runner => {
     rewriteShellFiles,
     terminals,
     shipping,
+    nova,
     items,
     agents,
     projects,
     works,
     checkouts,
+    mainSync,
     forges,
     worktrees,
     snapshots,
@@ -732,6 +863,14 @@ const startRunner = (options: RunnerOptions): Runner => {
     return store.project(projectId).cwd
   })
   let closing: Promise<void> | undefined
+  if (options.working)
+    watchWorking(terminals.watch(workingWatcher), options.working, (id) =>
+      terminals.scheduledUntil(id),
+    ).catch((error: unknown) =>
+      log.error("working.failed", "Novadeck stopped following whether agents work", {
+        err: error,
+      }),
+    )
   const devices = new Devices(store.devices)
   const sessions = createSessions({
     revision: compatibility.revision,
@@ -744,6 +883,7 @@ const startRunner = (options: RunnerOptions): Runner => {
       works,
       notes,
       checkouts,
+      mainSync,
       forges,
       projects,
       items,
@@ -758,6 +898,7 @@ const startRunner = (options: RunnerOptions): Runner => {
       // The shipping gate's switch: Claude's per-launch settings and Codex's plugin carry its
       // hooks, so they are written again, and a Codex copy that differs is installed again.
       shipping,
+      ...(nova && { nova }),
       shippingSwitched: () => {
         // Switched off, its open cards and permits end, and the terminals' summaries say so.
         shipping.switched()

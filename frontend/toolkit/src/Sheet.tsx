@@ -21,8 +21,8 @@ export type SheetProps = {
   // Where its anchor is now, read each time the sheet places itself.
   readonly anchor: () => HTMLElement | null
   // What it stays within: the area it slides along to fit, an element's box or a box of the
-  // viewport's, in CSS pixels.
-  readonly boundary: () => HTMLElement | SheetBounds
+  // viewport's, in CSS pixels; null for none of its own, where it stays within its page's body.
+  readonly boundary: () => HTMLElement | SheetBounds | null
   // Whether it may slide back over its anchor to stay within it, where there is no room beside
   // the anchor, as beside a list that spans its window.
   readonly overlap: boolean
@@ -38,6 +38,8 @@ export type SheetProps = {
   }) => void
   // The sheet asks to close, as a click outside it does.
   readonly onDismiss: () => void
+  // A key pressed anywhere in the sheet, its own surface too: Escape and Tab are the owner's.
+  readonly onKeyDown?: ((event: React.KeyboardEvent<HTMLDivElement>) => void) | undefined
   readonly children: ReactNode
   readonly className?: string
 }
@@ -57,14 +59,15 @@ export const Sheet = ({
   placeKey,
   onInteractOutside,
   onDismiss,
+  onKeyDown,
   children,
   className,
 }: SheetProps): React.JSX.Element => {
   // What the placement reads, as of the last commit: it reads them again at every
   // placement, as the page scrolls or resizes.
-  const reads = useRef({ anchor, boundary })
+  const reads = useRef<Reads>({ anchor, boundary: () => boundary() ?? page.body })
   useLayoutEffect(() => {
-    reads.current = { anchor, boundary }
+    reads.current = { anchor, boundary: () => boundary() ?? page.body }
   })
   return (
     <EnvironmentProvider value={page}>
@@ -79,12 +82,30 @@ export const Sheet = ({
         placeKey={placeKey}
         onInteractOutside={onInteractOutside}
         onDismiss={onDismiss}
+        onKeyDown={onKeyDown}
         className={className}
       >
         {children}
       </Placed>
     </EnvironmentProvider>
   )
+}
+
+// The anchor's box moved up or down only as far as it takes to stand within the boundary, as
+// the boundary's top or bottom edge; a box within it is as it is. The boundary may be an element
+// of another window's document, so it is told apart by what it has, not by its class.
+const within = (rect: DOMRect, boundary: HTMLElement | SheetBounds): SheetBounds => {
+  const box = "getBoundingClientRect" in boundary ? boundary.getBoundingClientRect() : boundary
+  const { x, width, height } = rect
+  const top = box.y
+  const bottom = Math.max(top, box.y + box.height - height)
+  return { x, y: Math.min(Math.max(rect.y, top), bottom), width, height }
+}
+
+// What a placement reads of the sheet's anchor and boundary, the page's body standing for none.
+type Reads = {
+  readonly anchor: SheetProps["anchor"]
+  readonly boundary: () => HTMLElement | SheetBounds
 }
 
 // The sheet as placed for one anchor.
@@ -96,13 +117,14 @@ const Placed = ({
   placeKey,
   onInteractOutside,
   onDismiss,
+  onKeyDown,
   children,
   className,
 }: Pick<
   SheetProps,
-  "label" | "open" | "overlap" | "onInteractOutside" | "onDismiss" | "children"
+  "label" | "open" | "overlap" | "onInteractOutside" | "onDismiss" | "onKeyDown" | "children"
 > & {
-  readonly reads: RefObject<Pick<SheetProps, "anchor" | "boundary">>
+  readonly reads: RefObject<Reads>
   readonly placeKey: string | undefined
   readonly className: string | undefined
 }): React.JSX.Element => {
@@ -119,11 +141,13 @@ const Placed = ({
       overlap,
       fitViewport: true,
       boundary: () => reads.current.boundary(),
-      // Where the anchor last was, where it has gone: the sheet stays put.
+      // Where the anchor last was, where it has gone: the sheet stays put. An anchor scrolled
+      // past the boundary's edge stands at that edge, so the sheet stays whole within it
+      // rather than following its row off the page.
       getAnchorRect: () => {
         const rect = reads.current.anchor()?.getBoundingClientRect()
         if (rect) last.current = rect
-        return last.current
+        return last.current && within(last.current, reads.current.boundary())
       },
     }),
     [reads, overlap],
@@ -154,7 +178,11 @@ const Placed = ({
       </ArkPopover.Anchor>
       <Portal>
         <ArkPopover.Positioner className="z-40">
-          <ArkPopover.Content aria-label={label} className={`sheet ${className ?? ""}`}>
+          <ArkPopover.Content
+            aria-label={label}
+            className={`sheet ${className ?? ""}`}
+            {...(onKeyDown && { onKeyDown })}
+          >
             <ArkPopover.Arrow className="sheet-arrow">
               <ArkPopover.ArrowTip />
             </ArkPopover.Arrow>

@@ -1,7 +1,12 @@
 import { afterEach } from "vitest"
 
 import { describe, expect, it } from "../test"
-import { preferencesStorageKey, readPreferences, writePreferences } from "./preferences-storage"
+import {
+  preferencesFrom,
+  preferencesStorageKey,
+  readPreferences,
+  writePreferences,
+} from "./preferences-storage"
 
 afterEach(() => localStorage.removeItem(preferencesStorageKey))
 
@@ -161,13 +166,101 @@ describe("readPreferences", () => {
     expect(readPreferences().agentAvatars).toBe(true)
   })
 
-  it("keeps the onboarding tour off unless it was switched on, as preferences saved before it read", () => {
-    localStorage.setItem(preferencesStorageKey, JSON.stringify({ agentAvatars: true }))
-    expect(readPreferences().onboardingTour).toBe(false)
-    localStorage.setItem(preferencesStorageKey, JSON.stringify({ onboardingTour: "yes" }))
-    expect(readPreferences().onboardingTour).toBe(false)
-    localStorage.setItem(preferencesStorageKey, JSON.stringify({ onboardingTour: true }))
-    expect(readPreferences().onboardingTour).toBe(true)
+  it("keeps Keep awake off unless it was turned on", () => {
+    expect(readPreferences().stayAwake).toBe(false)
+    localStorage.setItem(preferencesStorageKey, JSON.stringify({ stayAwake: "yes" }))
+    expect(readPreferences().stayAwake).toBe(false)
+    localStorage.setItem(preferencesStorageKey, JSON.stringify({ stayAwake: true }))
+    expect(readPreferences().stayAwake).toBe(true)
+  })
+
+  describe("the cup's choice", () => {
+    const now = 1_700_000_000_000
+    const read = (saved: unknown, stayAwake = true) =>
+      preferencesFrom({ stayAwake, stayAwakeFor: saved } as never, now).stayAwakeFor
+
+    it("is none by default, that is, while agents work", () => {
+      expect(readPreferences().stayAwakeFor).toBeNull()
+    })
+
+    it("keeps a time still ahead, with the hours it was picked for", () => {
+      expect(read({ until: now + 1 })).toEqual({ until: now + 1 })
+      expect(read({ until: now + 3_600_000, hours: 1 })).toEqual({
+        until: now + 3_600_000,
+        hours: 1,
+      })
+      expect(read({ until: now + 3_600_000, hours: 2 })).toEqual({ until: now + 3_600_000 })
+    })
+
+    it("keeps no end, until the person turns it off", () => {
+      expect(read({ until: null })).toEqual({ until: null })
+      expect(read({ until: null, hours: 3 })).toEqual({ until: null })
+    })
+
+    it("reads a time that has passed as none", () => {
+      expect(read({ until: now })).toBeNull()
+      expect(read({ until: now - 5000, hours: 1 })).toBeNull()
+    })
+
+    it("reads anything else as none", () => {
+      for (const bad of [
+        undefined,
+        null,
+        1,
+        "soon",
+        [],
+        {},
+        { until: "5" },
+        { until: Number.NaN },
+        { until: Infinity },
+        { until: now + 0.5 },
+        { hours: 1 },
+      ])
+        expect(read(bad)).toBeNull()
+    })
+
+    it("is kept only while the switch is on", () => {
+      expect(read({ until: null }, false)).toBeNull()
+    })
+
+    it("survives a save and a read", () => {
+      const until = Date.now() + 3_600_000
+      writePreferences({
+        ...readPreferences(),
+        stayAwake: true,
+        stayAwakeFor: { until, hours: 1 },
+      })
+      expect(readPreferences().stayAwakeFor).toEqual({ until, hours: 1 })
+    })
+  })
+
+  it("carries Keep awake forward from its Experimental days only where it was turned on there", () => {
+    // Its old switch defaulted on, so nearly every page saved it on: alone, that's no choice.
+    localStorage.setItem(preferencesStorageKey, JSON.stringify({ keepAwake: true }))
+    expect(readPreferences().stayAwake).toBe(false)
+    localStorage.setItem(
+      preferencesStorageKey,
+      JSON.stringify({ keepAwakeOffered: false, keepAwake: true }),
+    )
+    expect(readPreferences().stayAwake).toBe(false)
+    localStorage.setItem(
+      preferencesStorageKey,
+      JSON.stringify({ keepAwakeOffered: true, keepAwake: false }),
+    )
+    expect(readPreferences().stayAwake).toBe(false)
+    localStorage.setItem(
+      preferencesStorageKey,
+      JSON.stringify({ keepAwakeOffered: true, keepAwake: true }),
+    )
+    expect(readPreferences().stayAwake).toBe(true)
+    // Once saved under its own name, that's what counts.
+    localStorage.setItem(
+      preferencesStorageKey,
+      JSON.stringify({ keepAwakeOffered: true, keepAwake: true, stayAwake: false }),
+    )
+    expect(readPreferences().stayAwake).toBe(false)
+    expect(readPreferences()).not.toHaveProperty("keepAwakeOffered")
+    expect(readPreferences()).not.toHaveProperty("keepAwake")
   })
 
   it("reads screen reader support, Automatic where it was never saved or is unknown", () => {

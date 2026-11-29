@@ -2,6 +2,10 @@ import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import type { AgentName } from "@novadeck/protocol"
+import { vi } from "vitest"
+
+import { harnesses } from "../harnesses/registry.js"
 import { describe, expect, it } from "../test.js"
 import { savedSession } from "./binding/standing.js"
 import {
@@ -14,6 +18,8 @@ import {
   resumeNote,
   resumeRefusal,
   sessionHeldElsewhere,
+  transcriptFor,
+  wakeRefusal,
 } from "./resumes.js"
 
 describe("the task a restored worker starts again", () => {
@@ -65,6 +71,31 @@ describe("the session an agent asks to resume in a new terminal", () => {
     })
   })
 
+  it("gives its harness the transcript the session bound with, which the others leave out of their words", () => {
+    const transcript = "/home/me/.pi/agent/sessions/--p--/2026_s-1.jsonl"
+    const resume = vi.spyOn(harnesses.pi.launch, "resume")
+    // pi may take the file itself; every other harness's words are the same with it or without.
+    claims().check("t1", "pi", "s-1", true, undefined, undefined, transcript)
+    expect(resume).toHaveBeenCalledWith("s-1", undefined, undefined, transcript)
+    resume.mockRestore()
+    for (const agent of ["claude", "codex", "agy", "opencode"] as const)
+      expect(claims().check("t1", agent, "s-1", true, undefined, undefined, transcript)).toEqual(
+        claims().check("t1", agent, "s-1", true),
+      )
+  })
+
+  it("finds the transcript a session bound with in any row, the newest report first", () => {
+    const rows = [
+      { agents: { pi: { sessionId: "s-1", seq: 1, transcript: "/a/old.jsonl" } } },
+      { agents: { pi: { sessionId: "s-1", seq: 5, transcript: "/a/new.jsonl" } } },
+      { agents: { pi: { sessionId: "s-2", seq: 9, transcript: "/a/other.jsonl" } } },
+      { agents: { pi: { sessionId: "s-3", seq: 5 } } },
+    ]
+    expect(transcriptFor(rows, "pi", "s-1")).toBe("/a/new.jsonl")
+    expect(transcriptFor(rows, "pi", "s-3")).toBeUndefined()
+    expect(transcriptFor(rows, "claude", "s-1")).toBeUndefined()
+  })
+
   it("finds the flags a session was launched with in any row, the newest report first", () => {
     const rows = [
       { agents: { claude: { sessionId: "s-1", seq: 1, launch: ["--effort", "low"] } } },
@@ -94,6 +125,8 @@ describe("the session an agent asks to resume in a new terminal", () => {
       argv: [
         "codex",
         "resume",
+        "--sandbox",
+        "read-only",
         "--dangerously-bypass-hook-trust",
         "-c",
         "tui.resume_cwd=session",
@@ -122,6 +155,53 @@ describe("the session an agent asks to resume in a new terminal", () => {
       argv: ["agy", "--conversation", "s-1"],
       key: "agy:s-1",
     })
+  })
+
+  it("resumes Nova's session on its own word, with no connection of the person's", () => {
+    const own = "/data/nova/agent/sessions/--tour--/2026_s-1.jsonl"
+    const mine = new Claims({
+      boundElsewhere: () => false,
+      nova: {
+        owns: (agent: AgentName, transcript: string | undefined) =>
+          agent === "pi" && transcript === own,
+        starts: () => true,
+        followSwitch: () => () => {},
+      },
+    })
+    expect(
+      mine.check("t1", "pi", "s-1", false, undefined, ["--model", "nova/gpt-6-luna"], own),
+    ).toEqual({
+      ok: true,
+      // pi's session keeps its own model, which a resume doesn't name again.
+      argv: ["novadeck-nova", "--session", own],
+      key: "pi:s-1",
+    })
+    // The person's own pi's session is theirs, and needs their connection.
+    const theirs = "/home/me/.pi/agent/sessions/--p--/2026_s-2.jsonl"
+    expect(mine.check("t1", "pi", "s-2", false, undefined, undefined, theirs)).toEqual({
+      ok: false,
+      reason: "not-connected",
+    })
+    expect(mine.check("t1", "pi", "s-2", true, undefined, undefined, theirs)).toMatchObject({
+      argv: ["pi", "--session", theirs],
+    })
+    // Taken by another terminal, it is in use as any session.
+    mine.claim("pi:s-1", "other")
+    const taken = mine.check("t1", "pi", "s-1", false, undefined, undefined, own)
+    expect(taken).toEqual({ ok: false, reason: "in-use", nova: true })
+    // Said of Nova by its name, the person's pi by Pi's.
+    expect(resumeNote(taken, "pi", false)).toBe(
+      "Nova was running here, but wasn't resumed: that Nova session is already open in another terminal.",
+    )
+    expect(resumeNote({ ok: false, reason: "in-use" }, "pi", false)).toBe(
+      "Pi was running here, but wasn't resumed: that Pi session is already open in another terminal.",
+    )
+    expect(wakeRefusal("pi", "in-use", true)).toBe(
+      "Nova was asleep there and could not be woken: that Nova session is open in another terminal.",
+    )
+    expect(resumeRefusal("pi", "conversation-gone", false, true)).toBe(
+      "That Nova conversation is gone: Nova no longer has it.",
+    )
   })
 
   it("is refused for a disconnected agent, a session another terminal runs or was given", () => {

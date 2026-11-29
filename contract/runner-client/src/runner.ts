@@ -21,6 +21,7 @@ import {
   type FeedbackDraft,
   type CheckoutState,
   type CheckoutUpdate,
+  type ProjectSync,
   type FilesExclude,
   type FileImportWrite,
   type FolderBrowse,
@@ -40,6 +41,7 @@ import {
   type MintedDevice,
   type MurmurSettings,
   type MurmurState,
+  type OriginFailing,
   type BoardColumn,
   type Note,
   type NotesChange,
@@ -296,7 +298,28 @@ export type Runner = {
      * changes allowed; `ok: false` says git's reason. Rejects with `NOT_FOUND` for a project the
      * runner doesn't have.
      */
-    updateCheckout(input: { readonly projectId: string }): Promise<CheckoutUpdate>
+    updateCheckout(input: {
+      readonly projectId: string
+      /** A repository nested in the project, by its `sync` path; the project's own when omitted. */
+      readonly path?: string
+    }): Promise<CheckoutUpdate>
+    /**
+     * How each git repository in the project stands against its origin's main, and what the
+     * last move of main brought that the person has not seen (revision 23; ask
+     * `supports("projects.sync")` first). Rejects with `NOT_FOUND` for a project the runner
+     * doesn't have.
+     */
+    sync(input: { readonly projectId: string }): Promise<ProjectSync>
+    /**
+     * The person saw what main's last move in the repository at `path` brought: it is gone for
+     * every client (revision 23, as `sync`).
+     */
+    syncSeen(input: {
+      readonly projectId: string
+      readonly path: string
+      /** The commit the landing it saw ended at: a newer landing stays. */
+      readonly to?: string
+    }): Promise<void>
   }
   readonly sessions: {
     list(input: { readonly projectId: string }): Promise<WorkspaceSession[]>
@@ -523,6 +546,11 @@ export type Runner = {
      */
     list(options?: { readonly fresh?: boolean }): Promise<AgentIntegration[]>
     /**
+     * Where each agent stands, then again each time one's connection changes, opened again
+     * after each reconnection (revision 14; ask `supports("agents.watch")` first).
+     */
+    watch(): AsyncIterableIterator<AgentIntegration[], undefined>
+    /**
      * Follows what the agent in a terminal does, in detail: a snapshot, then another on
      * each change, across reconnections, with a fresh one when the stream is opened again. It
      * follows the terminal from agent to agent; iteration ends once the terminal is gone,
@@ -633,7 +661,7 @@ export type Runner = {
      */
     set(agent: AgentName, connected: boolean): Promise<AgentIntegration>
   }
-  /** The forges whose pull requests the Worktrees panel shows (Experimental). */
+  /** The forges whose pull requests the Worktrees panel shows. */
   readonly forges: {
     /**
      * Where each forge stands. With `fresh` the runner reads the person's login environment
@@ -761,6 +789,12 @@ export type Runner = {
      * fetch has ended, failed or not.
      */
     fetch(projectId: string): Promise<void>
+    /**
+     * The repositories of the project's works whose origin fails to fetch now, oldest failure
+     * first; read from what the runner keeps, without git (revision 19; ask
+     * `supports("works.origins")` first).
+     */
+    origins(projectId: string): Promise<readonly OriginFailing[]>
   }
   /**
    * What agents show and the person attaches beside terminals: items, each held by a
@@ -1082,10 +1116,10 @@ export type Runner = {
     /** Revokes a device's credential and ends its sessions: any, as the owner, or this device. */
     revoke(id: string): Promise<void>
   }
-  /** Novadeck's tour, a live run of the person's own agent in a folder of Novadeck's. */
+  /** Novadeck's tour, a live run of Nova in a folder of Novadeck's. */
   readonly tour: {
-    /** Readies a run with `agent` (`tour.prepare`): its folder emptied and briefed, its launch line. */
-    prepare(agent: AgentName): Promise<TourPrepared>
+    /** Readies a run (`tour.prepare`), on Nova: its folder emptied and briefed, its launch line. */
+    prepare(): Promise<TourPrepared>
     /** Rings the tour's start line to the agent in the terminal (`tour.brief`). */
     brief(terminalId: string): Promise<void>
     /** Rings the tour's agent in the terminal to carry on with its brief (`tour.nudge`). */
@@ -1235,6 +1269,8 @@ export const connectRunner = async (
       browse: (input) => call((client) => client.projects.browse(input)),
       checkout: (input) => call((client) => client.projects.checkout(input)),
       updateCheckout: (input) => call((client) => client.projects.updateCheckout(input)),
+      sync: (input) => call((client) => client.projects.sync(input)),
+      syncSeen: (input) => call((client) => client.projects.syncSeen(input)),
     },
     sessions: {
       list: (input) => call((client) => client.sessions.list(input)),
@@ -1310,6 +1346,8 @@ export const connectRunner = async (
     },
     agents: {
       list: (look) => call((client) => client.agents.list(look)),
+      watch: () =>
+        followSession(connection, (client, signal) => client.agents.watch(undefined, { signal })),
       detail: (terminalId) =>
         followRestarting(connection, (client, signal) =>
           client.agents.detail({ terminalId }, { signal }),
@@ -1395,6 +1433,7 @@ export const connectRunner = async (
         call((client) => client.works.close({ root, ...(force && { force }) })),
       preview: (projectId, path) => call((client) => client.works.preview({ projectId, path })),
       fetch: (projectId) => call((client) => client.works.fetch({ projectId })),
+      origins: (projectId) => call((client) => client.works.origins({ projectId })),
     },
     companions: {
       list: (input) => call((client) => client.companions.list(input)),
@@ -1516,7 +1555,7 @@ export const connectRunner = async (
       revoke: (id) => call((client) => client.devices.revoke({ id })),
     },
     tour: {
-      prepare: (agent) => call((client) => client.tour.prepare({ agent })),
+      prepare: () => call((client) => client.tour.prepare({})),
       brief: (terminalId) => call((client) => client.tour.brief({ terminalId })),
       nudge: (terminalId) => call((client) => client.tour.nudge({ terminalId })),
       artist: (terminalId) => call((client) => client.tour.artist({ terminalId })),

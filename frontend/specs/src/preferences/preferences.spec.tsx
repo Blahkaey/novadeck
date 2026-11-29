@@ -24,20 +24,34 @@ import {
 } from "../support/workspace"
 import { context, describe, expect, it } from "../test"
 
-/** Opens Preferences on its Appearance tab, which holds the theme, the mode, the layout and the text. */
+/** Opens Preferences on its Appearance page, which holds the theme, the mode, the scale and the layout. */
 const openAppearance = async (): Promise<void> => {
   await openPreferencesOn("Appearance")
   await expect.element(tab("Appearance")).toHaveAttribute("aria-selected", "true")
 }
 
-/** Opens Preferences on its General tab, which holds the notifications, the bell and the transcripts. */
-const openGeneral = async (): Promise<void> => {
-  await openPreferencesOn("General")
-  await expect.element(tab("General")).toHaveAttribute("aria-selected", "true")
+/** Opens Preferences on its Terminal page, which holds the text, screen reader support and the transcripts. */
+const openTerminal = async (): Promise<void> => {
+  await openPreferencesOn("Terminal")
+  await expect.element(tab("Terminal")).toHaveAttribute("aria-selected", "true")
+}
+
+/** Opens Preferences on its Notifications page, which holds the notifications and the bell. */
+const openNotifications = async (): Promise<void> => {
+  await openPreferencesOn("Notifications")
+  await expect.element(tab("Notifications")).toHaveAttribute("aria-selected", "true")
 }
 
 const tab = (
-  name: "Agents" | "General" | "Appearance" | "Addons" | "Shortcuts" | "About",
+  name:
+    | "Agents"
+    | "Appearance"
+    | "Terminal"
+    | "Notifications"
+    | "Addons"
+    | "Shortcuts"
+    | "About"
+    | "Experimental",
 ): Locator => preferencesDialog().getByRole("tab", { name })
 
 const viewModeChoice = (name: "Focus" | "Grid" | "Canvas"): Locator =>
@@ -80,7 +94,7 @@ const chooseMode = async (name: "System" | "Light" | "Dark"): Promise<void> => {
 }
 
 const transcriptsSwitch = (): Locator =>
-  preferencesDialog().getByRole("switch", { name: "Transcripts" })
+  preferencesDialog().getByRole("switch", { name: "Keep recent output" })
 
 const ligaturesSwitch = (): Locator =>
   preferencesDialog().getByRole("switch", { name: "Ligatures" })
@@ -142,25 +156,27 @@ describe("Preferences", () => {
   context("when choosing whether terminals keep transcripts", () => {
     it("keeps them by default, says they are saved encrypted, and turns them off", async () => {
       await openWorkspace()
-      await openPreferencesOn("General")
+      await openTerminal()
       await expect.element(transcriptsSwitch()).toHaveAttribute("aria-checked", "true")
       await expect
         .element(transcriptsSwitch())
-        .toHaveAccessibleDescription(/Saved encrypted on this computer/)
+        .toHaveAccessibleDescription(/saved encrypted on this computer/)
       await transcriptsSwitch().click()
       await expect.element(transcriptsSwitch()).toHaveAttribute("aria-checked", "false")
       await closePreferences()
-      await openPreferencesOn("General")
+      await openTerminal()
       await expect.element(transcriptsSwitch()).toHaveAttribute("aria-checked", "false")
     })
   })
 
   context("when choosing how long idle agents run", () => {
-    it("stops them after an hour by default, and keeps another choice, or never", async () => {
+    it("stops them after an hour by default, keeps another wait, and turns off and on again with it", async () => {
       await openWorkspace()
       await openPreferencesOn("Agents")
       const idle = () =>
         preferencesDialog().getByRole("combobox", { name: "Stop idle agents after" })
+      const stopping = () => preferencesDialog().getByRole("switch", { name: "Stop idle agents" })
+      await expect.element(stopping()).toHaveAttribute("aria-checked", "true")
       await expect.element(idle()).toHaveTextContent("1 hour")
       await idle().click()
       await preferencesDialog().getByRole("option", { name: "4 hours" }).click()
@@ -168,21 +184,23 @@ describe("Preferences", () => {
       await closePreferences()
       await openPreferencesOn("Agents")
       await expect.element(idle()).toHaveTextContent("4 hours")
-      await idle().click()
-      await preferencesDialog().getByRole("option", { name: "Off" }).click()
-      await expect.element(idle()).toHaveTextContent("Off")
+      await stopping().click()
+      await expect.element(stopping()).toHaveAttribute("aria-checked", "false")
+      await expect.element(idle()).not.toBeInTheDocument()
+      await stopping().click()
+      await expect.element(idle()).toHaveTextContent("4 hours")
     })
   })
 
   context("when the app cannot keep transcripts encrypted", () => {
     it("shows the switch off and disabled, and says why", async () => {
       await openWorkspace("/?transcripts=unavailable")
-      await openPreferencesOn("General")
+      await openTerminal()
       await expect.element(transcriptsSwitch()).toHaveAttribute("aria-checked", "false")
       await expect.element(transcriptsSwitch()).toBeDisabled()
       await expect
         .element(transcriptsSwitch())
-        .toHaveAccessibleDescription(/Not available on this computer.*can.t keep a key safe/)
+        .toHaveAccessibleDescription(/Not available on this computer.*no safe place for the key/)
     })
   })
 
@@ -192,7 +210,7 @@ describe("Preferences", () => {
       await outputDrawn()
       expect(outputStyle("fontFamily")).toMatch(/^"JetBrains Mono Variable"/)
       expect(outputStyle("fontVariantLigatures")).toBe("none")
-      await openPreferencesOn("Appearance")
+      await openTerminal()
       await expect.element(ligaturesSwitch()).toHaveAttribute("aria-checked", "false")
       await ligaturesSwitch().click()
       await expect.element(ligaturesSwitch()).toHaveAttribute("aria-checked", "true")
@@ -205,8 +223,7 @@ describe("Preferences", () => {
   })
 
   context("when choosing screen reader support", () => {
-    const support = () =>
-      preferencesDialog().getByRole("combobox", { name: "Screen reader support" })
+    const support = () => preferencesDialog().getByRole("switch", { name: "Screen reader support" })
     // The text xterm keeps for a screen reader: its tree of rows and its live region.
     const liveRegion = () =>
       terminal("Checkout implementation").element().querySelector(".xterm-accessibility")
@@ -214,25 +231,24 @@ describe("Preferences", () => {
     it("keeps a reader's text in the terminal in focus until turned off, and keeps that after reopening", async () => {
       await openWorkspace()
       await outputDrawn()
-      await openAppearance()
-      // A browser can't tell whether a reader runs, so it offers no Automatic, and keeps the text.
-      await expect.element(support()).toHaveTextContent("On")
-      await support().click()
+      await openTerminal()
+      // A browser can't tell whether a reader runs, so it offers a switch, no Automatic, and keeps
+      // the text.
+      await expect.element(support()).toHaveAttribute("aria-checked", "true")
       await expect
-        .element(preferencesDialog().getByRole("option", { name: /^Automatic/ }))
+        .element(preferencesDialog().getByRole("radio", { name: "Automatic" }))
         .not.toBeInTheDocument()
-      await preferencesDialog().getByRole("option", { name: /^Off/ }).click()
-      await expect.element(support()).toHaveTextContent("Off")
+      await support().click()
+      await expect.element(support()).toHaveAttribute("aria-checked", "false")
       await closePreferences()
 
       await clickInto("Checkout implementation")
       await expectStaysTrue(() => liveRegion() === null, "the terminal keeps no reader's text")
 
       await reloadWorkspace()
-      await openAppearance()
-      await expect.element(support()).toHaveTextContent("Off")
+      await openTerminal()
+      await expect.element(support()).toHaveAttribute("aria-checked", "false")
       await support().click()
-      await preferencesDialog().getByRole("option", { name: /^On/ }).click()
       await closePreferences()
       await clickInto("Checkout implementation")
       await expect.poll(liveRegion).not.toBeNull()
@@ -246,10 +262,10 @@ describe("Preferences", () => {
     it("keeps no reader's text on Automatic, the default, while none runs", async () => {
       await openWorkspace("/?screenReader=none")
       await outputDrawn()
-      await openAppearance()
+      await openTerminal()
       await expect
-        .element(preferencesDialog().getByRole("combobox", { name: "Screen reader support" }))
-        .toHaveTextContent("Automatic")
+        .element(preferencesDialog().getByRole("radio", { name: "Automatic" }))
+        .toBeChecked()
       await closePreferences()
       await clickInto("Checkout implementation")
       await expectStaysTrue(() => liveRegion() === null, "the terminal keeps no reader's text")
@@ -276,26 +292,27 @@ describe("Preferences", () => {
       await openPreferences()
 
       await expect.element(tab("Agents")).toHaveAttribute("aria-selected", "true")
-      await expect.element(tab("General")).toHaveAttribute("aria-selected", "false")
+      await expect.element(tab("Notifications")).toHaveAttribute("aria-selected", "false")
       const agents = preferencesDialog().getByRole("tabpanel", { name: "Agents" })
       await expect.element(agents.getByRole("switch", { name: "Claude Code" })).toBeVisible()
     })
 
-    it("opens General, which holds the notifications and the transcripts, when it is chosen", async () => {
+    it("opens Notifications, which holds the notifications, when it is chosen", async () => {
       await openWorkspace()
 
-      await openPreferencesOn("General")
+      await openNotifications()
 
-      await expect.element(tab("General")).toHaveAttribute("aria-selected", "true")
       await expect.element(tab("Shortcuts")).toHaveAttribute("aria-selected", "false")
-      const general = preferencesDialog().getByRole("tabpanel", { name: "General" })
+      const notifications = preferencesDialog().getByRole("tabpanel", { name: "Notifications" })
       await expect
-        .element(general.getByRole("switch", { name: "Notify when an agent needs you" }))
+        .element(notifications.getByRole("switch", { name: "When an agent needs you" }))
         .toBeVisible()
-      await expect.element(general.getByRole("switch", { name: "Transcripts" })).toBeVisible()
+      await expect
+        .element(notifications.getByRole("switch", { name: "Keep recent output" }))
+        .not.toBeInTheDocument()
     })
 
-    it("lists Agents first, then Appearance and General", async () => {
+    it("lists Agents first, then Appearance and Terminal", async () => {
       await openWorkspace()
 
       await openPreferences()
@@ -304,21 +321,19 @@ describe("Preferences", () => {
         .getByRole("tab")
         .elements()
         .map((element) => element.textContent)
-      expect(names.slice(0, 3)).toEqual(["Agents", "Appearance", "General"])
+      expect(names.slice(0, 3)).toEqual(["Agents", "Appearance", "Terminal"])
     })
   })
 
   context("when linked to an old General section", () => {
-    it("opens General, which still holds what it did of the notifications", async () => {
+    it("opens Notifications, which holds what it did of the notifications", async () => {
       await openWorkspace(
         "/projects/storefront/sessions/initial/focus?dialog=preferences&section=general",
       )
 
-      await expect.element(tab("General")).toHaveAttribute("aria-selected", "true")
+      await expect.element(tab("Notifications")).toHaveAttribute("aria-selected", "true")
       await expect
-        .element(
-          preferencesDialog().getByRole("switch", { name: "Notify when an agent needs you" }),
-        )
+        .element(preferencesDialog().getByRole("switch", { name: "When an agent needs you" }))
         .toBeVisible()
     })
   })
@@ -340,7 +355,7 @@ describe("Preferences", () => {
   })
 
   context("when choosing the Shortcuts tab", () => {
-    it("replaces the General settings with the shortcut lists", async () => {
+    it("replaces the open page's settings with the shortcut lists", async () => {
       await openWorkspace()
 
       await showShortcuts()
@@ -349,7 +364,7 @@ describe("Preferences", () => {
       await expect.element(shortcuts.getByRole("heading", { name: "Navigating" })).toBeVisible()
       await expect.element(shortcuts.getByRole("heading", { name: "Anywhere" })).toBeVisible()
       await expect
-        .element(preferencesDialog().getByRole("tabpanel", { name: "General" }))
+        .element(preferencesDialog().getByRole("tabpanel", { name: "Agents" }))
         .not.toBeInTheDocument()
     })
   })
@@ -399,9 +414,11 @@ describe("Preferences Addons", () => {
       await expect.element(voiceCard().getByText("Model", { exact: true })).not.toBeInTheDocument()
       // Off until it is installed, and the install turns it on.
       await expect
-        .element(voiceCard().getByRole("switch", { name: "Enabled" }))
+        .element(voiceCard().getByRole("switch", { name: "Use voice input" }))
         .toHaveAttribute("aria-checked", "false")
-      await expect.element(voiceCard().getByRole("switch", { name: "Enabled" })).toBeDisabled()
+      await expect
+        .element(voiceCard().getByRole("switch", { name: "Use voice input" }))
+        .toBeDisabled()
       await voiceCard().getByRole("button", { name: "Install" }).click()
 
       await expect.element(voiceCard().getByText(/Downloading engine/)).toBeVisible()
@@ -409,10 +426,10 @@ describe("Preferences Addons", () => {
       await expect.element(voiceCard().getByRole("button", { name: "Cancel" })).toBeVisible()
       await expect.element(voiceCard().getByText(/Downloading model/)).toBeVisible()
 
-      const enabled = voiceCard().getByRole("switch", { name: "Enabled" })
+      const enabled = voiceCard().getByRole("switch", { name: "Use voice input" })
       // The demo's install takes a few seconds, its three steps together.
       await expect.element(enabled, { timeout: 10_000 }).toHaveAttribute("aria-checked", "true")
-      await expect.element(voiceCard().getByText(/Checked: a test clip took/)).toBeVisible()
+      await expect.element(voiceCard().getByText(/A test clip took/)).toBeVisible()
       await expect.element(voiceCard().getByText("Model", { exact: true })).not.toBeInTheDocument()
       await expect.element(voiceCard().getByText(/Also install/)).not.toBeInTheDocument()
     })
@@ -436,12 +453,12 @@ describe("Preferences Addons", () => {
       await openWorkspace()
       await showAddons()
       await expect
-        .element(voiceCard().getByRole("switch", { name: "Enabled" }))
+        .element(voiceCard().getByRole("switch", { name: "Use voice input" }))
         .toHaveAttribute("aria-checked", "true")
 
-      await voiceCard().getByRole("switch", { name: "Enabled" }).click()
+      await voiceCard().getByRole("switch", { name: "Use voice input" }).click()
       await expect
-        .element(voiceCard().getByRole("switch", { name: "Enabled" }))
+        .element(voiceCard().getByRole("switch", { name: "Use voice input" }))
         .toHaveAttribute("aria-checked", "false")
 
       await voiceCard().getByRole("button", { name: "Uninstall" }).click()
@@ -449,14 +466,16 @@ describe("Preferences Addons", () => {
       await expect.element(confirm.getByText(/freeing 602 MB/)).toBeVisible()
       await confirm.getByRole("button", { name: "Cancel" }).click()
       await expect.element(confirm).not.toBeInTheDocument()
-      await expect.element(voiceCard().getByRole("switch", { name: "Enabled" })).toBeVisible()
+      await expect
+        .element(voiceCard().getByRole("switch", { name: "Use voice input" }))
+        .toBeVisible()
 
       await voiceCard().getByRole("button", { name: "Uninstall" }).click()
       await confirm.getByRole("button", { name: "Uninstall" }).click()
       await expect.element(voiceCard().getByRole("button", { name: "Install" })).toBeVisible()
       // Back to the card before an install: off until the next install turns it on.
       await expect
-        .element(voiceCard().getByRole("switch", { name: "Enabled" }))
+        .element(voiceCard().getByRole("switch", { name: "Use voice input" }))
         .toHaveAttribute("aria-checked", "false")
     })
   })
@@ -473,9 +492,11 @@ describe("Preferences Addons", () => {
       await expect.element(murmurCard().getByText(/GPU/)).not.toBeInTheDocument()
       // Off until it is installed, and the install turns it on.
       await expect
-        .element(murmurCard().getByRole("switch", { name: "Enabled" }))
+        .element(murmurCard().getByRole("switch", { name: "Name terminals" }))
         .toHaveAttribute("aria-checked", "false")
-      await expect.element(murmurCard().getByRole("switch", { name: "Enabled" })).toBeDisabled()
+      await expect
+        .element(murmurCard().getByRole("switch", { name: "Name terminals" }))
+        .toBeDisabled()
       await murmurCard().getByRole("button", { name: "Install" }).click()
 
       await expect.element(murmurCard().getByText(/Downloading engine/)).toBeVisible()
@@ -487,7 +508,7 @@ describe("Preferences Addons", () => {
         .element(murmurCard().getByText("Runs on Intel Arc Graphics."), { timeout: 10_000 })
         .toBeVisible()
       await expect
-        .element(murmurCard().getByRole("switch", { name: "Enabled" }))
+        .element(murmurCard().getByRole("switch", { name: "Name terminals" }))
         .toHaveAttribute("aria-checked", "true")
     })
 
@@ -545,12 +566,56 @@ describe("Preferences Addons", () => {
     })
   })
 
+  context("while Murmur's Experimental switch is off, as it starts", () => {
+    it("leaves Murmur out of Addons until the switch is turned on", async () => {
+      // An app that follows experimental builds, which has the Experimental tab.
+      await openWorkspace("/?channel=experimental")
+      await showAddons()
+      await expect.element(voiceCard()).toBeVisible()
+      await expect.element(murmurCard()).not.toBeInTheDocument()
+
+      await tab("Experimental").click()
+      const murmurSwitch = preferencesDialog().getByRole("switch", { name: "Murmur" })
+      await expect.element(murmurSwitch).toHaveAttribute("aria-checked", "false")
+      await murmurSwitch.click()
+      await expect.element(murmurSwitch).toHaveAttribute("aria-checked", "true")
+
+      await tab("Addons").click()
+      await expect.element(murmurCard()).toBeVisible()
+    })
+  })
+
+  context("when the person turns Experimental off", () => {
+    it("keeps an installed Murmur in Addons until it is uninstalled, then offers no install", async () => {
+      await openWorkspace("/?channel=experimental&murmur=installed")
+      await showAddons()
+      await expect.element(murmurCard()).toBeVisible()
+
+      await tab("About").click()
+      const experimental = preferencesDialog().getByRole("switch", { name: "Experimental builds" })
+      await expect.element(experimental).toHaveAttribute("aria-checked", "true")
+      await experimental.click()
+      await expect.element(tab("Experimental")).not.toBeInTheDocument()
+
+      await tab("Addons").click()
+      await expect
+        .element(murmurCard().getByRole("switch", { name: "Name terminals" }))
+        .toHaveAttribute("aria-checked", "true")
+      await murmurCard().getByRole("button", { name: "Uninstall" }).click()
+      const confirm = page.getByRole("alertdialog", { name: "Uninstall this add-on?" })
+      await confirm.getByRole("button", { name: "Uninstall" }).click()
+
+      await expect.element(murmurCard()).not.toBeInTheDocument()
+      await expect.element(voiceCard()).toBeVisible()
+    })
+  })
+
   context("when murmur is installed", () => {
     it("turns off, and asks before uninstalling, saying what it frees", async () => {
       await openWorkspace("/?murmur=uninstalled")
       await showAddons()
       await murmurCard().getByRole("button", { name: "Install" }).click()
-      const enabled = murmurCard().getByRole("switch", { name: "Enabled" })
+      const enabled = murmurCard().getByRole("switch", { name: "Name terminals" })
       await expect.element(murmurCard().getByText(/Runs on/), { timeout: 10_000 }).toBeVisible()
 
       await enabled.click()
@@ -566,7 +631,7 @@ describe("Preferences Addons", () => {
       await confirm.getByRole("button", { name: "Uninstall" }).click()
       await expect.element(murmurCard().getByRole("button", { name: "Install" })).toBeVisible()
       await expect
-        .element(murmurCard().getByRole("switch", { name: "Enabled" }))
+        .element(murmurCard().getByRole("switch", { name: "Name terminals" }))
         .toHaveAttribute("aria-checked", "false")
     })
   })
@@ -724,7 +789,7 @@ describe("Terminal text size preference", () => {
       await openWorkspace()
       await outputDrawn()
       const initial = outputTextSize()
-      await openAppearance()
+      await openTerminal()
 
       const slider = preferencesDialog().getByRole("slider", { name: "Text size" })
       await slider.fill("24")
@@ -736,7 +801,7 @@ describe("Terminal text size preference", () => {
 
       await reloadWorkspace()
       await expect.poll(outputTextSize).toBeGreaterThan(initial)
-      await openAppearance()
+      await openTerminal()
       await expect
         .element(preferencesDialog().getByRole("slider", { name: "Text size" }))
         .toHaveValue("24")
@@ -906,7 +971,7 @@ describe("Appearance preference", () => {
   })
 
   context("on the Appearance tab", () => {
-    it("holds the theme, the mode, the layout and the text, which General no longer does", async () => {
+    it("holds the theme, the mode and the layout, and leaves the text to Terminal", async () => {
       await openWorkspace()
       await openAppearance()
 
@@ -918,20 +983,24 @@ describe("Appearance preference", () => {
       await expect.element(viewModeChoice("Focus")).toBeChecked()
       await expect.element(viewModeChoice("Grid")).toBeChecked()
       await expect.element(viewModeChoice("Canvas")).toBeChecked()
-      await expect.element(appearance.getByRole("slider", { name: "Text size" })).toHaveValue("13")
-      await expect.element(appearance.getByRole("switch", { name: "Ligatures" })).toBeVisible()
-      await tab("General").click()
       await expect
-        .element(preferencesDialog().getByRole("combobox", { name: "Theme" }))
+        .element(appearance.getByRole("slider", { name: "Text size" }))
         .not.toBeInTheDocument()
+      await tab("Terminal").click()
       await expect
         .element(preferencesDialog().getByRole("slider", { name: "Text size" }))
+        .toHaveValue("13")
+      await expect
+        .element(preferencesDialog().getByRole("switch", { name: "Ligatures" }))
+        .toBeVisible()
+      await expect
+        .element(preferencesDialog().getByRole("combobox", { name: "Theme" }))
         .not.toBeInTheDocument()
     })
   })
 
   describe("the bell", () => {
-    const sound = () => preferencesDialog().getByRole("combobox", { name: "Sound" })
+    const sound = () => preferencesDialog().getByRole("combobox", { name: "Bell" })
     const savedChoice = () =>
       JSON.parse(localStorage.getItem("novadeck.preferences") ?? "{}").soundChoice
 
@@ -940,7 +1009,7 @@ describe("Appearance preference", () => {
       await openAppearance()
       await preferencesDialog().getByRole("combobox", { name: "Theme" }).click()
       await preferencesDialog().getByRole("option", { name: "Phosphor Amber" }).click()
-      await tab("General").click()
+      await tab("Notifications").click()
       await expect.element(sound()).toHaveTextContent("Theme's bell (Afterglow)")
 
       await sound().click()
@@ -957,7 +1026,7 @@ describe("Appearance preference", () => {
       await expect.element(sound()).toHaveTextContent("Beam")
       await expect.poll(savedChoice).toBe("beam")
       await closePreferences()
-      await openGeneral()
+      await openNotifications()
       await expect.element(sound()).toHaveTextContent("Beam")
     })
 
@@ -970,7 +1039,7 @@ describe("Appearance preference", () => {
       }
       try {
         await openWorkspace("/?desktop=on")
-        await openGeneral()
+        await openNotifications()
 
         await sound().click()
         await preferencesDialog().getByRole("option", { name: "Settle" }).click()
@@ -985,7 +1054,7 @@ describe("Appearance preference", () => {
 
     it("is set where the app shows desktop notifications, its sound and volume only while it rings", async () => {
       await openWorkspace("/?desktop=on")
-      await openGeneral()
+      await openNotifications()
       const volume = () => preferencesDialog().getByRole("slider", { name: "Volume" })
       const hear = () => preferencesDialog().getByRole("button", { name: "Hear it" })
 
@@ -1004,30 +1073,28 @@ describe("Appearance preference", () => {
 
     it("keeps the volume it is set to, said as a percentage", async () => {
       await openWorkspace("/?desktop=on")
-      await openGeneral()
+      await openNotifications()
       const volume = () => preferencesDialog().getByRole("slider", { name: "Volume" })
 
       await expect.element(volume()).toHaveAttribute("aria-valuetext", "60%")
       await volume().fill("0.3")
       await expect.element(volume()).toHaveAttribute("aria-valuetext", "30%")
       await closePreferences()
-      await openGeneral()
+      await openNotifications()
       await expect.element(volume()).toHaveValue("0.3")
     })
 
     it("is left out where the app shows no desktop notifications", async () => {
       await openWorkspace()
-      await openPreferencesOn("General")
+      await openNotifications()
 
       await expect
-        .element(
-          preferencesDialog().getByRole("switch", { name: "Notify when an agent needs you" }),
-        )
+        .element(preferencesDialog().getByRole("switch", { name: "When an agent needs you" }))
         .toBeVisible()
       await expect.element(soundSwitch()).not.toBeInTheDocument()
       await expectStaysAbsent(soundSwitch())
       await expect
-        .element(preferencesDialog().getByRole("combobox", { name: "Sound" }))
+        .element(preferencesDialog().getByRole("combobox", { name: "Bell" }))
         .not.toBeInTheDocument()
     })
   })
@@ -1073,15 +1140,67 @@ describe("Preferences' tabs in a narrow window", () => {
   })
 })
 
+describe("Terminal's text sample", () => {
+  context("when the largest text size is chosen in the smallest desktop window", () => {
+    it("clips inside the page, which keeps every control in view", async () => {
+      onTestFinished(() => page.viewport(1440, 900))
+      await page.viewport(760, 800)
+      await openWorkspace()
+      await openTerminal()
+
+      await preferencesDialog().getByRole("slider", { name: "Text size" }).fill("32")
+      const panels = preferencesDialog()
+        .element()
+        .querySelector<HTMLElement>(".preferences-panels")!
+      await expect.poll(() => panels.scrollWidth).toBeLessThanOrEqual(panels.clientWidth)
+      const box = panels.getBoundingClientRect()
+      const ligatures = preferencesDialog().getByRole("switch", { name: "Ligatures" })
+      expect(ligatures.element().getBoundingClientRect().right).toBeLessThanOrEqual(box.right)
+    })
+  })
+})
+
+describe("Preferences' menu at the narrow layout's edge", () => {
+  context("when the window is exactly as wide as the menu still stands down the side", () => {
+    it("moves between pages with the arrow keys that run along it", async () => {
+      onTestFinished(() => page.viewport(1440, 900))
+      await page.viewport(640, 800)
+      await openWorkspace()
+      await openAppearance()
+      const list = preferencesDialog().element().querySelector<HTMLElement>(".preferences-tabs")!
+      // The menu still stands down the side here, the page beside it.
+      expect(getComputedStyle(list).flexDirection).toBe("column")
+      const main = preferencesDialog().element().querySelector<HTMLElement>(".preferences-main")!
+      expect(getComputedStyle(main).borderTopWidth).toBe("0px")
+      expect(getComputedStyle(main).borderLeftWidth).not.toBe("0px")
+
+      tab("Appearance").element().focus()
+      await userEvent.keyboard("{ArrowDown}")
+      await expect.element(tab("Terminal")).toHaveAttribute("aria-selected", "true")
+    })
+
+    it("runs the menu along the top one pixel narrower, its keys with it", async () => {
+      onTestFinished(() => page.viewport(1440, 900))
+      await page.viewport(639, 800)
+      await openWorkspace()
+      await openAppearance()
+      const list = preferencesDialog().element().querySelector<HTMLElement>(".preferences-tabs")!
+      expect(getComputedStyle(list).flexDirection).toBe("row")
+
+      tab("Appearance").element().focus()
+      await userEvent.keyboard("{ArrowRight}")
+      await expect.element(tab("Terminal")).toHaveAttribute("aria-selected", "true")
+    })
+  })
+})
+
 describe("Scale preference", () => {
   const scaleSelect = () => preferencesDialog().getByRole("combobox", { name: "Scale" })
 
   it("is offered only where the app can scale its windows", async () => {
     await openWorkspace()
     await openAppearance()
-    await expect
-      .element(preferencesDialog().getByRole("slider", { name: "Text size" }))
-      .toBeVisible()
+    await expect.element(preferencesDialog().getByRole("combobox", { name: "Theme" })).toBeVisible()
     expect(scaleSelect().query()).toBeNull()
   })
 

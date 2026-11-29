@@ -1,7 +1,7 @@
 import { resolve as resolvePath } from "node:path"
 
-import type { Effort, Install, Model } from "@novadeck/harness-core/harness"
-import { startLine } from "@novadeck/harness-core/prompts"
+import type { Choice, Effort, Install, Model } from "@novadeck/harness-core/harness"
+import { commandLine, startLine } from "@novadeck/harness-core/prompts"
 import { isAgentName, type AgentName } from "@novadeck/protocol"
 import type { Trees } from "@novadeck/terminal/pty"
 import { freshNonce } from "@novadeck/tui-input"
@@ -9,11 +9,11 @@ import { freshNonce } from "@novadeck/tui-input"
 import { agents, harnesses } from "../harnesses/registry.js"
 import type { Feedback } from "../messaging/feedback.js"
 import type { Inbox } from "../messaging/inbox.js"
-import { agentLabel } from "../messaging/messages.js"
+import { agentLabel, agentLabelOf, cleanInboxText } from "../messaging/messages.js"
 import type { AgentsAnswer, SendAnswer, TeamAnswer } from "../messaging/sending.js"
 import { openCallMs, unansweredCalls, type Call } from "../shell/reports.js"
 import type { Shipping } from "../shipping/service.js"
-import { list } from "../text.js"
+import { list, shorten } from "../text.js"
 import { WorktreeCalls, type WorktreeCallsHost } from "../worktrees/calls.js"
 import { closeWay, type ApprovalOutcome } from "./approvals.js"
 import { callerOf } from "./callers.js"
@@ -31,7 +31,7 @@ import {
   waitingRefusal,
   type CloseAnswer,
 } from "./closes.js"
-import { commandLine, sessionLaunch } from "./commands.js"
+import { sessionLaunch } from "./commands.js"
 import type { Companion } from "./companion.js"
 import { readDescribeRequest, waitingForOf, type DescribeAnswer } from "./describe-request.js"
 import { mention } from "./handles.js"
@@ -55,10 +55,11 @@ import {
 import type { OpenPolicy } from "./options.js"
 import { peerOf } from "./peers-host.js"
 import type { Record } from "./record.js"
-import { folderFor, launchFor, resumeRefusal, type Claims } from "./resumes.js"
+import { folderFor, launchFor, resumeRefusal, transcriptFor, type Claims } from "./resumes.js"
 import { nobodyToRun, runNotice, waitingToRun } from "./runs.js"
 import { shellBusy } from "./sampling.js"
 import type { Sleeper, Sleepers } from "./sleepers.js"
+import { reportedDone } from "./team-notices.js"
 import { Teams } from "./teams.js"
 import { cleanSummary, described, summaryRefusal, titleRefusal } from "./titles.js"
 
@@ -126,12 +127,6 @@ export type CallsHost = LeadsHost &
     readonly models: (agent: AgentName) => Promise<readonly Model[]>
     /** What the caller's `open_agent` is subject to: a refusal. */
     readonly openPolicy: (terminalId: string) => OpenPolicy
-    // A close, in the manager's steps: `closePeer` checks the runner's stop between them.
-    /** Starts closing a terminal for good; `closedBy` is the handle of the agent that closed it, null when the person did or the agent closed its own. */
-    readonly closeForGood: (record: Record, closedBy?: string | null) => void
-    readonly terminate: (record: Record) => Promise<void>
-    readonly remove: (record: Record) => void
-    readonly forget: (terminalId: string) => void
     /** Saves what restores the terminal, without its screen. */
     readonly save: (record: Record) => void
     /** Shows the terminal's title after what names it changed (see `titleOf`), as `Names.retitle`. */
@@ -231,25 +226,43 @@ export class Calls {
     const { request } = read
     const policy: OpenPolicy =
       request.agent !== undefined ? this.host.openPolicy(call.terminalId) : {}
-    // A new agent the call names neither a model nor an effort for starts on the one its policy
-    // gives for the folder it asks for, if any, with that effort. A resume keeps its session's
-    // model, and an effort alone is refused as for every call (it needs a model).
-    const given =
-      request.agent !== undefined &&
-      request.model === undefined &&
-      request.effort === undefined &&
-      request.resume === undefined
-        ? policy.choice?.(request.agent, resolvePath(record.summary.cwd, request.cwd ?? "."))
+    // A new agent starts on the model and effort its policy pins for the folder it asks for, if
+    // any, whatever the call names. A resume keeps its session's model, and an effort alone is
+    // refused as for every call (it needs a model).
+    const pinned =
+      request.agent !== undefined && request.resume === undefined
+        ? policy.pinned?.(request.agent, resolvePath(record.summary.cwd, request.cwd ?? "."))
         : undefined
-    const choice = given
-      ? { model: given.model, ...(given.effort !== undefined && { effort: given.effort }) }
+    const named = pinned
+      ? { model: pinned.model, ...(pinned.effort !== undefined && { effort: pinned.effort }) }
       : {
           ...(request.model !== undefined && { model: request.model }),
           ...(request.effort !== undefined && { effort: request.effort }),
         }
+    // A call that names neither starts a caller's own harness on the caller's model and effort,
+    // read off the flags it was launched with. A model its harness no longer offers falls back
+    // to the user's defaults, where one asked for would be refused.
+    const inherited =
+      request.agent !== undefined &&
+      request.resume === undefined &&
+      !pinned &&
+      request.model === undefined &&
+      request.effort === undefined &&
+      record.summary.agent === request.agent
+        ? this.inheritedChoice(request.agent, record.agents[request.agent]?.launch)
+        : {}
+    const choice =
+      request.agent !== undefined && !(await this.unfitChoice(request.agent, inherited))
+        ? { ...named, ...inherited }
+        : named
     if (request.agent !== undefined) {
       if (policy.refusal) return refused(policy.refusal)
-      const unfit = await this.unfitChoice(request.agent, choice)
+      const barred = policy.refuseAgent?.(
+        request.agent,
+        resolvePath(record.summary.cwd, request.cwd ?? "."),
+      )
+      if (barred) return refused(barred)
+      const unfit = pinned ? undefined : await this.unfitChoice(request.agent, choice)
       if (unfit) return refused(unfit)
     }
     // Starting an agent is open_agent's: it alone says who leads the agent, and with what task.
@@ -261,7 +274,24 @@ export class Calls {
       const refusal = this.host.messaging().refusal(call.terminalId, request.message, request.agent)
       if (refusal) return refused(refusal)
     }
-    if (request.agent !== undefined && !(await this.host.launcher().connected(request.agent)))
+    // A program of Novadeck's own for the folder it asks for needs no connection of the person's,
+    // nor does a session of Nova to resume (`Claims.isNova`).
+    const word =
+      request.agent !== undefined && request.resume === undefined
+        ? policy.program?.(request.agent, resolvePath(record.summary.cwd, request.cwd ?? "."))
+        : undefined
+    const ownSession =
+      request.agent !== undefined &&
+      request.resume !== undefined &&
+      this.host
+        .claims()
+        .isNova(request.agent, transcriptFor(this.host.rows(), request.agent, request.resume))
+    if (
+      request.agent !== undefined &&
+      word === undefined &&
+      !ownSession &&
+      !(await this.host.launcher().connected(request.agent))
+    )
       return refused(
         `Novadeck isn't connected to ${agentLabel(request.agent)}, so its hooks couldn't ` +
           `${request.message === undefined ? "report its sessions" : "take the task"}; the user ` +
@@ -279,10 +309,11 @@ export class Calls {
               true,
               choice,
               launchFor(this.host.rows(), request.agent, request.resume),
+              transcriptFor(this.host.rows(), request.agent, request.resume),
             )
         : undefined
     if (request.agent !== undefined && resuming && !resuming.ok)
-      return refused(resumeRefusal(request.agent, resuming.reason))
+      return refused(resumeRefusal(request.agent, resuming.reason, false, resuming.nova === true))
     // A session a sleeping agent rests on is as taken as one running.
     if (request.agent !== undefined && request.resume !== undefined) {
       const holder = this.host.messaging().holder(request.agent, request.resume)
@@ -336,6 +367,7 @@ export class Calls {
                 choice,
                 request.message !== undefined,
                 policy.flags?.(request.agent, cwd),
+                word,
               )
     } catch (error) {
       if (!(error instanceof RangeError)) throw error
@@ -520,6 +552,11 @@ export class Calls {
     else this.host.bindings().endLead(led)
   }
 
+  /** The model and effort `agent` was launched with, from the kept words its report holds. */
+  private inheritedChoice(agent: AgentName, launch: readonly string[] | undefined): Choice {
+    return launch === undefined ? {} : (harnesses[agent].launch.chosen?.(launch) ?? {})
+  }
+
   /**
    * Why the model and effort asked for can't start `agent`, in a sentence the agent can
    * act on; undefined when they can, or none was asked for. An effort needs a model, as
@@ -563,6 +600,8 @@ export class Calls {
     choice: { readonly model?: string; readonly effort?: Effort },
     withTask: boolean,
     flags: readonly string[] = [],
+    // The word it starts by in place of its harness's own (`OpenPolicy.program`).
+    word?: string,
   ): Promise<{ readonly command: string; readonly prompted: boolean; readonly nonce?: string }> {
     const { launch } = harnesses[agent]
     const install = withTask ? await this.host.install(agent).catch(() => undefined) : undefined
@@ -572,7 +611,7 @@ export class Calls {
       : undefined
     const [program = "", ...rest] = prompted ?? launch.start
     // Right after the program, so before any flag of a prompt's that takes the line.
-    const command = commandLine([program, ...launch.choose(choice), ...flags, ...rest])
+    const command = commandLine([word ?? program, ...launch.choose(choice), ...flags, ...rest])
     return { command, prompted: prompted !== undefined, ...(withTask && { nonce }) }
   }
 
@@ -672,7 +711,7 @@ export class Calls {
       ok: true,
       handle: target.handle,
       title: closing.summary.title,
-      ...(agent !== null && { ran: agentLabel(agent) }),
+      ...(agent !== null && { ran: agentLabelOf(agent, closing.summary.nova) }),
       ...(gone.length > 0 && { gone }),
       ...(others > 0 && { others }),
       ...(coming.length > 0 && { coming }),
@@ -680,21 +719,11 @@ export class Calls {
   }
 
   /**
-   * The close steps the person's close takes: the shell ends, then the terminal is
-   * forgotten. False when the runner began to stop meanwhile, the terminal closed all the same.
+   * Closes the terminal, with no answer to its caller if the runner began stopping meanwhile.
    */
   private async end(record: Record | Sleeper, closedBy: string | null): Promise<boolean> {
-    // A sleeper has no shell to end: its row is all there is to forget.
-    if (!("terminal" in record)) {
-      await this.host.close(record.summary.id, closedBy)
-      return !this.host.stopping()
-    }
-    this.host.closeForGood(record, closedBy)
-    await this.host.terminate(record)
-    if (this.host.stopping()) return false
-    this.host.remove(record)
-    this.host.forget(record.summary.id)
-    return true
+    await this.host.close(record.summary.id, closedBy)
+    return !this.host.stopping()
   }
 
   /**
@@ -729,7 +758,7 @@ export class Calls {
     agent: AgentName | null,
   ): CloseAnswer {
     const { id, handle, title, sessionId } = closing.summary
-    const ran = agent === null ? undefined : agentLabel(agent)
+    const ran = agent === null ? undefined : agentLabelOf(agent, closing.summary.nova)
     this.host
       .approvals()
       .request(
@@ -857,10 +886,10 @@ export class Calls {
         return this.worktrees.give(call)
       case "ask":
       case "tell":
-      case "done": {
         if (!callerOf(this.host.records(), call)) return Promise.resolve(unansweredCalls[call.type])
         return Promise.resolve(this.host.inbox().call(call.terminalId, call.type, call.request))
-      }
+      case "done":
+        return Promise.resolve(this.done(call))
       case "feedback":
         if (!callerOf(this.host.records(), call)) return Promise.resolve(unansweredCalls.feedback)
         return Promise.resolve(this.host.feedback().call(call.terminalId, call.request))
@@ -876,6 +905,63 @@ export class Calls {
         return this.describe(call)
       case "models":
         return this.listModels(call)
+    }
+  }
+
+  /**
+   * A report that the caller's task is finished, saved in the Inbox. Once it is saved, in
+   * every mode, the caller's lead is told, and so is the agent that opened it where that is
+   * another terminal, still here; neither is where a message to it already waits, as the
+   * caller's own report, sent first, stands in for it and wakes it once. In a swarm, an agent
+   * another agent opened hears in the answer when its terminal is its own to close (`ends`),
+   * lead or none.
+   */
+  private done(call: Call): unknown {
+    const caller = callerOf(this.host.records(), call)
+    if (!caller) return unansweredCalls.done
+    const answer = this.host.inbox().call(call.terminalId, "done", call.request)
+    if (!answer.ok) return answer
+    const { subject } = call.request
+    const told = (to: string, kind: "Team" | "Terminals") =>
+      this.host
+        .messaging()
+        .notice(
+          to,
+          reportedDone(
+            kind,
+            caller.summary.handle,
+            caller.summary.title,
+            typeof subject === "string" ? shorten(cleanInboxText(subject), 160) : "",
+          ),
+        )
+    const lead = this.host.messaging().leadOf(call.terminalId)?.terminalId
+    if (lead !== undefined) told(lead, "Team")
+    const opener = caller.summary.openedBy ?? null
+    if (opener !== null && opener !== lead && this.host.records().has(opener))
+      told(opener, "Terminals")
+    // In every mode, the caller's messages yet to arrive, as `send` told of each: a report
+    // sent before done may still wait for its recipient's turn to end.
+    const waiting = this.host
+      .messaging()
+      .stillOnTheWay(call.terminalId)
+      .flatMap((sent) =>
+        sent.ok
+          ? [
+              {
+                id: sent.id,
+                to: sent.to,
+                state: sent.state,
+                ...(sent.route !== undefined && { route: sent.route }),
+                ...(sent.held !== undefined && { held: sent.held }),
+                ...(sent.why !== undefined && { why: sent.why }),
+              },
+            ]
+          : [],
+      )
+    return {
+      ...answer,
+      ...(waiting.length > 0 && { waiting }),
+      ...(this.host.agentMode() === "swarm" && opener !== null && { ends: true as const }),
     }
   }
 
@@ -909,6 +995,13 @@ export class Calls {
     const summary = cleanSummary(read.request.summary)
     const refusal = summaryRefusal(summary)
     if (refusal) return refused(refusal)
+    // A worktree it titles too goes first: refused, nothing of the description changes.
+    const { worktree, worktreeTitle } = read.request
+    const titled =
+      worktree === undefined || worktreeTitle === undefined
+        ? undefined
+        : await this.worktrees.retitle(call, worktree, worktreeTitle)
+    if (titled && !titled.ok) return titled
     // Drift is measured from where its work is now.
     const facts = await this.host.peers().facts(peerOf(record))
     if (this.host.stopping() || this.host.records().get(call.terminalId) !== record)
@@ -916,6 +1009,8 @@ export class Calls {
     // A summary murmur already named the terminal from says nothing new to it, as when an
     // agent that summarized before agents gave titles describes only to add its title.
     const unchanged = record.naming.summary === summary && record.naming.murmur !== null
+    // A title it hasn't given before names work that starts here (`plans`).
+    const starts = record.naming.own?.title.toLowerCase() !== title.toLowerCase()
     record.naming = described(record.naming, title, summary)
     const waiting = waitingForOf(read.request.waitingFor, Date.now())
     if (waiting !== undefined) record.waitingFor = waiting ?? undefined
@@ -923,6 +1018,24 @@ export class Calls {
     this.host.retitle(record)
     this.host.save(record)
     if (!unchanged) this.host.summarized(record.summary.id)
-    return { ok: true }
+    const plan = starts && this.plans(call.terminalId) ? { plan: true as const } : {}
+    return titled
+      ? { ok: true, worktree: { branch: titled.branch, title: titled.title }, ...plan }
+      : { ok: true, ...plan }
+  }
+
+  /**
+   * Whether the terminal's agent is to look, as its work starts, for parts of it that can go
+   * on side by side: in a swarm, and only where no team is around it yet, neither a lead of its
+   * own (whose brief already split the work) nor terminals it leads. Left to their own pick,
+   * agents in a swarm split no work unless the person's words pushed them to.
+   */
+  private plans(terminalId: string): boolean {
+    if (this.host.agentMode() !== "swarm") return false
+    const messaging = this.host.messaging()
+    if (messaging.leadOf(terminalId) !== undefined) return false
+    for (const id of this.host.records().keys())
+      if (messaging.leadOf(id)?.terminalId === terminalId) return false
+    return true
   }
 }

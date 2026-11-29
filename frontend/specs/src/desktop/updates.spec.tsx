@@ -1,4 +1,5 @@
 import { onTestFinished } from "vitest"
+import { cleanup } from "vitest-browser-react"
 import { page, type Locator } from "vitest/browser"
 
 import { restartsAsked, setChannelStable } from "../support/backend"
@@ -180,9 +181,21 @@ describe("restarting to update", () => {
   })
 })
 
-// The About tab holds the Experimental switch.
-const experimental = () => preferencesDialog().getByRole("switch", { name: "Experimental" })
+// The About tab holds the Experimental switch, hidden while off until the version is tapped ten
+// times; once shown it stays for the rest of the run.
+const experimental = () => preferencesDialog().getByRole("switch", { name: "Experimental builds" })
 const experimentalTab = () => preferencesDialog().getByRole("tab", { name: "Experimental" })
+const tapVersion = async (times: number): Promise<void> => {
+  const version = preferencesDialog().getByText("0.0.79", { exact: true })
+  // eslint-disable-next-line no-await-in-loop -- Each tap after the one before.
+  for (let at = 0; at < times; at += 1) await version.click()
+}
+// Opens About and taps the version until the Experimental switch shows.
+const openExperimental = async (): Promise<void> => {
+  await openPreferencesOn("About")
+  await tapVersion(10)
+  await expect.element(experimental()).toBeVisible()
+}
 
 describe("the Experimental switch in Preferences", () => {
   it("is absent where the app has no updates, and so is its tab", async () => {
@@ -195,9 +208,56 @@ describe("the Experimental switch in Preferences", () => {
     expect(experimentalTab().query()).toBeNull()
   })
 
-  it("starts off, and stays on once turned on, also when Preferences opens again", async () => {
+  it("is hidden while off, until the version is tapped ten times, counting the last taps down", async () => {
     await openWorkspace("/?update=ready")
     await openPreferencesOn("About")
+    await expect.element(preferencesDialog().getByText("0.0.79", { exact: true })).toBeVisible()
+    expect(experimental().query()).toBeNull()
+    await tapVersion(5)
+    await expect
+      .element(preferencesDialog().getByText("Tap 5 more times to show Experimental"))
+      .toBeVisible()
+    expect(experimental().query()).toBeNull()
+    await tapVersion(5)
+    await expect.element(experimental()).toHaveAttribute("aria-checked", "false")
+    expect(
+      preferencesDialog().getByText("to show Experimental", { exact: false }).query(),
+    ).toBeNull()
+  })
+
+  it("stays in sight, turned off, until the next launch, and hides then", async () => {
+    await openWorkspace("/?update=ready")
+    await openExperimental()
+    await experimental().click()
+    await expect.element(experimental()).toHaveAttribute("aria-checked", "true")
+    await experimental().click()
+    await expect.element(experimental()).toHaveAttribute("aria-checked", "false")
+    await closePreferences()
+    await openPreferencesOn("About")
+    await expect.element(experimental()).toHaveAttribute("aria-checked", "false")
+    await closePreferences()
+    // A launch: in-memory state starts over, the stored channel stays.
+    await cleanup()
+    await openWorkspace("/?update=ready")
+    await openPreferencesOn("About")
+    await expect.element(preferencesDialog().getByText("0.0.79", { exact: true })).toBeVisible()
+    expect(experimental().query()).toBeNull()
+  })
+
+  it("shows without taps where it is on, and stays for the run once the channel goes off elsewhere", async () => {
+    await openWorkspace("/?update=ready&channel=experimental")
+    await openPreferencesOn("About")
+    await expect.element(experimental()).toHaveAttribute("aria-checked", "true")
+    await closePreferences()
+    // As another window, or the debug panel, turning it off.
+    setChannelStable()
+    await openPreferencesOn("About")
+    await expect.element(experimental()).toHaveAttribute("aria-checked", "false")
+  })
+
+  it("starts off, and stays on once turned on, also when Preferences opens again", async () => {
+    await openWorkspace("/?update=ready")
+    await openExperimental()
     await expect.element(experimental()).toBeEnabled()
     await expect.element(experimental()).toHaveAttribute("aria-checked", "false")
     await experimental().click()
@@ -209,92 +269,36 @@ describe("the Experimental switch in Preferences", () => {
     await expect.element(experimental()).toHaveAttribute("aria-checked", "false")
   })
 
-  it("shows the Experimental tab, with agent avatars, while it is on", async () => {
+  it("shows the Experimental tab, with the shipping gate, while it is on", async () => {
     await openWorkspace("/?update=ready")
-    await openPreferencesOn("About")
+    await openExperimental()
     expect(experimentalTab().query()).toBeNull()
     await experimental().click()
     await experimentalTab().click()
     await expect
-      .element(preferencesDialog().getByRole("switch", { name: "Agent avatars" }))
+      .element(preferencesDialog().getByRole("switch", { name: "Shipping gate" }))
       .toBeVisible()
     await preferencesDialog().getByRole("tab", { name: "About" }).click()
     await experimental().click()
     await expect.element(experimentalTab()).not.toBeInTheDocument()
   })
 
-  it("turns agent worktrees off with it, so they never stay on without their toggle", async () => {
+  it("leaves agent worktrees on through a stable launch and the switch going off", async () => {
     const worktrees = () => preferencesDialog().getByRole("switch", { name: "Agent worktrees" })
-    await openWorkspace("/?update=ready")
-    await openPreferencesOn("About")
-    await experimental().click()
-    await experimentalTab().click()
-    await expect.element(worktrees()).toHaveAttribute("aria-checked", "false")
-    await worktrees().click()
-    await expect.element(worktrees()).toHaveAttribute("aria-checked", "true")
-    await preferencesDialog().getByRole("tab", { name: "About" }).click()
-    await experimental().click()
-    await experimental().click()
-    await experimentalTab().click()
-    await expect.element(worktrees()).toHaveAttribute("aria-checked", "false")
-  })
-
-  it("shows the Worktrees panel only while agent worktrees are on", async () => {
-    const worktrees = () => preferencesDialog().getByRole("switch", { name: "Agent worktrees" })
-    // A stable launch turns agent worktrees off, so a link to the Worktrees panel opens Terminals.
+    // A stable launch leaves them on, so a link to the Worktrees panel opens it.
     await openWorkspace("/projects/storefront/sessions/initial/focus?update=ready&panel=worktrees")
-    await expect.element(sidebar()).toHaveAccessibleName("Terminals")
-    await expectStaysAbsent(sidebarPanel("Worktrees"))
-    await openPreferencesOn("About")
-    await experimental().click()
-    await experimentalTab().click()
-    await worktrees().click()
-    await closePreferences()
-    await expect.element(sidebarPanel("Worktrees")).toBeVisible()
-    await sidebarPanel("Worktrees").click()
     await expect.element(sidebar()).toHaveAccessibleName("Worktrees")
-    // Turning them off again, with Worktrees open, takes the panel away and goes back to Terminals.
-    await openPreferencesOn("About")
+    await openExperimental()
     await experimental().click()
-    await closePreferences()
-    await expect.element(sidebarPanel("Worktrees")).not.toBeInTheDocument()
-    await expect.element(sidebar()).toHaveAccessibleName("Terminals")
-  })
-
-  it("forgets a step back to the Worktrees panel once it is gone", async () => {
-    await openWorkspace("/?update=ready")
-    await openPreferencesOn("About")
     await experimental().click()
-    await experimentalTab().click()
-    await preferencesDialog().getByRole("switch", { name: "Agent worktrees" }).click()
-    await closePreferences()
-    await sidebarPanel("Worktrees").click()
-    await sidebarPanel("Inbox").click()
-    await expect.element(sidebar()).toHaveAccessibleName("Inbox")
-    await openPreferencesOn("About")
-    await experimental().click()
-    await closePreferences()
-    await expect.element(sidebarPanel("Worktrees")).not.toBeInTheDocument()
-    // The Inbox's toggle, with no Worktrees to go back to, hides the sidebar.
-    await sidebarPanel("Inbox").click()
-    await expect.element(sidebar()).not.toBeInTheDocument()
-  })
-
-  it("turns agent worktrees off when Preferences opens again and the channel reads stable", async () => {
-    const worktrees = () => preferencesDialog().getByRole("switch", { name: "Agent worktrees" })
-    await openWorkspace("/?update=ready")
-    await openPreferencesOn("About")
-    await experimental().click()
-    await experimentalTab().click()
-    await worktrees().click()
+    await expect.element(experimental()).toHaveAttribute("aria-checked", "false")
+    await preferencesDialog().getByRole("tab", { name: "Agents" }).click()
     await expect.element(worktrees()).toHaveAttribute("aria-checked", "true")
     await closePreferences()
     setChannelStable()
-    await openPreferencesOn("About")
-    await expect.element(experimental()).toHaveAttribute("aria-checked", "false")
-    await expect.element(experimentalTab()).not.toBeInTheDocument()
-    await experimental().click()
-    await experimentalTab().click()
-    await expect.element(worktrees()).toHaveAttribute("aria-checked", "false")
+    await openPreferencesOn("Agents")
+    await expect.element(worktrees()).toHaveAttribute("aria-checked", "true")
+    await closePreferences()
+    await expect.element(sidebarPanel("Worktrees")).toBeVisible()
   })
 })

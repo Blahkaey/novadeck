@@ -1,13 +1,14 @@
-import { harnesses, type AgentName } from "@novadeck/core/harnesses"
+import type { AgentName } from "@novadeck/core/harnesses"
 import type { ClosedTerminal } from "@novadeck/core/history"
 import type { AgentConnection } from "@novadeck/core/port"
+import { agentNamed } from "@novadeck/core/terminals/agent-look"
 import { findQuery, matchesQuery } from "@novadeck/core/terminals/find"
 
 // What History's rows say, apart from how they draw it: when a terminal closed, why it
 // can't come back, which rows a search finds, and what removing them says.
 
-export const agentName = (agent: AgentName | null): string =>
-  harnesses.find(({ id }) => id === agent)?.name ?? "The agent"
+export const agentName = (agent: AgentName | null, nova?: boolean): string =>
+  agentNamed(agent, nova, "name") ?? "The agent"
 
 // The last folder of a path, as a row names where a plain terminal ran.
 export const folderOf = (cwd: string): string => {
@@ -55,9 +56,10 @@ export const closedFull = (closedAt: number, now: number): string => {
   return (at.getFullYear() === new Date(now).getFullYear() ? full : fullWithYear).format(at)
 }
 
-// How a row stands, as the person is told it. `inert` rows take no click: one restoring, or
-// one that can't be. `end` is what stands at the end of its title's line: the day or time it
-// closed, or what stands where that does. `reason` says why a row can't
+// How a row stands, as the person is told it. `inert` rows offer no restore: one restoring,
+// or one that can't be. `end` is what stands at the end of its detail line, where a tab holds its
+// @handle: the day or time it closed, the handle of the terminal it is open in, or a word for
+// why it can't come back. `reason` says why a row can't
 // be restored, or what its click does instead, for assistive technology and the tooltip.
 // `connect` is the agent whose connection the row offers to open Preferences for.
 export type RowView = {
@@ -65,7 +67,6 @@ export type RowView = {
   readonly inert: boolean
   readonly end:
     | { readonly kind: "time"; readonly text: string }
-    | { readonly kind: "restoring" }
     | { readonly kind: "handle"; readonly text: string }
     | { readonly kind: "word"; readonly text: string }
   readonly reason: string | undefined
@@ -108,7 +109,7 @@ export const rowView = (
       return {
         state: "restoring",
         inert: true,
-        end: { kind: "restoring" },
+        end: time,
         reason: "Restoring",
         connect: undefined,
       }
@@ -127,7 +128,7 @@ export const rowView = (
         end: { kind: "word", text: "Unavailable" },
         reason:
           availability.reason === "conversation"
-            ? `${agentName(row.agent)} no longer has this conversation`
+            ? `${agentName(row.agent, row.nova)} no longer has this conversation`
             : "The folder it ran in is gone",
         connect: undefined,
       }
@@ -218,14 +219,13 @@ const matchRange = (
   return { start: starts[found]!, end: ends[found + query.length - 1]! }
 }
 
-// How far into a summary a match can end and still show within the two lines a row has for
-// it, after a plain terminal's folder and at the sidebar's narrowest; and how far before a match an excerpt
-// starts, past that.
-const shown = 48
-const lead = 20
+// How far into a summary a match can end and still show on the one line a row has for it, at
+// the sidebar's narrowest; and how far before a match an excerpt starts, past that.
+const shown = 18
+const lead = 6
 
 // A summary cut to start a little before the match, with an ellipsis, when the match ends
-// further in than the row's two lines show; the whole summary otherwise.
+// further in than the row's line shows; the whole summary otherwise.
 export const summaryExcerpt = (text: string, typed: string): string => {
   const range = matchRange(text, typed)
   if (!range || range.end <= shown) return text

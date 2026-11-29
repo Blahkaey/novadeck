@@ -47,11 +47,40 @@ tour, see the [guide](guide.md).
   curl -fsSL https://github.com/novadeck-org/novadeck/releases/latest/download/install.sh | sh -s -- --sandbox
   ```
 
+### Checking a download
+
+Linux checks no signature when an AppImage starts, so check a Linux download by hand. These
+commands work for the macOS and Windows packages too.
+
+Each release attests every asset it publishes. The attestation records which workflow
+run, commit and repository built a file, and is logged in Sigstore's public
+transparency log:
+
+```sh
+gh attestation verify novadeck-linux-x86_64.AppImage --repo novadeck-org/novadeck
+```
+
+Releases up to v0.0.95 were built before the repository moved from `mzpkdev/novadeck`, so
+their attestations live under that owner; verify those with
+`--owner mzpkdev --signer-repo mzpkdev/novadeck`.
+
+Each release also signs `SHA256SUMS` with the Novadeck release key, as
+`SHA256SUMS.asc`, which needs only `gpg` and `sha256sum` to check:
+
+```sh
+gpg --import novadeck-release-key.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+`gpg --verify` accepts a good signature from any key in your keyring, so check that the
+`Primary key fingerprint` it prints is the one Novadeck publishes.
+
 To remove Novadeck, press **Uninstall…** under About in Preferences. It disconnects the
 agents you connected, ends your terminals, and removes the app: on Linux the AppImage, its
 `novadeck` command, menu entry and icon, and, through a password prompt, the sandbox profile
 (if the prompt is not available it shows the command to run instead); on macOS it moves the
-app to the Trash; on Windows it starts the uninstaller. Your projects and sessions stay unless
+app to the Trash; on Windows it starts the uninstaller. Uninstalling this way, or from Windows Settings, opens a goodbye page in your browser (it is told only your system and Novadeck's version). Your projects and sessions stay unless
 you untick **Keep my projects and sessions** (there is no such box when Novadeck runs with
 its own `--user-data-dir`, whose folder it never deletes). A portable copy has nothing installed and shows
 no such button, and a Homebrew install shows the `brew uninstall --cask novadeck` command to
@@ -71,10 +100,10 @@ Novadeck never restarts by itself. An AppImage run from anywhere other than the
 install path (`~/.local/share/novadeck/novadeck.AppImage`, or Homebrew's
 `~/Applications/novadeck.AppImage`), a macOS app run from outside an Applications
 folder, and the Windows ZIP (`novadeck-win-x64.zip`, unpacked anywhere), is portable: it only looks for new releases and offers to install Novadeck (from itself on Linux and macOS,
-the latest setup on Windows; see [docs/auto-update.md](auto-update.md)). Those links point to the latest stable release; newer
+the latest setup on Windows; see [dev-docs/auto-update.md](../dev-docs/auto-update.md)). Those links point to the latest stable release; newer
 prereleases, the experimental channel, are on the
 [Releases page](https://github.com/novadeck-org/novadeck/releases). See
-[docs/auto-update.md](auto-update.md) for how updates work.
+[dev-docs/auto-update.md](../dev-docs/auto-update.md) for how updates work.
 
 ## Working in Novadeck
 
@@ -151,7 +180,7 @@ on macOS a terminal's processes are told instead by the terminal their environme
 
 A program started detached stays in the scope of the terminal it was started in, though it
 has left the shell's tree, so a close or a quit ends what an agent left there (see "Closing"
-in `docs/backend-api.md`): what started in the scope while an agent ran, and is not what the
+in `dev-docs/backend-api.md`): what started in the scope while an agent ran, and is not what the
 person started there before it or after it, nor its harness's shared service. An app opened
 with `xdg-open`, `gio open` or `BROWSER` gets a scope of its own through Novadeck's shims, so a
 browser window an agent opened for the person stays open. Without a user
@@ -254,8 +283,8 @@ reload or the app booting again after a reconnect counts as a new run) and comes
 (`novadeck.agent-chat-offer-answered`, `frontend/core/src/agents/chat-offer.ts`), not in the
 preferences, so preferences saved earlier load as before.
 
-With **Agent Chat** on (Preferences → Appearance → Layout, or the welcome dialog), a terminal
-running an agent (Claude Code, Codex or Antigravity) has a **Chat** button in
+Agent Chat is off by default. With **Agent Chat** on (Preferences → Appearance → Layout, or the welcome dialog), a terminal
+running an agent (Claude Code, Codex, Antigravity, OpenCode or Pi) has a **Chat** button in
 its window header wherever the backend reads the agents' transcripts
 (`backend.conversations`). Chat shows the agent's own conversation as it records it,
 read from its session's transcript rather than a second agent process: your messages,
@@ -383,14 +412,14 @@ unread". Looking means that terminal is the selected one of the session on scree
 clears the unread mark of a reply. The desktop app also shows one system notification for
 a `done` report, "@moth is done: <its name>" with the report's subject, and one for a
 failed turn, "@moth stopped with an error: <its name>"; clicking one brings Novadeck to
-the front with that terminal selected, or opens its report in the Inbox. **Notify when an
-agent finishes** in Preferences turns both notifications off; the marks stay. Marks
+the front with that terminal selected, or opens its report in the Inbox. **When an agent
+is done** (Preferences → Notifications) turns both notifications off; the marks stay. Marks
 belong to the window that showed them: another window keeps its own, and a reload or a
 restart forgets those of unread replies. The browser build (`pnpm dev:web`) shows no
 notifications. The behaviour specs' demo (`?demo=agents`) finishes a prompt you give its
 Claude Code in Build, with a `done` call.
 
-When agents message each other (see [Agent messaging](agent-messaging.md)), a
+When agents message each other (see [Agent messaging](../dev-docs/agent-messaging.md)), a
 terminal's tab says in its tooltip how many messages wait for its agent: queued, being
 delivered or held, never those delivered, and whether a thread is held for your release
 or messaging is paused. A terminal that has had messages gets a **Messages** icon in its
@@ -455,8 +484,11 @@ kinds: an Unblock ("!"), where the agent can't go on without you (a permission o
 dialog, a message held for you to release, or an `ask` whose answer is an action only you
 can do, such as a sign-in, access or a key); an Ask ("?"), a question from the harness or
 sent through the agent's `ask` tool; Trouble, a failed turn, a usage limit or messages held
-long; and an Update, an agent's `done` report or a `tell`. Click a
-row to read it and answer in place, or reveal its terminal. An `ask` returns immediately so
+long; and an Update, an agent's `done` report or a `tell`. A row looks and moves like a
+terminal's tab: the kind's icon and the subject on one line (whole in its tooltip), then a
+tab's detail line with the project, anything extra (a draft, a snooze, how it ended) and how
+long the agent has waited at its end. Click a row to read it and answer in place, or reveal
+its terminal. An `ask` returns immediately so
 the agent can keep working; your answer reaches that exact agent session later as a message.
 
 Every row is open, resolved or withdrawn. A withdrawn one disappears: an ask its own
@@ -524,8 +556,10 @@ bell-off button on the row or in the card's head. A snoozed row keeps its place 
 with a gray wash, a dashed bar and a bell-off where its wait shows, and still drags with the
 rest; Next, the arrows and j/k step past it, and the bell, its count, toasts and OS pings
 leave it out. Snoozed from its card, the next card opens. S again, or the bell button, brings
-it back, which rings nothing. On a snoozed row the bell button is at the top right, where the
-bell-off shows, in place of the button that dismisses an ask: bring one back before you dismiss it. A terminal whose every need is snoozed shows a gray bell-off for
+it back, which rings nothing. A row's snooze and dismiss buttons fade in over its wait under
+the pointer or with the keyboard on it, as a tab's Hide and Rename do. On a snoozed row the
+bell button fades in over the bell-off, in place of the button that dismisses an ask: bring
+one back before you dismiss it. A terminal whose every need is snoozed shows a gray bell-off for
 its "!" or "?", the tab a gray wash and dashed bar and the window's head a wash, with no warning
 line; a new prompt from it is marked at once. The project switcher's dot leaves snoozed needs
 out. Snoozes are kept across a restart, each for the row it was made on: a message thread held
@@ -543,8 +577,8 @@ if you've left by then, the OS ping rings instead (where there are no desktop
 notifications, as in the browser, it waits for you to come back). Toasts already showing
 close when the Inbox opens, when you select their terminal or when one of those dialogs
 opens; their items stay in the Inbox, as they do when you close or ignore a toast. A toast
-also leaves once its item has been answered elsewhere, after the same grace. "Notify when an
-agent needs you" in Preferences turns both off.
+also leaves once its item has been answered elsewhere, after the same grace. "When an agent
+needs you" (Preferences → Notifications) turns both off.
 
 The project switcher removes a project from its row's trash icon, after
 you confirm; its terminals close, and the folder on disk stays. The last project stays.
@@ -562,7 +596,10 @@ session has an agent waiting on you, a dot shows on the rail's Terminals icon an
 switch's Sessions choice. To move a terminal to another session, drag its tab over the
 Sessions choice, hold it there until the sessions show, and drop it on one.
 
-In the sessions view, drag a session to move it, or focus it and press Space, the arrows, then Space
+In the sessions view, a session's row looks and moves like a terminal's tab. Under its name
+is the most pressing of what its terminals show (what needs you, how many run, or how many
+there are), and at the line's end how long ago it was last open ("now" for the open one).
+Its Rename and Delete fade in over that under the pointer. Drag a session to move it, or focus it and press Space, the arrows, then Space
 again. A new session goes first. Rename one with its pencil or a double-click on it: Enter
 saves and Escape keeps the old name. Its trash icon deletes it, asking first when it has
 terminals. They close and go to History, and you can restore them into another session.
@@ -730,7 +767,7 @@ never listed. A leading `!`, `@(…)`-style groups and VS Code's `when` clauses 
 
 There are two lists:
 
-- **Every project**, in Preferences → General → Files. It starts with `**/.DS_Store` and
+- **Every project**, in Preferences → Appearance → Files. It starts with `**/.DS_Store` and
   `**/Thumbs.db`. Each pattern has a checkbox: unchecked, it stays in the list but hides nothing.
 - **This project**, where the runner keeps it: **Hidden files**, the crossed-out eye beside
   **Refresh**, opens it, with the list for every project under it as it is and **Edit in
@@ -834,33 +871,37 @@ A terminal nothing was ever run in leaves no row, and neither does one whose pro
 remove. Every way of closing counts: your own, an agent closing another's, a terminal
 that ended by itself once you close it.
 
-A row is one line: an icon, the title, and when it closed, the time for today and the
-date for an earlier day. A plain terminal adds the folder it ran in after its title.
-Under the pointer, or with the keyboard on it, the date gives its place to a restore
-icon, and the tooltip has the full date, a summary, and who closed it where an agent
-did. The search box matches a title, a handle, the folder it ran in (an agent's row
-doesn't show it) or a summary, and the count
-beside the title reads matches over total. A row found only by its summary shows it,
-with the match lit. With nothing closed there is no search box.
+A row looks and moves like a terminal's tab. Under its icon and title is a tab's detail
+line: a glyph for how the row stands, the agent's program (a plain terminal's folder), and
+when it closed where a tab shows its @handle, the time for today and the date for an
+earlier day. Under that is the start of its summary, on one line. A click selects a row
+and does nothing more. Under the pointer, with the keyboard on it, or while it's
+selected, the time slides out and its action fades in, as a tab's Hide and Rename do:
+Restore, or an arrow to the terminal it's open in. A right-click opens the same as a
+menu. The tooltip has the full date, the summary, and who closed it where an agent did.
+The search box matches a title, a handle, the folder it ran in (an agent's row doesn't
+show it) or a summary, and the count beside the title reads matches over total. A summary's match is lit, and the summary starts
+a little before a match its line wouldn't show. With nothing closed there is no search box.
 
-Clicking a row restores it: a new terminal in the session on screen, selected, at the
+Restore brings it back: a new terminal in the session on screen, selected, at the
 top of the Terminals list, in the folder it ran in. A plain terminal gets a fresh shell with its saved output above; an
-agent resumes its conversation. The row stays, showing a spinner, until the restore is
+agent resumes its conversation. The row stays, a tab's spinner in its glyph, until the restore is
 confirmed, and leaves then. If the resume fails, the terminal stays as a plain shell
 with a note and the row stays. A restored terminal comes back on its own, with no lead,
 no opener, no taskbar items, messages or asks, and keeps its handle unless another
 terminal took it. Closing it adds a new row with a new date.
 
-A row that can't be restored is hatched and says why in its tooltip, and to assistive
-technology. Four other states stand where the date was:
+A row that can't be restored is hatched, as an ended terminal's tab, and says why in its
+tooltip, and to assistive technology. Three other states show on its detail line:
 
-- **Unavailable.** The agent no longer has the conversation, or the folder is gone.
-- **Not connected.** The agent isn't connected. The plug icon opens Preferences at that
-  agent's switch; it isn't offered for an agent that isn't installed or while
-  its connection changes.
-- **An @handle** (not hatched). The conversation is open in another terminal; clicking
-  goes there.
-- **A spinner** (not hatched). The restore is under way.
+- **Unavailable** where the date was, with a `×` glyph. The agent no longer has the
+  conversation, or the folder is gone.
+- **Not connected** where the date was, with a `○` glyph. The agent isn't connected. Under
+  the pointer a plug icon fades in, which opens Preferences at that agent's switch, as its
+  menu's Connect does; it isn't offered for an agent that isn't installed or while its
+  connection changes.
+- **An @handle** where the date was (not hatched). The conversation is open in another
+  terminal; its arrow goes there.
 
 ### Removing rows
 
@@ -910,7 +951,7 @@ agent.
 - **Connecting agents.** The first-run welcome dialog includes an interactive preview
   of Focus, Grid, and Canvas, which shows each layout once until you pick one (never with
   reduced motion), plus a choice of agents, with every installed one chosen, of Agent
-  Chat, on, and of transcripts, on. A chosen agent's preview terminal shows it connected,
+  Chat, off unless it is on already, and of transcripts, on. A chosen agent's preview terminal shows it connected,
   and with Agent Chat chosen the agents' preview terminals show as their chat, while a
   plain terminal stays as it is. “Let’s build something” applies those choices and is the only way out:
   there is no skip, and Escape or clicking outside leaves the dialog open. If the app quits
@@ -924,11 +965,12 @@ agent.
   terminal of its own, for you to sign in; while it runs, Preferences shows the agent as
   installing. Connecting installs a small Novadeck plugin into
   it with the agent's own plugin commands (`claude plugin`, `codex plugin`,
-  `agy plugin`, from a local marketplace or folder in Novadeck's data directory);
+  `agy plugin`, from a local marketplace or folder in Novadeck's data directory; OpenCode
+  and Pi load it for each launch instead);
   turning it off uninstalls it. The plugin holds a single hook that tells the Novadeck
   terminal it runs in which session it is, and does nothing when the agent runs
   anywhere else. It adds nothing to the model's context but the messages other agents in
-  Novadeck send it, wrapped as theirs (see [Agent messaging](agent-messaging.md)).
+  Novadeck send it, wrapped as theirs (see [Agent messaging](../dev-docs/agent-messaging.md)).
   Agents address each other by terminal handle: a word its project gives each terminal,
   such as `moth`, which no other terminal of the project has. Novadeck shows it as `@moth`
   and it stays the terminal's when you rename it. After a terminal closes, its handle can
@@ -975,7 +1017,7 @@ agent.
   a fresh screen); a resumed agent shows its own history instead. A closed plain terminal's
   output is kept for as long as its row stays in History, 7 days unless you remove it
   sooner; an agent's row keeps none.
-  Transcripts are on by default and can be turned off in Preferences,
+  Transcripts are on by default and can be turned off in Preferences → Terminal → Keep recent output,
   which also forgets the saved ones. A changed terminal's transcript is saved about every
   30 seconds, and when its shell exits or restarts. What looks like a secret (a known
   token prefix, a value named like a secret, a key, a long key-like run) is masked before

@@ -1,8 +1,9 @@
 import { join } from "node:path"
 
-import { withLaunch } from "@novadeck/harness-core/decode"
+import { versionName, withLaunch } from "@novadeck/harness-core/decode"
 import type { Harness, LaunchProfile, MessagingProfile } from "@novadeck/harness-core/harness"
 import {
+  chosenFlags,
   forgottenUnits,
   keptFlags,
   resumeFlags,
@@ -39,9 +40,9 @@ import { transcripts, typedEntry } from "./transcripts.js"
 
 // A Stop continued with a reason gets it as a lasting system step. A message injected at
 // a model call lasts only for that call, so a turn's delivery is injected again on each
-// of its later calls. Every other answer is an empty object.
+// of its later calls (before 1.5.18, `lastingFrom`). Every other answer is an empty object.
 const messaging: MessagingProfile = {
-  // `/exit` as docs/harness-coverage.md has it leave, and `/quit`, the alias its binary
+  // `/exit` as dev-docs/harness-coverage.md has it leave, and `/quit`, the alias its binary
   // names; a wrong one costs only the grace.
   exitCommands: ["/exit", "/quit"],
   asks: { Stop: "stop", PreInvocation: "prompt" },
@@ -69,9 +70,37 @@ const messaging: MessagingProfile = {
   toolsAtTurnStart: true,
   // Its hooks name no prompt, but its transcript tells what was typed (a USER_EXPLICIT
   // USER_INPUT step) from what woke it: a subagent's message, a Stop hook's continuation
-  // or a notice are SYSTEM_MESSAGE steps, and injected messages EPHEMERAL_MESSAGE ones.
+  // or a notice are SYSTEM_MESSAGE steps, and injected messages EPHEMERAL_MESSAGE ones (from
+  // 1.5.18, SYSTEM_SDK SYSTEM_MESSAGE ones).
   typedEntry,
 }
+
+// From 1.5.18 a message injected at a model call stays in the conversation, a system step of
+// the session's (`step:SYSTEM_SDK/SYSTEM_MESSAGE`): a later call of the turn, a later turn and
+// a resumed session all hold it, so giving it again on each call gave the model every copy
+// (probed 2026-11-27, 1.5.18 against 1.5.16 on the e2e rig, a ring's delivery in a later
+// ring's call). Its hook still asks before every call, so a lead's message still reaches it
+// at the next one. No hook tells of a compaction, so each delivery still carries its note.
+const lastingFrom = [1, 5, 18]
+const lastingMessaging: MessagingProfile = {
+  ...messaging,
+  reinjectPerCall: false,
+  asksEveryCall: true,
+}
+
+/** Whether a release's version is `least` or later, by its numbers in turn. */
+const atLeast = (version: string, least: readonly number[]): boolean => {
+  const parts = version.split(/[.+-]/).map((part) => Number.parseInt(part, 10) || 0)
+  for (const [at, want] of least.entries()) {
+    const have = parts[at] ?? 0
+    if (have !== want) return have > want
+  }
+  return true
+}
+
+/** How a release takes part in agents' messaging: its injections last from 1.5.18. */
+export const messagingAt = (version: string): MessagingProfile =>
+  atLeast(version, lastingFrom) ? lastingMessaging : messaging
 
 /** How long a prompt with no id yet may wait for one before the resume counts as failed. */
 const resumeGraceMs = 3_000
@@ -133,6 +162,7 @@ const launch: LaunchProfile = {
   ],
   kept: (argv) => keptFlags(argv, kept),
   forgets: (words) => forgottenUnits(words, kept),
+  chosen: (words) => chosenFlags(words, kept),
   models: () => Promise.resolve(models),
   choose: ({ model, effort }) => [
     ...(model !== undefined ? ["--model", model] : []),
@@ -159,6 +189,14 @@ export const agy = {
     const home = homeAbove(transcript, "brain", 1, 4)
     return home === undefined ? [] : [flavourOf(home).join(home, "brain")]
   },
+  // Its Stop hook runs before its process marks the conversation idle in its summaries
+  // (jetbox_summaries_proto.pb), 0.2 to 0.9 s after it (1.5.17, Linux, under load). A process
+  // ended meanwhile by a kill, or by Windows' console close, leaves the conversation looking
+  // interrupted, and the next process, as it starts, resumes it and runs it: half of the
+  // SIGKILLs within 0.9 s of a turn's end did, none 3 s on, and a SIGHUP, as Linux and macOS
+  // send, none. Twice the longest lag seen.
+  saveMs: 2_000,
+  resumesInterrupted: true,
   connected,
   installed,
   connect,
@@ -205,7 +243,7 @@ export const agy = {
   // `--prompt`, runs it on the caller's text, so it is a session's use.
   nonSession,
   transcripts: { ...transcripts, shapes, conversational },
-  // Its hooks name no subagents; its status line counts them; see docs/harness-coverage.md.
+  // Its hooks name no subagents; its status line counts them; see dev-docs/harness-coverage.md.
   // A background subagent's end wakes it with a message saying it went idle.
   wakes: true,
   records: false,
@@ -237,6 +275,11 @@ export const agy = {
   hooksTrusted,
   launch,
   messaging,
+  messagingAt,
+  // Its status line names its release in every snapshot, before a conversation starts too,
+  // where it names no session (`statusLine`): a session's first turn asks before then.
+  processVersion: ({ event, payload }) =>
+    event === "StatusLine" ? versionName(payload.version) : undefined,
   box,
   slice,
 } satisfies Harness

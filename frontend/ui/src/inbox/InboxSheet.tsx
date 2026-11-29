@@ -34,7 +34,7 @@ const KindTag = ({ entry }: { readonly entry: InboxEntry }): React.JSX.Element =
   const tag = tagOf(entry)
   const Icon = icons[iconKey(entry)]
   return (
-    <span className="console-tag" data-tint={tag.tint}>
+    <span className="sheet-tag console-tag" data-tint={tag.tint}>
       <Icon size={12} strokeWidth={2} aria-hidden />
       {tag.word}
     </span>
@@ -122,14 +122,14 @@ const SheetBody = ({ entry }: { readonly entry: InboxEntry }): React.JSX.Element
         }
       }}
     >
-      <header className="inbox-sheet-head console-head">
+      <header className="sheet-head inbox-sheet-head console-head">
         <KindTag entry={entry} />
-        <span className="console-crumb">
+        <span className="sheet-crumb console-crumb">
           <span className="console-project">{source.projectName}</span>
-          <span className="console-sep" aria-hidden="true">
+          <span className="sheet-sep console-sep" aria-hidden="true">
             /
           </span>
-          <h2 className="inbox-sheet-title" tabIndex={-1}>
+          <h2 className="sheet-title inbox-sheet-title" tabIndex={-1}>
             {source.title}
           </h2>
         </span>

@@ -2949,3 +2949,61 @@ describe("the harness version a screen shows", () => {
     expect(versionOf(record.bound?.binding)).toBe("0.166.0")
   })
 })
+
+describe("closing a terminal whose agent works", () => {
+  const closed = async (
+    terminals: ReturnType<typeof fixture>,
+    agent: "agy" | "claude",
+    concurrent = false,
+  ) => {
+    const manager = terminals.manager(ptyOptions)
+    const terminal = await manager.create(
+      { id: randomUUID(), sessionId: "session", cwd, cols: 80, rows: 24 },
+      "creator",
+    )
+    const inside = manager as unknown as {
+      records: Map<string, { bound: Bound | null }>
+      typing: { stopForClose: (id: string) => Promise<void> }
+      terminate: (record: unknown) => Promise<void>
+    }
+    const record = inside.records.get(terminal.id)!
+    record.bound = {
+      binding: { agent, sessionId: "s", instance: null },
+      activity: { ...fresh(0), state: "working" },
+      telemetry: null,
+    }
+    const steps: string[] = []
+    let letStopFinish!: () => void
+    const stop = new Promise<void>((resolve) => {
+      letStopFinish = resolve
+    })
+    inside.typing.stopForClose = async () => {
+      if (concurrent) await stop
+      steps.push("stopped")
+      ;(record.bound!.activity as { state: string }).state = "idle"
+    }
+    const terminate = inside.terminate.bind(manager)
+    inside.terminate = (one) => {
+      steps.push("ended")
+      return terminate(one)
+    }
+    const first = manager.close({ terminalId: terminal.id })
+    const second = concurrent ? manager.close({ terminalId: terminal.id }) : undefined
+    if (concurrent) letStopFinish()
+    await Promise.all([first, second])
+    return steps
+  }
+
+  it("presses the Stop first where its harness would resume the turn, and nowhere else", async ({
+    terminals,
+  }) => {
+    expect(await closed(terminals, "agy")).toEqual(["stopped", "ended"])
+    expect(await closed(terminals, "claude")).toEqual(["ended"])
+  })
+
+  it("waits for Antigravity to stop when two clients close the same terminal", async ({
+    terminals,
+  }) => {
+    expect(await closed(terminals, "agy", true)).toEqual(["stopped", "ended"])
+  })
+})

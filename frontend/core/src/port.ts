@@ -2,6 +2,7 @@ import type { Murmur } from "./addons/murmur"
 import type { Voice } from "./addons/voice"
 import type { TelemetryReader } from "./agents/telemetry"
 import type { Conversations } from "./conversation"
+import type { KeepAwakeWish } from "./desktop/keep-awake"
 import type { PortableState } from "./desktop/portable"
 import type { ProjectWindows } from "./desktop/project-windows"
 import type { SandboxState } from "./desktop/sandbox"
@@ -31,6 +32,15 @@ import type {
 import type { Works } from "./works"
 
 // The UI-owned contract every terminal backend implements. Only app/ talks to it.
+
+// Where the download of Nova stands: `downloading` with the bytes so far of `size`,
+// `failed` with why.
+export type NovaFetchState = {
+  readonly state: "off" | "downloading" | "ready" | "failed"
+  readonly received?: number
+  readonly size?: number
+  readonly error?: string
+}
 
 export type { TerminalKey }
 
@@ -287,22 +297,15 @@ export type TourRun = {
   readonly page: boolean
 }
 
-// Why a run of the tour can't start where the agent has to start first, as Codex does before
-// it has listed its models: the sentence to show, and the agent to start.
-export class TourNeedsAgent extends Error {
-  constructor(
-    message: string,
-    readonly agent: AgentName,
-  ) {
-    super(message)
-    this.name = "TourNeedsAgent"
-  }
-}
-
 export type Tour = {
-  // Readies a run with the agent; rejects, with a sentence to show, where it can't start:
-  // with a `TourNeedsAgent` where the agent has to start first.
-  readonly prepare: (agent: AgentName) => Promise<TourRun>
+  // Where Nova, the tour's agent, stands: its download is off (Nova switched off), under way,
+  // in place, or failed, which `prepare` waits on. The backend's `nova` switches it on, and on
+  // again tries a failed download again.
+  readonly agent: Store<NovaFetchState>
+  // Readies a run, on Nova and a model of Novadeck's alone; rejects, with a sentence
+  // to show, where it can't start (Nova off or its download failed, no free ticket to give, a folder of the
+  // person's own in the way).
+  readonly prepare: () => Promise<TourRun>
   // Rings the tour's start line to the agent in the terminal, once it shows there.
   readonly brief: (terminalId: string) => Promise<void>
   // Optional. Rings the tour's agent in the terminal a nudge to carry on with its brief, as
@@ -409,6 +412,16 @@ export type BackendFields = {
     readonly enabled: Store<boolean>
     readonly set: (enabled: boolean) => void
   }
+  // Optional. Whether Nova is on, an Experimental switch the runner keeps, which offers the tour
+  // too: on, the runner downloads its pinned pi once; off, nothing fetches or starts it, and a
+  // copy in place stays. `fetch` is where its download stands. Absent where the backend has none,
+  // as a runner from before it (revision 26).
+  readonly nova?: {
+    readonly enabled: Store<boolean>
+    readonly fetch: Store<NovaFetchState>
+    // On again after a failed download tries it again.
+    readonly set: (enabled: boolean) => void
+  }
   // Optional. How agents work with each other, which decides the version of Novadeck's tool
   // texts they get: Herd settles things between agents whose work meets, Solo keeps each to its
   // own work. Absent where the backend has no such setting.
@@ -416,14 +429,23 @@ export type BackendFields = {
     readonly mode: Store<AgentMode>
     readonly set: (mode: AgentMode) => void
   }
-  // Optional. Whether agents may open git worktrees through Novadeck's tools, an Experimental
-  // feature kept by the runner. Absent where the backend has none.
+  // Optional. Whether agents may open git worktrees through Novadeck's tools, on until the person
+  // turns it off, kept by the runner. Absent where the backend has none.
   readonly worktrees?: {
     readonly enabled: Store<boolean>
     readonly set: (enabled: boolean) => void
   }
-  // Optional. The forges whose pull requests the Worktrees panel shows on works, an
-  // Experimental feature kept by the runner. Absent where the backend has none.
+  // Optional. Whether the backend keeps main current in every git repository of an open project
+  // (moves a checkout, or the local main branch where the checkout is on another branch, to
+  // origin's main where that is safe), on until the person turns it off; off, it still fetches
+  // and the person's Update still works. Independent of `worktrees`. Absent where the backend has
+  // no such setting, as a runner before revision 24.
+  readonly keepMain?: {
+    readonly enabled: Store<boolean>
+    readonly set: (enabled: boolean) => void
+  }
+  // Optional. The forges whose pull requests the Worktrees panel shows on works, every one on
+  // (a runner from before them reports each as it was switched). Absent where the backend has none.
   readonly forges?: Forges
   // Optional. The agents whose sessions resume after a restart once connected: each
   // connection installs a small plugin into the agent, and disconnecting removes it.
@@ -441,9 +463,9 @@ export type BackendFields = {
     readonly welcome: Store<boolean>
     readonly finishWelcome: () => void
   }
-  // Optional. Novadeck's tour: a live run of the person's own agent, on its cheapest model, in
-  // a folder of the backend's own, which the UI opens as a project of its own. Absent where the
-  // backend has none.
+  // Optional. Novadeck's tour: a live run of Nova, on a model Novadeck pays for, in
+  // a folder of the backend's own, which the UI opens as a project of its own. It runs on Nova,
+  // so the UI offers it only while `nova` is switched on. Absent where the backend has none.
   readonly tour?: Tour
   // Optional. Where the content of what agents put in front of the person comes from: the
   // plans they write and what they show, which the backend reports as items through the
@@ -467,6 +489,14 @@ export type BackendFields = {
   // Optional. Murmur: a model on the backend's machine writes titles for its terminals.
   // Absent where the backend cannot run one.
   readonly murmur?: Murmur
+  // Optional. Whether Murmur may run, an Experimental switch the runner keeps: while off, the
+  // backend names nothing with it, and the app shows none of Murmur (its offer, its Addons
+  // section, its footer chip). Absent where the backend has no such switch, as a runner from
+  // before it (revision 20), whose Murmur always shows.
+  readonly murmurSwitch?: {
+    readonly enabled: Store<boolean>
+    readonly set: (enabled: boolean) => void
+  }
   // Optional. The Inbox: what the agents in every project wait on the person for, one
   // row per agent terminal, answered in place, behind the bell. The runner's and the
   // demo's build it from the app's workspace (`bind`) and their own facts (see core's
@@ -589,6 +619,17 @@ export type BackendFields = {
   // Optional. Scales the app's windows, by a fraction of their normal size; absent where
   // nothing surrounds the page, as in a browser, whose own zoom does it.
   readonly showScale?: (scale: number) => void
+  // Optional. Tells the app whether to keep the computer from sleeping on its own while an
+  // agent works; absent where the page can't, as in a browser.
+  readonly keepAwake?: (on: boolean) => void
+  // Optional. Tells the app what the person wishes of it in place of `keepAwake`'s yes or no: to
+  // hold only while an agent works, or whatever agents do, and until when. The app ends a timed
+  // wish itself. Absent where the app can't take one: the page then tells `keepAwake` alone.
+  readonly keepAwakeFor?: (wish: KeepAwakeWish) => void
+  // Optional. `listener` hears whether the app is keeping the computer awake right now: at once
+  // with the current state, and again on each change; returns the stop. Absent where the app
+  // can't say, and then the footer has no coffee cup.
+  readonly keepAwakeHolding?: (listener: (holding: boolean) => void) => () => void
   // Optional. Desktop notifications about terminals, as when an agent finishes while the
   // person looks elsewhere: `show` shows one, a newer one for the same terminal replacing
   // it, and `onClick` hears the terminal id of each the person clicks, once the window
@@ -776,6 +817,10 @@ export type AgentConnection = {
   readonly error?: string
   // What keeps its messaging from working whole while connected, as the runner says.
   readonly limited?: "own-status-line" | "outdated" | "unsupported" | undefined
+  // It was connected and Novadeck's plugin went from it outside Novadeck, or it isn't
+  // connected while agents of it sleep, which can't wake: what the person is told. Absent
+  // while connected, and once the person sets the switch.
+  readonly lost?: true | undefined
   // While it is not `available`: the command that installs it where the backend runs, as a
   // terminal would run it for the person.
   readonly installer?: string | undefined

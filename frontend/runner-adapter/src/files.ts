@@ -63,13 +63,16 @@ const fileClipboard = (
 // under may still be made by the runner, which nothing tells of after: it fails as
 // `ChangeUnanswered` only once `connected` says the runner is back, or given up on, so the
 // panel's reading of the folders again then shows what the runner did. One asked while the runner
-// isn't connected is never sent, and says so.
+// isn't connected is never sent, and says so. The repositories' sync with their origins is what
+// the runner says of it (`projects.sync`, which a runner before revision 23 lacks: no repository
+// is told of, asked of `supports` each time, as the handshake may not have said yet).
 export const createRunnerFiles = (
   runner: {
     readonly projects: Pick<
       Runner["projects"],
       | "folder"
-      | "checkout"
+      | "sync"
+      | "syncSeen"
       | "updateCheckout"
       | "filesExclude"
       | "setFilesExclude"
@@ -82,9 +85,13 @@ export const createRunnerFiles = (
     readonly status: Pick<Runner["status"], "state">
   },
   connected: () => Promise<void>,
-  clipboard?: DesktopFilesClipboard,
+  options: {
+    readonly clipboard?: DesktopFilesClipboard | undefined
+    readonly supports?: (path: "projects.sync") => boolean
+  } = {},
 ): ProjectFiles => {
   const { projects } = runner
+  const { clipboard, supports = () => true } = options
   const state = createStore<FilesState>({ projects: {} })
   const answered = async <T>(send: () => Promise<T>): Promise<T> => {
     // The client sends nothing while it reconnects, refusing at once.
@@ -116,7 +123,13 @@ export const createRunnerFiles = (
       (await answered(() => projects.copyEntry({ projectId, from, into }))).path,
     ...(clipboard && { clipboard: fileClipboard(clipboard, projects, answered) }),
     remove: (projectId, path) => answered(() => projects.removeEntry({ projectId, path })),
-    checkout: (projectId) => projects.checkout({ projectId }),
-    update: (projectId) => projects.updateCheckout({ projectId }),
+    sync: async (projectId) =>
+      supports("projects.sync") ? projects.sync({ projectId }) : { repos: [] },
+    seen: async (projectId, path, to) => {
+      if (supports("projects.sync"))
+        await projects.syncSeen({ projectId, path, ...(to !== undefined && { to }) })
+    },
+    update: (projectId, path) =>
+      projects.updateCheckout({ projectId, ...(path !== undefined && { path }) }),
   }
 }

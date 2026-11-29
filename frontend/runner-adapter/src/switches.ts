@@ -1,10 +1,11 @@
 import type { ForgeConnection, ForgeName } from "@novadeck/core/forges"
-import type { AgentConnection, AgentMode, Backend } from "@novadeck/core/port"
-import { createStore } from "@novadeck/core/store"
-import { newer, type RunnerSettingsState } from "@novadeck/protocol"
+import type { AgentConnection, AgentMode, Backend, NovaFetchState } from "@novadeck/core/port"
+import { createStore, type Store } from "@novadeck/core/store"
+import { newer, type AgentIntegration, type RunnerSettingsState } from "@novadeck/protocol"
 import type { Runner } from "@novadeck/runner-client"
 
 import type { RunnerBackendOptions } from "./backend"
+import { consume } from "./streams"
 
 // Harnesses and forges a newer Novadeck's runner integrates that this build doesn't know
 // aren't switched from here: they're left out of its lists, their settings kept on the runner.
@@ -29,12 +30,22 @@ const knownForges = <T extends { readonly forge: string }>(
 ): (T & { readonly forge: ForgeName })[] =>
   list.filter((each): each is T & { readonly forge: ForgeName } => each.forge !== newer)
 
+// Where the download of Nova stands, as this UI reads it: a state a newer runner
+// added, or none, reads as off.
+const knownFetch = (fetch: RunnerSettingsState["novaFetch"]): NovaFetchState => {
+  const states: readonly string[] = ["off", "downloading", "ready", "failed"]
+  return fetch && states.includes(fetch.state) ? (fetch as NovaFetchState) : { state: "off" }
+}
+
 // The switches in Preferences the runner keeps: whether it keeps transcripts, how long it lets
-// idle agents run, how agents work with each other, whether agents get worktrees, which agents it connects, and whether the person has seen the first-run choice. Each shows a change at once;
+// idle agents run, how agents work with each other, whether agents get worktrees, whether Murmur may run, whether main is kept current, which agents it connects, and whether the person has seen the first-run choice. Each shows a change at once;
 // one the runner doesn't take goes back to what it still does.
 
 type RunnerSwitchCalls = {
-  readonly agents: Pick<Runner["agents"], "set" | "list">
+  readonly agents: Pick<Runner["agents"], "set" | "list"> &
+    // Where the runner tells of each agent's connection as it changes (`agents.watch`).
+    Partial<Pick<Runner["agents"], "watch">>
+  readonly supports?: Runner["supports"]
   readonly settings: Pick<Runner["settings"], "set">
   // Not every runner has forges (see `RunnerApi`).
   readonly forges?: Pick<Runner["forges"], "set" | "list"> | undefined
@@ -54,6 +65,10 @@ export const runnerSwitches = (
     agentMode: howAgentsWork,
     shippingGate: gated,
     worktrees: allowed,
+    nova: novaOn,
+    novaFetch: piFetch,
+    murmur: murmurOn,
+    keepMain: keepOn,
   }: Pick<
     RunnerBackendOptions,
     | "transcripts"
@@ -66,6 +81,10 @@ export const runnerSwitches = (
     | "agentMode"
     | "shippingGate"
     | "worktrees"
+    | "nova"
+    | "novaFetch"
+    | "murmur"
+    | "keepMain"
   >,
   track: <T>(work: Promise<T>) => Promise<T>,
 ): Pick<
@@ -76,6 +95,9 @@ export const runnerSwitches = (
   | "agentMode"
   | "shippingGate"
   | "worktrees"
+  | "nova"
+  | "murmurSwitch"
+  | "keepMain"
   | "agents"
   | "forges"
 > & {
@@ -85,6 +107,17 @@ export const runnerSwitches = (
    * own until the runner's answer, as before.
    */
   readonly take: (settings: RunnerSettingsState) => void
+  /**
+   * Follows the agents' connections (`agents.watch`) where the runner tells of them, until
+   * `stopAgents`: a change outside Novadeck, or in another client, shows here.
+   */
+  readonly followAgents: () => void
+  readonly stopAgents: () => void
+  /**
+   * Where the download of Nova stands, as the runner tells it, which the tour's
+   * agent is; it follows the runner's settings whether or not the Experimental switch is on.
+   */
+  readonly novaDownload: Store<NovaFetchState>
 } => {
   const transcripts = createStore(kept ?? true)
   const hibernateAfter = createStore(hibernateAfterMinutes ?? null)
@@ -92,6 +125,10 @@ export const runnerSwitches = (
   const agentMode = createStore<AgentMode>(howAgentsWork ?? "herd")
   const shippingGate = createStore(gated ?? false)
   const worktrees = createStore(allowed ?? false)
+  const nova = createStore(novaOn ?? false)
+  const novaFetch = createStore(knownFetch(piFetch))
+  const murmurSwitch = createStore(murmurOn ?? false)
+  const keepMain = createStore(keepOn ?? true)
   const agents = createStore<readonly AgentConnection[]>(
     knownAgents(integrations ?? []).map((agent) => ({ ...knownLimit(agent), busy: false })),
   )
@@ -146,37 +183,56 @@ export const runnerSwitches = (
     next: (current: AgentConnection) => AgentConnection,
   ) => agents.update((list) => list.map((item) => (item.agent === agent ? next(item) : item)))
   const connectAgent = (agent: AgentConnection["agent"], connected: boolean): void => {
-    updateAgent(agent, ({ available, connected: was }) => ({
+    updateAgent(agent, ({ available, connected: was, lost }) => ({
       agent,
       available,
       connected: was,
       busy: true,
+      ...(lost ? { lost } : {}),
     }))
     void track(runner.agents.set(agent, connected)).then(
       (result) => updateAgent(agent, () => ({ ...knownLimit(result), agent, busy: false })),
       (error: unknown) =>
-        updateAgent(agent, ({ available, connected: was }) => ({
+        updateAgent(agent, ({ available, connected: was, lost }) => ({
           agent,
           available,
           connected: was,
           busy: false,
+          ...(lost ? { lost } : {}),
           error: error instanceof Error ? error.message : String(error),
         })),
     )
   }
+  const takeAgents = (list: readonly AgentIntegration[]): void => {
+    agents.update((current) =>
+      knownAgents(list).map((found) => {
+        const shown = current.find((item) => item.agent === found.agent)
+        // A change under way reports its own result.
+        return shown?.busy ? shown : { ...knownLimit(found), busy: false }
+      }),
+    )
+  }
   const refreshAgents = (options?: { readonly fresh?: boolean }): Promise<void> =>
     track(runner.agents.list(options?.fresh ? { fresh: true } : undefined)).then(
-      (list) => {
-        agents.update((current) =>
-          knownAgents(list).map((found) => {
-            const shown = current.find((item) => item.agent === found.agent)
-            // A change under way reports its own result.
-            return shown?.busy ? shown : { ...knownLimit(found), busy: false }
-          }),
-        )
-      },
+      takeAgents,
       () => {},
     )
+  let agentsStream: AsyncIterableIterator<AgentIntegration[]> | undefined
+  const followAgents = (): void => {
+    if (agentsStream || typeof runner.supports !== "function" || !runner.supports("agents.watch"))
+      return
+    const changes = runner.agents.watch?.()
+    if (!changes) return
+    agentsStream = changes
+    void consume(changes, (list) => {
+      if (agentsStream === changes) takeAgents(list)
+    })
+  }
+  const stopAgents = (): void => {
+    const ended = agentsStream
+    agentsStream = undefined
+    void ended?.return?.()?.catch(() => {})
+  }
   // Switches changed here whose answer hasn't come: what another client says of them waits.
   const pending = new Set<string>()
   const pendingWhile = <T>(name: string, work: Promise<T>): Promise<T> => {
@@ -203,11 +259,19 @@ export const runnerSwitches = (
     takes("agentMode", howAgentsWork, agentMode, settings.agentMode)
     takes("shippingGate", gated, shippingGate, settings.shippingGate)
     takes("worktrees", allowed, worktrees, settings.worktrees)
+    takes("nova", novaOn, nova, settings.nova === true)
+    // Where its download stands is the runner's alone to tell, whatever this client switched.
+    novaFetch.update(() => knownFetch(settings.novaFetch))
+    takes("murmur", murmurOn, murmurSwitch, settings.murmur === true)
+    takes("keepMain", keepOn, keepMain, settings.keepMain !== false)
     // Welcomed on another device: the first-run choice is made.
     if (welcomed !== undefined && settings.welcomed) welcome.update(() => false)
   }
   return {
     take,
+    followAgents,
+    stopAgents,
+    novaDownload: novaFetch,
     ...(kept !== undefined
       ? {
           transcripts: {
@@ -298,6 +362,52 @@ export const runnerSwitches = (
               void track(
                 pendingWhile("worktrees", runner.settings.set({ worktrees: enabled })),
               ).catch(() => worktrees.update(() => before))
+            },
+          },
+        }
+      : {}),
+    ...(novaOn !== undefined
+      ? {
+          nova: {
+            enabled: nova,
+            fetch: novaFetch,
+            set: (enabled) => {
+              const before = nova.getSnapshot()
+              nova.update(() => enabled)
+              // Unsaved, the switch shows what the runner still does.
+              void track(pendingWhile("nova", runner.settings.set({ nova: enabled }))).catch(() =>
+                nova.update(() => before),
+              )
+            },
+          },
+        }
+      : {}),
+    ...(keepOn !== undefined
+      ? {
+          keepMain: {
+            enabled: keepMain,
+            set: (enabled) => {
+              const before = keepMain.getSnapshot()
+              keepMain.update(() => enabled)
+              // Unsaved, the switch shows what the runner still does.
+              void track(
+                pendingWhile("keepMain", runner.settings.set({ keepMain: enabled })),
+              ).catch(() => keepMain.update(() => before))
+            },
+          },
+        }
+      : {}),
+    ...(murmurOn !== undefined
+      ? {
+          murmurSwitch: {
+            enabled: murmurSwitch,
+            set: (enabled) => {
+              const before = murmurSwitch.getSnapshot()
+              murmurSwitch.update(() => enabled)
+              // Unsaved, the switch shows what the runner still does.
+              void track(pendingWhile("murmur", runner.settings.set({ murmur: enabled }))).catch(
+                () => murmurSwitch.update(() => before),
+              )
             },
           },
         }

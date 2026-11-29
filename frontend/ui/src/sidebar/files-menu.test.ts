@@ -1,4 +1,4 @@
-import type { FilesProject } from "@novadeck/core/files"
+import type { FilesProject, RepoSync } from "@novadeck/core/files"
 import type { ContextMenuAction, ContextMenuItem } from "@novadeck/toolkit/ContextMenu"
 import type { ReactElement } from "react"
 
@@ -76,6 +76,76 @@ describe("the Files panel's menu", () => {
       expect(copied(rowAt("src/cart"), "/home/me/shop")).toEqual({
         "copy-path": "/home/me/shop/src/cart",
         "copy-relative-path": "src/cart",
+      })
+    })
+
+    context("that is a git repository with a card to show", () => {
+      const repo = (parts: Partial<RepoSync> = {}): RepoSync => ({
+        path: "src/cart",
+        name: "cart",
+        branch: "main",
+        behind: null,
+        ahead: 0,
+        landing: null,
+        moved: 0,
+        head: "h1",
+        ...parts,
+      })
+      const behind = { remote: "origin/main", count: 2, why: null, merges: [] }
+      const commit = { subject: "Tidy", pr: null, commit: "f1f1f1f1", own: false, latest: false }
+      const outgoing = { commits: [commit], count: 1, command: "git push origin main" }
+      const menuWith = (
+        row: FilesRow,
+        known: RepoSync,
+        onSync: (repo: RepoSync, kind: string) => void = ignore,
+      ) =>
+        filesMenu({
+          row,
+          directory: "~/p",
+          platform: "other",
+          onCopy: ignore,
+          onRefresh: ignore,
+          onOpenFolder: ignore,
+          repo: known,
+          onSync,
+        })
+
+      it("offers the card beside the pane, first, and opens it on the repository, by its kind", () => {
+        const opened: string[] = []
+        const items = menuWith(rowAt("src/cart"), repo({ behind }), (each, kind) =>
+          opened.push(`${each.path} ${kind}`),
+        )
+        expect(labels(items).slice(0, 3)).toEqual([
+          "Open in the pane",
+          "See what is behind",
+          "Copy Path",
+        ])
+        expect(action(items, "copy-path").separated).toBe(true)
+        action(items, "sync-behind").onSelect()
+        expect(opened).toEqual(["src/cart behind"])
+      })
+
+      it("names the card as what it is about", () => {
+        const landing = {
+          from: "a",
+          to: "b",
+          at: 0,
+          commits: 1,
+          merges: [],
+          files: [],
+          filesTotal: 0,
+          dependencies: null,
+          dependenciesLatest: false,
+        }
+        const named = (known: RepoSync) => labels(menuWith(rowAt("src/cart"), known))[1]
+        expect(named(repo({ landing }))).toBe("See what came in")
+        expect(named(repo({ outgoing }))).toBe("See what isn't on origin")
+        expect(named(repo({ behind, outgoing }))).toBe("See what is behind and to push")
+      })
+
+      it("offers no card where the repository has nothing to show", () => {
+        const values = menuWith(rowAt("src/cart"), repo()).map((item) => item.value)
+        expect(values.filter((value) => value.startsWith("sync-"))).toEqual([])
       })
     })
   })

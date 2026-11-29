@@ -48,6 +48,16 @@
 .sidebar-panel .sidebar-scroll > .contents > * {
   width: min(100cqw, 100%);
 }
+/* A nested team's row steps in (the toolkit's team-rows.css), and is narrower by as much, so it
+   ends where the others do. */
+.sidebar-panel .sidebar-scroll > [data-team-level="2"],
+.sidebar-panel .sidebar-scroll > .contents > [data-team-level="2"] {
+  width: calc(min(100cqw, 100%) - var(--tab-team-step, 6px));
+}
+.sidebar-panel .sidebar-scroll > [data-team-level="3"],
+.sidebar-panel .sidebar-scroll > .contents > [data-team-level="3"] {
+  width: calc(min(100cqw, 100%) - 2 * var(--tab-team-step, 6px));
+}
 
 /* It stays on one line beside the title, however many actions share the header, and where
    they leave too little room, as the Inbox's pill of held rows beside "12 waiting" at the
@@ -102,34 +112,61 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.session-running::before {
-  content: "·";
-  margin-right: calc(var(--spacing) * 1.5);
-  color: var(--item-detail-fg, var(--color-muted));
-  opacity: 0.5;
-}
 /* A session's mark, `.session-status` in the badge slot right after its name: the project
    rows' glyph (project-status.css), the parent carrying data-project-status, here on the
    name's 18px line rather than the rows' 20px so it sits level with the name. */
 .session-status > .project-status-mark {
   line-height: 18px;
 }
-/* A session row's actions, `.session-action` (an `.icon-button.small.dim.quiet`): Rename
-   and Delete, `.session-action-revealed`, show under the pointer or with keyboard focus;
-   Save and Cancel stay while it is renamed (`.editing`, its `.session-rename-input`). */
+/* A session row's detail line is a tab's (tabs.css): a glyph's slot, then in the program font
+   its `.session-state`, the most pressing of what its terminals show (what needs the person,
+   else how many run, else how many there are), and at its end, where a tab holds its @handle, the
+   `.session-when` it was last open ("now" for the open one). Its actions, in a
+   `.session-slot`, are `.session-action`s (an `.icon-button.small.dim.quiet`): Rename and
+   Delete come in over the time under the pointer or with keyboard focus, as a tab's Hide and
+   Rename do over its handle, and the time gives way (the toolkit's sidebar-item.css: the
+   slot is a `.sidebar-item-slot`, the time a `.sidebar-item-end`); Save and Cancel stay while
+   it is renamed (`.editing`, its `.session-rename-input`). At rest the time reaches into the
+   room the line keeps for them, to stand where they will. */
+.sessions-panel-entry .sidebar-item-detail {
+  font-family: var(--tab-process-font, var(--font-glyphs));
+}
+.session-glyph::before {
+  content: "\00a0";
+}
+.session-when {
+  margin-left: auto;
+  color: var(--tab-age-fg, var(--color-muted));
+}
+.sessions-panel-entry .sidebar-item-actions {
+  pointer-events: none;
+}
+.sessions-panel-entry .session-slot > * {
+  pointer-events: auto;
+}
+/* "Move here" says what a click on the row does, and lets the click through to it. */
+.sessions-panel-entry .session-slot > .session-move-here {
+  pointer-events: none;
+}
 .icon-button.session-action:focus-visible {
   outline-offset: -2px;
 }
-.icon-button.session-action-revealed {
-  transition: opacity var(--motion-feedback) var(--ease-interface);
-}
 @media (hover: hover) {
-  .sessions-panel-entry:not(:hover, :has(:focus-visible), .editing)
-    .icon-button.session-action-revealed {
-    opacity: 0;
+  /* At least the actions' width, as a tab's handle keeps its slot, so the words never run
+     into the room they come into, however short the age or with none. */
+  .sessions-panel-entry:has(.sidebar-item-actions) .session-when {
+    display: inline-flex;
+    justify-content: flex-end;
+    min-width: var(--_sidebar-actions-space, 52px);
+    margin-right: calc(0px - var(--_sidebar-actions-space, 52px));
   }
-  .sessions-panel-entry:hover .session-action-revealed {
-    transition-delay: 60ms;
+}
+
+/* Without a pointer that hovers, the actions stand at the line's end at rest, and the age gives
+   way to them, so the line keeps its words whole. */
+@media (hover: none) {
+  .sessions-panel-entry:has(.sidebar-item-actions) .session-when {
+    display: none;
   }
 }
 
@@ -137,7 +174,7 @@
    `.session-move-strip` above the list says which, with its Cancel; each row and the new
    session's button is a place to put it (data-move-target="yes"), the open session where it
    is now is dimmed ("here").
-   A row's `.session-move-here` takes its actions' place under the pointer. */
+   A row's `.session-move-here` comes into its actions' place under the pointer. */
 .session-move-strip {
   padding: 4px 4px 4px 10px;
   border: var(--border-width) dashed var(--color-line-strong);
@@ -163,12 +200,6 @@
   color: var(--color-ink);
   font-size: var(--text-caption);
   white-space: nowrap;
-  transition: opacity var(--motion-feedback) var(--ease-interface);
-}
-@media (hover: hover) {
-  .sessions-panel-entry:not(:hover, :has(:focus-visible)) .session-move-here {
-    opacity: 0;
-  }
 }
 
 /* The dot on the Terminals panel's Sessions choice (TerminalsViewSwitch) while another session
