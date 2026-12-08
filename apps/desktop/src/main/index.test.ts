@@ -74,10 +74,9 @@ describe("the compiled desktop app", () => {
       // Its connections are dropped as the system wakes, and each pings the runner.
       expect(main).toMatch(/powerMonitor\.on\("resume", \(\) => linked\.reconnect\(\)\)/u)
       expect(main).toContain("handshakeTimeout")
-      // `ws` loads from the packaged app's own node_modules, as a dependency: bundled, its
-      // optional native helpers would be empty stand-ins that break masking a large frame,
-      // on an Electron whose Node has no masking of its own.
-      expect(main).toMatch(/import \{[^}]*WebSocket[^}]*\} from "ws"/u)
+      // `ws` is bundled with its optional native helpers turned off, as for every socket the
+      // app dials (bundled-ws.test.ts), so masking a large frame needs no stand-in.
+      expect(main).not.toMatch(/from "ws"/u)
       expect(main).not.toContain("viteOptionalPeerDep_bufferutil")
       // The runner's token is added to each handshake in the main process; the preload
       // hears only that the runner is remote.

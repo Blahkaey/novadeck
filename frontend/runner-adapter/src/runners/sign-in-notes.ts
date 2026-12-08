@@ -43,6 +43,9 @@ export type SignInNotes = {
   // Whether an Inbox entry is one of these notes.
   readonly owns: (id: string) => boolean
   readonly read: (ids: readonly string[]) => void
+  // Clearing the Inbox: each unread one is read on its machine, as reading it would, and every
+  // one shown leaves the list while this frontend runs.
+  readonly clear: () => void
   readonly close: () => void
 }
 
@@ -88,6 +91,8 @@ export const signInNotes = (options: SignInNotesOptions): SignInNotes => {
   // history.
   const readHere = new Set<string>()
   const readSince = new Set<string>()
+  // Cleared from the Inbox here: never shown again while this runs, read or not.
+  const cleared = new Set<string>()
   const listeners = new Set<() => void>()
   let entries: readonly InboxEntry[] = []
   let on = false
@@ -113,6 +118,7 @@ export const signInNotes = (options: SignInNotesOptions): SignInNotes => {
       items
         .filter((item) => !(me?.machine === machine && me.device === item.device.id))
         .filter((item) => !item.read || readSince.has(noteId(machine, item.id)))
+        .filter((item) => !cleared.has(noteId(machine, item.id)))
         .map((item) =>
           signInNote(
             machine,
@@ -199,6 +205,33 @@ export const signInNotes = (options: SignInNotesOptions): SignInNotes => {
     reconcile()
   }
 
+  const read = (ids: readonly string[]): void => {
+    const by = new Map<string, string[]>()
+    for (const id of ids) {
+      const parts = partsOf(id)
+      if (!parts || readHere.has(id)) continue
+      readHere.add(id)
+      readSince.add(id)
+      by.set(parts.machine, [...(by.get(parts.machine) ?? []), parts.id])
+    }
+    if (by.size === 0) return
+    publish()
+    // Not read there (not reached now, or it didn't take it): it shows unread again, to read
+    // once more.
+    const unread = (machine: string, raw: readonly string[]): void => {
+      for (const id of raw) {
+        readHere.delete(noteId(machine, id))
+        readSince.delete(noteId(machine, id))
+      }
+      publish()
+    }
+    for (const [machine, raw] of by) {
+      const runner = runnerOf(machine)
+      if (!runner) unread(machine, raw)
+      else void runner.devices.readSignIns(raw).catch(() => unread(machine, raw))
+    }
+  }
+
   return {
     entries: {
       getSnapshot: () => entries,
@@ -214,31 +247,13 @@ export const signInNotes = (options: SignInNotesOptions): SignInNotes => {
       else stop()
     },
     owns: (id) => partsOf(id) !== undefined,
-    read: (ids) => {
-      const by = new Map<string, string[]>()
-      for (const id of ids) {
-        const parts = partsOf(id)
-        if (!parts || readHere.has(id)) continue
-        readHere.add(id)
-        readSince.add(id)
-        by.set(parts.machine, [...(by.get(parts.machine) ?? []), parts.id])
-      }
-      if (by.size === 0) return
+    read,
+    clear: () => {
+      const shown = entries
+      if (shown.length === 0) return
+      for (const { id } of shown) cleared.add(id)
+      read(shown.filter((entry) => !entry.seen).map((entry) => entry.id))
       publish()
-      // Not read there (not reached now, or it didn't take it): it shows unread again, to read
-      // once more.
-      const unread = (machine: string, raw: readonly string[]): void => {
-        for (const id of raw) {
-          readHere.delete(noteId(machine, id))
-          readSince.delete(noteId(machine, id))
-        }
-        publish()
-      }
-      for (const [machine, raw] of by) {
-        const runner = runnerOf(machine)
-        if (!runner) unread(machine, raw)
-        else void runner.devices.readSignIns(raw).catch(() => unread(machine, raw))
-      }
     },
     close: () => {
       closed = true
@@ -290,5 +305,13 @@ export const withSignInNotes = (inbox: Inbox, notes: SignInNotes): Inbox => {
       const theirs = ids.filter((id) => !notes.owns(id))
       if (theirs.length > 0) inbox.read?.(theirs)
     },
+    // A note is an update, which Clear takes as it does the agents' (`clearable`); it offers
+    // Clear only where the Inbox can.
+    ...(inbox.clear && {
+      clear: () => {
+        notes.clear()
+        inbox.clear?.()
+      },
+    }),
   }
 }

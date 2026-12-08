@@ -3,7 +3,7 @@ import { ContextMenu, type ContextMenuAction } from "@novadeck/toolkit/ContextMe
 import { ChevronDown, Laptop, Plus, Server } from "lucide-react"
 
 import { shortcutBindings } from "../interaction/shortcuts"
-import { sidebarCreateClasses } from "../sidebar/SidebarPanel"
+import { sidebarCreateClasses } from "./SidebarPanel"
 
 // The machines a new terminal can open on, this one among them, by their runners' ids, where the
 // backend lists others: "+ Terminal" then gets a menu of them (machines.ts). `here` is this

@@ -426,7 +426,12 @@ const updates = updating({
   launch: launchFactsOf({
     firstRun,
     kept: copyFacts,
-    setup: agentSetup.setup,
+    // A remote runner tells the app nothing of agents (no `host.launch` is followed there), so
+    // the check waits for no answer: it says an agent ran where this copy kept that, else nothing.
+    setup: () =>
+      remote
+        ? Promise.resolve(copyFacts.read().agentStarted ? "started" : undefined)
+        : agentSetup.setup(),
     warn: warnings("updates"),
   }),
 })

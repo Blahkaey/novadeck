@@ -357,4 +357,41 @@ describe("the Inbox with sign-in notes", () => {
     expect(inbox.answer).toHaveBeenCalledWith("told-3", { kind: "update", action: "read" })
     notes.close()
   })
+
+  it("clears the notes with the agents' updates, reading the unread ones on their machine", async () => {
+    const here = feedRunner()
+    const notes = signInNotes({
+      machines: () => [own],
+      runnerOf: () => here.runner,
+      wordOf: (machine) => words[machine]!,
+    })
+    notes.follow(true)
+    const { inbox } = inboxOf([entry("told-1", 1000)])
+    const clear = vi.fn<() => void>()
+    const merged = withSignInNotes({ ...inbox, clear }, notes)
+    here.push([signIn("a", "Firefox on Linux", 2000), signIn("b", "Safari on iPhone", 3000)])
+    await settle()
+    // Firefox's is read already, and stays as history until the Inbox is cleared.
+    const firefox = notes.entries.getSnapshot().find((note) => note.at === 2000)!
+    notes.read([firefox.id])
+    here.readSignIns.mockClear()
+    merged.clear!()
+    expect(clear).toHaveBeenCalledOnce()
+    expect(here.readSignIns).toHaveBeenCalledExactlyOnceWith(["b"])
+    expect(merged.state.getSnapshot().items.map((each) => each.id)).toEqual(["told-1"])
+    // The machine telling them read again brings neither back.
+    here.push([
+      signIn("a", "Firefox on Linux", 2000, true),
+      signIn("b", "Safari on iPhone", 3000, true),
+    ])
+    await settle()
+    expect(notes.entries.getSnapshot()).toEqual([])
+    notes.close()
+  })
+
+  it("offers no Clear where the Inbox has none", () => {
+    const notes = signInNotes({ machines: () => [], runnerOf: () => undefined, wordOf: () => "" })
+    expect(withSignInNotes(inboxOf([]).inbox, notes)).not.toHaveProperty("clear")
+    notes.close()
+  })
 })
