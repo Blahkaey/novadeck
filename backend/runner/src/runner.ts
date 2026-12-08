@@ -12,7 +12,13 @@ import { TourError } from "@novadeck/tour-runner/errors"
 import { TourRecords } from "@novadeck/tour-runner/records"
 import type { TourAssets } from "@novadeck/tour-runner/seed"
 import { Tour } from "@novadeck/tour-runner/tour"
-import { createSessions, type Sessions, type Verdict } from "@novadeck/wire/server"
+import {
+  createSessions,
+  type Session,
+  type Sessions,
+  type Upgrade,
+  type Verdict,
+} from "@novadeck/wire/server"
 import { ORPCError } from "@orpc/server"
 
 import { git } from "./checkouts/git.js"
@@ -25,13 +31,24 @@ import { repositoriesOf } from "./forges/repositories.js"
 import { Forges } from "./forges/service.js"
 import { Nova } from "./harnesses/nova.js"
 import { createHarnesses, type HarnessesOptions } from "./harnesses/service.js"
+import { Host, type HostOptions } from "./host.js"
+import { runnerIdentity } from "./identity.js"
+import { LinkDevices } from "./links/devices.js"
+import { Links, type LinksOptions } from "./links/links.js"
+import { LinkMessages } from "./links/messages.js"
+import { listenerHost, Listening } from "./listening/listening.js"
 import { logs } from "./log.js"
 import { Murmur } from "./murmur/service.js"
+import { pageIn } from "./page.js"
+import { permits } from "./permits.js"
 import { findProgram } from "./programs.js"
 import { apiError, createRouter } from "./router.js"
+import { takeRunnerLock, type RunnerLock } from "./runner-lock.js"
+import { systemShell, terminalShells } from "./shell/choices.js"
 import { codexConfig, installShellFiles } from "./shell/install.js"
 import { Shipping } from "./shipping/service.js"
 import { ActiveTerminals } from "./terminals/active.js"
+import { watchAgentRan } from "./terminals/agent-ran.js"
 import { ClientWindows } from "./terminals/client-windows.js"
 import { Terminals, type TerminalOptions } from "./terminals/index.js"
 import { createTranscriptSealer, transcriptsAvailable } from "./terminals/sealing.js"
@@ -42,8 +59,8 @@ import { Voice } from "./voice/service.js"
 import { Works } from "./works/works.js"
 import { FileImports } from "./workspaces/file-imports.js"
 import { Notes } from "./workspaces/notes.js"
+import { keptPreferences } from "./workspaces/preferences.js"
 import { Projects } from "./workspaces/projects.js"
-import { effectiveAgentMode } from "./workspaces/settings.js"
 import {
   EarlierWorkspaceError,
   setAsideWorkspace,
@@ -63,10 +80,35 @@ const log = logs.for("runner")
 // The owner `RunnerOptions.working`'s watch of the terminals is under: no client's session,
 // so none releases it; it ends as the runner closes.
 const workingWatcher = "runner:working"
+// The owner of `RunnerOptions.agentRan`'s watch, likewise; it ends once an agent has run.
+const agentRanWatcher = "runner:agent-ran"
 
 export type RunnerOptions = {
   /** SQLite file for project and session metadata; in memory when omitted. */
   database?: string
+  /**
+   * The name the runner's handshake gives clients, as `NOVADECK_RUNNER_NAME` sets it; its
+   * machine's (the host name) when omitted. Made one line of at most 64 characters.
+   */
+  name?: string
+  /**
+   * Where other runners reach this one, as `NOVADECK_PUBLIC_URL` sets it: an invite to link
+   * names it. Without it the runner can join others but makes no invite.
+   */
+  publicUrl?: string
+  /** How linked runners are dialled, for tests: the sockets' own host lookup. */
+  linkSocket?: LinksOptions["socket"]
+  /**
+   * The listener phones and browsers reach this runner on, as the standalone server's, and
+   * whether it has a page to serve there (`devices.door`); none for the desktop app's runner.
+   */
+  listener?: { readonly pageBuilt: () => boolean }
+  /**
+   * A desktop app's listener for other devices, off until the person turns it on in Preferences
+   * > Machines (`listener.set`), with its page the web build in `web`. None for a server, whose
+   * listener is set where it runs (`listener`, `publicUrl`).
+   */
+  listen?: { readonly web?: string | undefined }
   /**
    * The 32-byte key saved transcripts are encrypted with, or null where none can be kept
    * safe, as the desktop app's main process unwraps it from the system's keychain and a
@@ -143,6 +185,44 @@ export type RunnerOptions = {
    * one is.
    */
   working?: (working: boolean) => void
+  /**
+   * Told once, after the start's look at the person's login environment, whether any agent
+   * Novadeck supports is installed here (`Harnesses.anyInstalled`). The desktop app says it
+   * in its launch's update check.
+   */
+  agentsFound?: (found: boolean) => void
+  /**
+   * Told once an agent has run in one of its terminals, other than the tour's
+   * (`watchAgentRan`): at once where a terminal kept from before, or one in History, had one.
+   * The desktop app keeps it, for its launch's update check.
+   */
+  agentRan?: () => void
+  /**
+   * Its build's version, which its `runner.json` names, as the desktop app's version or the
+   * server's `NOVADECK_VERSION`; none in a build without one, as a test's or a dev run's.
+   */
+  version?: string
+  /**
+   * How long a runner over a `database` file waits for another that holds its folder to let go
+   * (`takeRunnerLock`), in ms; 10 s by default.
+   */
+  lockWaitMs?: number
+  /**
+   * What the app that started the runner hands it over the wire (`host.*`): the transcript key
+   * and the runner's end. Without them a runner keeps its own key and its end is its system's.
+   */
+  host?: HostOptions
+}
+
+// Whom a session is, for its log lines: the device's id, the linked runner's, or neither for
+// the owner; never a credential.
+const principalData = (session: Session) => {
+  const principal = session.principal
+  return {
+    device: session.device?.id ?? null,
+    ...(principal !== undefined && "link" in principal && { link: principal.link.runnerId }),
+    ...(principal !== undefined && "invite" in principal && { invite: principal.invite.id }),
+  }
 }
 
 export type Runner = {
@@ -153,11 +233,32 @@ export type Runner = {
    */
   readonly sessions: Sessions
   /**
-   * What a handshake's token proves of one of the runner's devices (`Devices.verify`), or
-   * `undefined` for a token that isn't a device's credential, for a transport to check
-   * beside the owner's token.
+   * What a handshake proves of one of the runner's devices (`Devices.verify`): by its token (a
+   * credential or a ticket) or a page's cookie, from the browser origin its upgrade came from,
+   * or `undefined` for nothing that is a device's, for a transport to check beside the owner's
+   * token.
    */
-  device(token: string | undefined): Verdict | undefined
+  device(token: string | undefined, upgrade?: Partial<Upgrade>): Verdict | undefined
+  /**
+   * Signing a page in and out on the listener (`POST /sign-in`, `/sign-out`), by the cookie it
+   * is then proved by: `Devices`' part of it.
+   */
+  readonly account: Pick<Devices, "signIn" | "signOut" | "cookie" | "clearCookie" | "signsIn">
+  /**
+   * Whether a browser page at `origin` may connect: the runner's own page, or one of its
+   * devices' (`Devices.allows`), for a transport to let in beside the origins it is told of.
+   */
+  allows(origin: string): boolean
+  /**
+   * Whether the person's Experimental Machines switch is on here, read now: the runner's own
+   * page is served, and a phone or browser signs in, only while it is.
+   */
+  machines(): boolean
+  /**
+   * The runners this one is linked to: what a token on the link path proves (`verify`), and
+   * whom a dialler that proved itself there is (`arrived`), for the listener to hand over.
+   */
+  readonly links: Pick<Links, "verify" | "arrived">
   /** The largest initial snapshot, which transports allow for in their send buffers. */
   readonly snapshotBytes: number
   /** Saves every terminal's restore state now, as when the system is shutting down. */
@@ -167,6 +268,13 @@ export type Runner = {
    * every shell and closes the metadata store.
    */
   close(): Promise<void>
+  /**
+   * The id its handshake names it by (`runnerIdentity`), kept with its workspace; null for one
+   * that refuses every client.
+   */
+  readonly id: string | null
+  /** Told the port its listener took, which its `runner.json` then names (`runner-lock.ts`). */
+  listening(port: number): void
 }
 
 /**
@@ -481,16 +589,16 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
   const shippingTerminals = (): Terminals => terminals
   // The ticket the runner's Novas share (`NovaTickets`), the tour's too, for the runner's life.
   const novaTickets = new NovaTickets()
-  // Nova (Experimental), fetched into the data folder beside the shell files: its
-  // launcher asks for it, and its switch, read live, starts its fetch, here as the runner starts.
-  // Only with the shell files, which hold its launcher.
+  // Nova, fetched into the data folder beside the shell files once something asks for it: its
+  // launcher, or the tour. It is on for everyone since it left Experimental (revision 33); only
+  // with the shell files, which hold its launcher.
   const nova =
     options.shell === undefined
       ? undefined
       : new Nova({
           data: dirname(options.shell),
-          enabled: () => store.settings.runner().nova === true,
-          // What `nova` in Novadeck's terminals reads to start it, kept while the switch is on.
+          enabled: () => true,
+          // What `nova` in Novadeck's terminals reads to start it.
           on: join(options.shell, "nova", "on"),
           // Every Nova runs on Nova's model service with the ticket the runner's Novas share.
           service: async (progress) => {
@@ -500,7 +608,7 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
             return undefined
           },
         })
-  nova?.switched()
+  void nova?.begin()
   // The person's notes on each project, kept in the store, which agents add to as they ask.
   const notes = new Notes(store)
   const terminals = new Terminals({
@@ -534,12 +642,18 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
     transcripts: store.settings.runner().transcripts,
     // Read each time idle agents are looked at, so a change in Preferences counts at once.
     hibernateAfterMinutes: () => store.settings.runner().hibernateAfterMinutes,
-    agentMode: () => effectiveAgentMode(store.settings.runner()),
+    agentMode: () => store.settings.runner().agentMode,
+    // Read as each terminal starts, so a pick in Preferences counts for the next one.
+    shellChoice: () => store.settings.runner().shell,
+    shellSearch: () => ({ env: agents.environment() }),
     projectFolder: (sessionId) => store.project(store.session(sessionId).projectId).cwd,
     // Agents message each other within a project, and their messages are kept with it.
     messages: store,
     inbox: store,
     projectOf: (sessionId) => store.session(sessionId).projectId,
+    // A terminal the runner makes for an agent with no client, guarded as a client's create is.
+    creatingIn: (sessionId, work) =>
+      projects.creatingIn(store.session(sessionId).projectId, sessionId, work),
     clients,
     items,
     // Without an engine nothing is described, so terminals have nothing to wait for.
@@ -564,6 +678,8 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
   const tour = new Tour({
     git,
     findProgram,
+    // A teammate still writing as the story ended: keeping waits for its files to go quiet.
+    settle: { quietMs: 8_000, mostMs: 60_000 },
     // Each run's lead, beside the database, so a lead resumed in a runner started again still
     // opens its teammates.
     ...(options.database !== undefined &&
@@ -574,10 +690,10 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
     ...(options.agents?.home !== undefined && { home: options.agents.home }),
     // Where the game's server command is looked for: the person's terminal's PATH.
     environment: () => agents.environment(),
-    // Nova, which the tour's agents run, once in place; refused while switched off.
+    // Nova, which the tour's agents run, once in place.
     ...(nova && { nova: () => nova.ready() }),
     // A new tour's ticket of Nova's model service for each run, which the runner's Novas then
-    // share: the runner never learns that a kept one is spent.
+    // share, whatever is kept: a run starts on a full ticket.
     service: () => novaTickets.service({ tour: true }),
     // Every project, those being removed too, whose removal the tour waits for.
     projects: {
@@ -742,6 +858,7 @@ const assemble = (store: WorkspaceStore, options: RunnerOptions, started: Starte
     shipping,
     nova,
     notes,
+    novaTickets,
     items,
     projects,
     works,
@@ -781,10 +898,22 @@ const refusingRunner = (): Runner => ({
     },
   }),
   // Its devices are in the workspace it can't open: only the owner is told why.
+  links: { verify: () => false, arrived: () => {} },
   device: () => undefined,
+  allows: () => false,
+  machines: () => false,
+  account: {
+    signIn: () => ({ refused: "off" }),
+    signOut: () => false,
+    cookie: () => "",
+    clearCookie: () => "",
+    signsIn: () => false,
+  },
   snapshotBytes: 0,
   persist: () => {},
   close: () => Promise.resolve(),
+  id: null,
+  listening: () => {},
 })
 
 /**
@@ -792,16 +921,61 @@ const refusingRunner = (): Runner => ({
  * database a newer runner wrote, it refuses every client instead (see `refusingRunner`).
  */
 export const createRunner = (options: RunnerOptions = {}): Runner => {
+  // A runner over a database file holds its folder, before it opens anything there.
+  const lock =
+    options.database === undefined || options.database === ":memory:"
+      ? undefined
+      : takeRunnerLock(dirname(options.database), {
+          ...(options.lockWaitMs !== undefined && { waitMs: options.lockWaitMs }),
+        })
+  let runner: Runner
   try {
-    return startRunner(options)
+    runner = startRunner(options)
   } catch (error) {
-    if (error instanceof WorkspaceTooNewError) {
-      log.error("workspace.too-new", "A newer Novadeck wrote the workspace database", {
+    if (!(error instanceof WorkspaceTooNewError)) {
+      lock?.release()
+      throw error
+    }
+    log.error("workspace.too-new", "A newer Novadeck wrote the workspace database", {
+      err: error,
+    })
+    runner = refusingRunner()
+  }
+  return lock === undefined ? runner : holding(runner, lock, options.version ?? null)
+}
+
+// `runner` as the holder of its folder's lock: its `runner.json` says who it is, and goes
+// with the lock once it has closed.
+const holding = (runner: Runner, lock: RunnerLock, version: string | null): Runner => {
+  // A file that can't be written (a full disk) leaves the runner running, unnamed there.
+  const announce = (port: number | null) => {
+    try {
+      lock.announce({
+        pid: process.pid,
+        port,
+        version,
+        revision: compatibility.revision,
+        id: runner.id,
+      })
+    } catch (error) {
+      log.warn("runner-file.failed", "Novadeck could not write the runner's file.", {
+        data: { folder: lock.folder },
         err: error,
       })
-      return refusingRunner()
     }
-    throw error
+  }
+  announce(null)
+  let closing: Promise<void> | undefined
+  return {
+    ...runner,
+    listening(port) {
+      runner.listening(port)
+      if (!closing) announce(port)
+    },
+    close() {
+      closing ??= runner.close().finally(() => lock.release())
+      return closing
+    },
   }
 }
 
@@ -829,7 +1003,15 @@ const logFailure = (path: readonly string[], error: unknown): void => {
     })
 }
 
-const startRunner = (options: RunnerOptions): Runner => {
+const startRunner = (options: RunnerOptions): Runner => serveWired(options, wire(options))
+
+/**
+ * The runner's parts (`wire`) served: its router, the sessions clients and linked runners
+ * call it through, its devices and its links. `createRunner` serves the parts it wires; the
+ * end-to-end deck serves its own, so two decks link as two runners do. Internal: not exported
+ * from the package.
+ */
+export const serveWired = (options: RunnerOptions, parts: ReturnType<typeof wire>): Runner => {
   const {
     store,
     shellFiles,
@@ -837,6 +1019,7 @@ const startRunner = (options: RunnerOptions): Runner => {
     terminals,
     shipping,
     nova,
+    novaTickets,
     items,
     agents,
     projects,
@@ -857,25 +1040,135 @@ const startRunner = (options: RunnerOptions): Runner => {
     activity,
     clients,
     seen,
-  } = wire(options)
+  } = parts
   const fileImports = new FileImports((projectId) => {
     projects.ensureNotRemoving(projectId)
     return store.project(projectId).cwd
   })
   let closing: Promise<void> | undefined
-  if (options.working)
-    watchWorking(terminals.watch(workingWatcher), options.working, (id) =>
-      terminals.scheduledUntil(id),
-    ).catch((error: unknown) =>
-      log.error("working.failed", "Novadeck stopped following whether agents work", {
-        err: error,
-      }),
-    )
-  const devices = new Devices(store.devices)
+  // What its host follows (`host.*`, and the callbacks below): whether agents work, whether
+  // any is installed and whether one ran, followed from the first to ask.
+  const host: Host = new Host({
+    ...options.host,
+    follow: () => {
+      watchWorking(
+        terminals.watch(workingWatcher),
+        (working) => {
+          host.workingChanged(working)
+          options.working?.(working)
+        },
+        (id) => terminals.scheduledUntil(id),
+      ).catch((error: unknown) =>
+        log.error("working.failed", "Novadeck stopped following whether agents work", {
+          err: error,
+        }),
+      )
+      agents.anyInstalled().then(
+        (found) => {
+          host.found(found)
+          options.agentsFound?.(found)
+        },
+        (error: unknown) =>
+          log.error(
+            "harnesses.found-failed",
+            "Novadeck could not tell whether agents are installed",
+            { err: error },
+          ),
+      )
+      watchAgentRan(
+        terminals.watch(agentRanWatcher),
+        () => {
+          host.ran()
+          options.agentRan?.()
+        },
+        {
+          skipped: (folder) => tour.inToursPlace(folder),
+          closedAgentFolders: () => store.closedAgentFolders(),
+        },
+      ).catch((error: unknown) =>
+        log.error("agent-ran.failed", "Novadeck stopped following whether an agent ran", {
+          err: error,
+        }),
+      )
+    },
+  })
+  // A runner an app started (`host`), or told by callback, follows from its start, so an agent
+  // that runs before the app's connection asks is counted; any other from the first to ask.
+  if (options.host || options.working || options.agentsFound || options.agentRan) host.follow()
+  // Signing in a phone or browser, and the runner's own page, wait for the person's
+  // Experimental Machines switch, a preference every frontend of theirs carries here (the UI's
+  // `machines`), read at each call.
+  const machinesOn = (): boolean => store.settings.preferences().values.machines === "true"
+  const identity = runnerIdentity(store.settings.runnerId(), options.name)
+  const preferences = keptPreferences(store.settings)
+  // A desktop app's listener for other devices: its address is the runner's public one while
+  // it listens, and its page is served then. It serves the runner once there is one (`served`).
+  let served: Runner | undefined
+  const listen = options.listen
+  const listening =
+    listen === undefined
+      ? undefined
+      : new Listening({
+          store: store.settings,
+          machines: machinesOn,
+          open: async (port) => {
+            const { openRunner } = await import("./server.js")
+            if (served === undefined) throw new Error("The runner isn't made yet.")
+            return openRunner(served, {
+              hostname: listenerHost,
+              port,
+              // Its own page and its devices' pages only.
+              origins: [],
+              ...(listen.web !== undefined && { web: listen.web }),
+            })
+          },
+        })
+  const listenerPage = { pageBuilt: () => pageIn(listen?.web) }
+  const address = listening ? () => listening.address() : options.publicUrl
+  const noAddress = listening
+    ? 'Turn on "Let other devices reach this computer" in Preferences > Machines.'
+    : undefined
+  const devices = new Devices(store.devices, {
+    publicUrl: address,
+    machines: machinesOn,
+    // Runners on one host share its cookies: each has its own.
+    cookie: `novadeck-device-${identity.id}`,
+    ...(listening !== undefined
+      ? { listener: () => (listening.on() ? listenerPage : undefined) }
+      : options.listener !== undefined && { listener: options.listener }),
+    ...(noAddress !== undefined && { noAddress }),
+  })
+  const links = new Links({
+    records: store.links,
+    self: identity,
+    ...(address !== undefined && { publicUrl: address }),
+    ...(noAddress !== undefined && { noAddress }),
+    ...(options.linkSocket !== undefined && { socket: options.linkSocket }),
+  })
+  // Messages between this runner's agents and linked runners', over the links.
+  const linkMessages = new LinkMessages({
+    links,
+    records: store.links,
+    messaging: terminals.messaging,
+    roster: (now) => terminals.peers.roster(now),
+    projects: () => store.projects().map(({ id, name }) => ({ id, name })),
+    self: identity.id,
+    door: () => devices.door(),
+  })
+  // The person's frontends as devices of linked runners, and the revokes that follow them.
+  const linkDevices = new LinkDevices({
+    links,
+    records: store.links,
+    devices,
+    deviceRecords: store.devices,
+    appId: () => store.settings.appId(),
+  })
   const sessions = createSessions({
     revision: compatibility.revision,
     oldestClient: compatibility.oldestClient,
+    server: identity,
     router: createRouter({
+      host,
       store,
       terminals,
       feedback: terminals.feedback,
@@ -893,12 +1186,21 @@ const startRunner = (options: RunnerOptions): Runner => {
       voice,
       murmur,
       transcriptsAvailable: () => transcriptsAvailable(sealer),
+      // Looked for each time they're asked, so a shell installed meanwhile is offered, on the
+      // person's login PATH, where the terminals look for the picked one too.
+      shells: () =>
+        terminalShells(
+          options.terminals?.shell ?? systemShell(),
+          (options.terminals?.shellSearch ?? (() => ({ env: agents.environment() })))(),
+        ),
       closing: () => closing !== undefined,
       settingsSaved: () => rootFolder.ensure(),
       // The shipping gate's switch: Claude's per-launch settings and Codex's plugin carry its
       // hooks, so they are written again, and a Codex copy that differs is installed again.
       shipping,
       ...(nova && { nova }),
+      // Whether the tour is worth offering: Nova's free model has money left for it.
+      freeModel: () => novaTickets.open(),
       shippingSwitched: () => {
         // Switched off, its open cards and permits end, and the terminals' summaries say so.
         shipping.switched()
@@ -916,19 +1218,28 @@ const startRunner = (options: RunnerOptions): Runner => {
       clients,
       seen,
       devices,
+      links,
+      linkMessages,
+      linkDevices,
+      preferences,
+      ...(listening !== undefined && { listening }),
     }),
+    // What each principal may call: the owner everything, a device all but adding one, a
+    // linked runner only what links call, once its hello passed, and an invite only pairing.
+    permits: (session, path) => permits(session, path, (greeting) => links.greetedOn(greeting)),
     error: apiError,
     failed: logFailure,
     // Each line names the device a session proved itself as, by its id: null for the owner.
     admit: (session) =>
       log.info("client.connected", "A client connected.", {
-        data: { session: session.id, device: session.device?.id ?? null },
+        data: { session: session.id, ...principalData(session) },
       }),
     // Whatever a client held through a session it lost or replaced: its shells keep running.
     closed: (session) => {
       log.info("client.closed", "A client's session ended.", {
-        data: { session: session.id, device: session.device?.id ?? null },
+        data: { session: session.id, ...principalData(session) },
       })
+      links.ended(session)
       activity.release(session.id)
       clients.release(session.id)
       seen.release(session.id)
@@ -950,15 +1261,37 @@ const startRunner = (options: RunnerOptions): Runner => {
     },
   })
   devices.serve(sessions)
-  return {
+  links.serve(sessions)
+  // The listener follows the person's Machines switch: it stops while that is off.
+  if (listening !== undefined)
+    preferences.onChange((key) => {
+      if (key === "machines") void listening.sync().catch(() => {})
+    })
+  served = {
     sessions,
-    device: (token) => devices.verify(token),
+    id: identity.id,
+    listening: () => {},
+    device: (token, upgrade) => devices.verify(token, upgrade),
+    account: devices,
+    allows: (origin) => devices.allows(origin),
+    machines: machinesOn,
+    links,
     snapshotBytes: options.terminals?.snapshotBytes ?? 32 * 1024 * 1024,
     persist: () => {
       if (!closing) terminals.persist()
     },
     close() {
       closing ??= (async () => {
+        // No other device comes in once the runner closes. A listener slow to close (a phone's
+        // request in flight) holds back no terminal's last save: it is waited for 2 s at most.
+        if (listening !== undefined)
+          await Promise.race([
+            listening.close(),
+            new Promise((resolve) => setTimeout(resolve, 2_000).unref()),
+          ])
+        linkMessages.close()
+        linkDevices.close()
+        links.close()
         // No new removal starts once the runner closes; one under way ends before the store.
         const tidying = worktrees.stop()
         try {
@@ -988,4 +1321,7 @@ const startRunner = (options: RunnerOptions): Runner => {
       return closing
     },
   }
+  // Listens where the person last set it, once there is a runner to serve.
+  if (listening !== undefined) void listening.sync().catch(() => {})
+  return served
 }

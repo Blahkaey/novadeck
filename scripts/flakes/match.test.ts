@@ -46,6 +46,8 @@ const fixtures: Record<string, string> = {
   "secrets-macos-hex-group-timeout": "Test (macOS)",
   "viewers-macos-diff-update-budget": "Test (macOS)",
   "relay-status-line-windows-no-output": "Test (Windows, 1/3)",
+  "viewers-windows-browser-session-connect": "Test (Windows, 1/3)",
+  "scripts-reach-escapes-git-grep-cold": "Test (macOS, 1/3)",
 }
 
 describe("the known-flake register", () => {
@@ -53,6 +55,24 @@ describe("the known-flake register", () => {
     // Each log matches its own flake and no other.
     it.each(Object.entries(fixtures))("knows %s by its log alone", (id, job) => {
       expect(judgeJob(register, job, fixture(id))).toEqual({ job, flakes: [id], unknown: [] })
+    })
+  })
+
+  context("when Vitest's summary lands between a FAIL line and its error", () => {
+    // Vitest writes its summary to stdout and the error to stderr, so CI's log can print any
+    // summary line first: the real log has its counts there; here its times come first too.
+    it("reads the error past each summary line", () => {
+      const job = "Test (macOS, 1/3)"
+      const lines = fixture("scripts-reach-escapes-git-grep-cold").split("\n")
+      const summary = lines.filter((line) => /(?:Start at|Duration|Isolate|at least ~)/.test(line))
+      const rest = lines.filter((line) => !summary.includes(line))
+      const at = rest.findIndex((line) => line.includes("FAIL"))
+      const early = [...rest.slice(0, at + 1), ...summary, ...rest.slice(at + 1)].join("\n")
+      expect(judgeJob(register, job, early)).toEqual({
+        job,
+        flakes: ["scripts-reach-escapes-git-grep-cold"],
+        unknown: [],
+      })
     })
   })
 
@@ -281,6 +301,31 @@ describe("the known-flake register", () => {
     })
   })
 
+  context("when a job's step ran out of its time", () => {
+    const log = (job: string) =>
+      `##[error]The action 'Run ${job}' has timed out after 22 minutes.\n##[error]The operation was canceled.`
+
+    it("says so, naming the step and its limit, and leaves it unexplained", () => {
+      expect(judgeJob(register, "Test (Windows, 2/3)", log("Test (Windows, 2/3)"))).toEqual({
+        job: "Test (Windows, 2/3)",
+        flakes: [],
+        unknown: [
+          'its step "Run Test (Windows, 2/3)" ran out of its 22 minutes with no test failing',
+        ],
+        outOfTime:
+          'its step "Run Test (Windows, 2/3)" ran out of its 22 minutes with no test failing',
+      })
+    })
+
+    it("leaves a job flake that matches the timeout first", () => {
+      expect(judgeJob(register, "Test (macOS, 2/3)", log("Test (macOS, 2/3)"))).toEqual({
+        job: "Test (macOS, 2/3)",
+        flakes: ["test-macos-job-timeout"],
+        unknown: [],
+      })
+    })
+  })
+
   context("when a run is judged", () => {
     const known = { job: "Test (macOS)", log: fixture("ui-agents-pinned-drag-top") }
 
@@ -346,6 +391,98 @@ describe("the known-flake register", () => {
       const verdict = judgeJob(register, "Test (macOS)", `${known}\n${line}\n`)
       expect(verdict.flakes).toEqual(["ui-agents-pinned-drag-top"])
       expect(verdict.unknown).toEqual([expect.stringContaining(named)])
+    })
+  })
+
+  context("when the viewers' browser session never connects on Windows", () => {
+    const job = "Test (Windows, 1/3)"
+    const log = fixture("viewers-windows-browser-session-connect")
+
+    it("takes the same error on Linux or macOS for no flake", () => {
+      for (const other of ["Test (Linux, 1/3)", "Test (macOS)"])
+        expect(judgeJob(register, other, log).flakes).toEqual([])
+    })
+
+    it("takes another project's session for no flake, as only the viewers' was seen", () => {
+      const other = log.replace("[browser (chromium)]", "[behaviour (chromium)]")
+      expect(judgeJob(register, job, other)).toEqual({
+        job,
+        flakes: [],
+        unknown: [expect.stringContaining("an error outside any test: Error: Failed to connect")],
+      })
+    })
+
+    it("leaves the job to be triaged where another error outside any test came with it", () => {
+      const lines = log.split("\n")
+      // The error's closing line, the run's separator, after the Unhandled Error's head.
+      const head = lines.findIndex((line) => line.includes(" Unhandled Error "))
+      const second = lines.findIndex((line, index) => index > head && /⎯{10,}/.test(line))
+      const other = [
+        ...lines.slice(0, second),
+        "2026-12-04T22:43:51.3000000Z @novadeck/viewers:test: ⎯⎯⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯⎯⎯⎯",
+        "2026-12-04T22:43:51.3100000Z @novadeck/viewers:test: TypeError: Cannot read properties of null",
+        ...lines.slice(second),
+      ].join("\n")
+      expect(judgeJob(register, job, other)).toEqual({
+        job,
+        flakes: ["viewers-windows-browser-session-connect"],
+        unknown: ["an error outside any test: TypeError: Cannot read properties of null"],
+      })
+    })
+
+    // The run's error list, with another error put after the viewers' own.
+    const withError = (head: string, error: string, said = "1 unhandled error") => {
+      const lines = log.replace("caught 1 unhandled error", `caught ${said}`).split("\n")
+      const own = lines.findIndex((line) => line.includes(" Unhandled Error "))
+      const end = lines.findIndex((line, index) => index > own && /⎯{10,}/.test(line))
+      return [
+        ...lines.slice(0, end),
+        `2026-12-04T22:43:51.3000000Z @novadeck/viewers:test: ⎯⎯⎯⎯⎯⎯ ${head} ⎯⎯⎯⎯⎯⎯⎯`,
+        `2026-12-04T22:43:51.3100000Z @novadeck/viewers:test: ${error}`,
+        ...lines.slice(end),
+      ].join("\n")
+    }
+
+    it.each(["Uncaught Exception", "Browser Error"])(
+      "leaves the job to be triaged where an error of another kind came with it: %s",
+      (head) => {
+        expect(
+          judgeJob(register, job, withError(head, "TypeError: x is null", "2 unhandled errors")),
+        ).toEqual({
+          job,
+          flakes: ["viewers-windows-browser-session-connect"],
+          unknown: ["an error outside any test: TypeError: x is null"],
+        })
+      },
+    )
+
+    it("leaves the job to be triaged where Vitest caught more errors than it lists", () => {
+      const more = log.replace("caught 1 unhandled error", "caught 2 unhandled errors")
+      expect(judgeJob(register, job, more).unknown).toEqual([
+        "an error outside any test: ⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯",
+        "an error outside any test: Vitest caught 2 unhandled errors during the test run.",
+      ])
+    })
+
+    it("leaves the job to be triaged where another task failed with nothing read, as Rust's tests", () => {
+      const both = log.replace(
+        "Failed:    @novadeck/viewers#test",
+        "Failed:    @novadeck/relay#test, @novadeck/viewers#test",
+      )
+      expect(judgeJob(register, job, both)).toEqual({
+        job,
+        flakes: ["viewers-windows-browser-session-connect"],
+        unknown: ["a failed task with no failure this can read: @novadeck/relay:test"],
+      })
+    })
+
+    it("knows it beside a test flake of the same job", () => {
+      const both = `${fixture("ui-process-windows-layout-settled")}\n${log}`
+      expect(judgeJob(register, job, both)).toEqual({
+        job,
+        flakes: ["viewers-windows-browser-session-connect", "ui-process-windows-layout-settled"],
+        unknown: [],
+      })
     })
   })
 

@@ -1,7 +1,13 @@
 import type { ForgeConnection, ForgeName } from "@novadeck/core/forges"
 import type { AgentConnection, AgentMode, Backend, NovaFetchState } from "@novadeck/core/port"
+import type { TerminalShell, TerminalShells } from "@novadeck/core/shells"
 import { createStore, type Store } from "@novadeck/core/store"
-import { newer, type AgentIntegration, type RunnerSettingsState } from "@novadeck/protocol"
+import {
+  defaultHibernateMinutes,
+  newer,
+  type AgentIntegration,
+  type RunnerSettingsState,
+} from "@novadeck/protocol"
 import type { Runner } from "@novadeck/runner-client"
 
 import type { RunnerBackendOptions } from "./backend"
@@ -61,14 +67,16 @@ export const runnerSwitches = (
     forges: forgeStates,
     welcomed,
     hibernateAfterMinutes,
-    agentModes: modesOffered,
     agentMode: howAgentsWork,
     shippingGate: gated,
     worktrees: allowed,
     nova: novaOn,
     novaFetch: piFetch,
+    tourHelp: helpOn,
     murmur: murmurOn,
     keepMain: keepOn,
+    shell: picked,
+    shells: installed,
   }: Pick<
     RunnerBackendOptions,
     | "transcripts"
@@ -77,27 +85,30 @@ export const runnerSwitches = (
     | "forges"
     | "welcomed"
     | "hibernateAfterMinutes"
-    | "agentModes"
     | "agentMode"
     | "shippingGate"
     | "worktrees"
     | "nova"
     | "novaFetch"
+    | "tourHelp"
     | "murmur"
     | "keepMain"
+    | "shell"
+    | "shells"
   >,
   track: <T>(work: Promise<T>) => Promise<T>,
 ): Pick<
   Backend,
   | "transcripts"
   | "hibernation"
-  | "agentModes"
   | "agentMode"
   | "shippingGate"
   | "worktrees"
   | "nova"
+  | "tourHelp"
   | "murmurSwitch"
   | "keepMain"
+  | "terminalShell"
   | "agents"
   | "forges"
 > & {
@@ -120,15 +131,18 @@ export const runnerSwitches = (
   readonly novaDownload: Store<NovaFetchState>
 } => {
   const transcripts = createStore(kept ?? true)
-  const hibernateAfter = createStore(hibernateAfterMinutes ?? null)
-  const agentModes = createStore(modesOffered ?? false)
+  // An older runner's off (null) shows as the default wait: there is no off to choose.
+  const hibernateAfter = createStore(hibernateAfterMinutes ?? defaultHibernateMinutes)
   const agentMode = createStore<AgentMode>(howAgentsWork ?? "herd")
   const shippingGate = createStore(gated ?? false)
   const worktrees = createStore(allowed ?? false)
   const nova = createStore(novaOn ?? false)
   const novaFetch = createStore(knownFetch(piFetch))
+  const tourHelp = createStore(helpOn ?? false)
   const murmurSwitch = createStore(murmurOn ?? false)
   const keepMain = createStore(keepOn ?? true)
+  const shell = createStore<TerminalShell>(picked ?? "system")
+  const shells = createStore<TerminalShells>(installed ?? { system: "", offered: [] })
   const agents = createStore<readonly AgentConnection[]>(
     knownAgents(integrations ?? []).map((agent) => ({ ...knownLimit(agent), busy: false })),
   )
@@ -253,17 +267,21 @@ export const runnerSwitches = (
       "hibernateAfterMinutes",
       hibernateAfterMinutes,
       hibernateAfter,
-      settings.hibernateAfterMinutes,
+      settings.hibernateAfterMinutes ?? defaultHibernateMinutes,
     )
-    takes("agentModes", modesOffered, agentModes, settings.agentModes)
     takes("agentMode", howAgentsWork, agentMode, settings.agentMode)
     takes("shippingGate", gated, shippingGate, settings.shippingGate)
     takes("worktrees", allowed, worktrees, settings.worktrees)
     takes("nova", novaOn, nova, settings.nova === true)
+    takes("tourHelp", helpOn, tourHelp, settings.tourHelp === true)
     // Where its download stands is the runner's alone to tell, whatever this client switched.
     novaFetch.update(() => knownFetch(settings.novaFetch))
     takes("murmur", murmurOn, murmurSwitch, settings.murmur === true)
     takes("keepMain", keepOn, keepMain, settings.keepMain !== false)
+    takes("shell", picked, shell, settings.shell ?? "system")
+    // Which shells are installed is the runner's alone to tell, whatever this client picked.
+    if (installed !== undefined && settings.shells !== undefined)
+      shells.update(() => settings.shells!)
     // Welcomed on another device: the first-run choice is made.
     if (welcomed !== undefined && settings.welcomed) welcome.update(() => false)
   }
@@ -302,21 +320,6 @@ export const runnerSwitches = (
                   runner.settings.set({ hibernateAfterMinutes: minutes }),
                 ),
               ).catch(() => hibernateAfter.update(() => before))
-            },
-          },
-        }
-      : {}),
-    ...(modesOffered !== undefined
-      ? {
-          agentModes: {
-            enabled: agentModes,
-            set: (enabled) => {
-              const before = agentModes.getSnapshot()
-              agentModes.update(() => enabled)
-              // Unsaved, the switch shows what the runner still does.
-              void track(
-                pendingWhile("agentModes", runner.settings.set({ agentModes: enabled })),
-              ).catch(() => agentModes.update(() => before))
             },
           },
         }
@@ -382,6 +385,21 @@ export const runnerSwitches = (
           },
         }
       : {}),
+    ...(helpOn !== undefined
+      ? {
+          tourHelp: {
+            enabled: tourHelp,
+            set: (enabled) => {
+              const before = tourHelp.getSnapshot()
+              tourHelp.update(() => enabled)
+              // Unsaved, the switch shows what the runner still does.
+              void track(
+                pendingWhile("tourHelp", runner.settings.set({ tourHelp: enabled })),
+              ).catch(() => tourHelp.update(() => before))
+            },
+          },
+        }
+      : {}),
     ...(keepOn !== undefined
       ? {
           keepMain: {
@@ -393,6 +411,22 @@ export const runnerSwitches = (
               void track(
                 pendingWhile("keepMain", runner.settings.set({ keepMain: enabled })),
               ).catch(() => keepMain.update(() => before))
+            },
+          },
+        }
+      : {}),
+    ...(picked !== undefined && installed !== undefined
+      ? {
+          terminalShell: {
+            shell,
+            shells,
+            set: (next) => {
+              const before = shell.getSnapshot()
+              shell.update(() => next)
+              // Unsaved, the choice shows what the runner still starts.
+              void track(pendingWhile("shell", runner.settings.set({ shell: next }))).catch(() =>
+                shell.update(() => before),
+              )
             },
           },
         }

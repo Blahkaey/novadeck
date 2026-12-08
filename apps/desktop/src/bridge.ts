@@ -5,8 +5,8 @@ export const databaseArgumentPrefix = "--novadeck-database="
 /** The relay agents start for Novadeck's MCP server and hooks, as the app ships it. */
 export const relayArgumentPrefix = "--novadeck-relay="
 /**
- * Where the tour's seed project and libraries are, as the app ships or finds them: JSON, the
- * folders `seed`, `phaser` and `three` (the runner's `TourAssets`).
+ * Where the tour's seed project and its library are, as the app ships or finds them: JSON, the
+ * folders `seed` and `three` (the runner's `TourAssets`).
  */
 export const tourArgumentPrefix = "--novadeck-tour="
 /** The manifest of the voice engine voice input installs: a file shipped with the app. */
@@ -17,6 +17,14 @@ export const voiceSourceArgumentPrefix = "--novadeck-voice-source="
 export const murmurEngineArgumentPrefix = "--novadeck-murmur-engine="
 /** Where the murmur engine's archive comes from: an https address ending in "/", or a folder. */
 export const murmurSourceArgumentPrefix = "--novadeck-murmur-source="
+/**
+ * The folder of the page the runner serves to other devices once the person lets them reach
+ * this computer: the web build the app ships (`webFolder`).
+ */
+export const webArgumentPrefix = "--novadeck-web="
+
+/** The app's version, which the runner's `runner.json` in the data folder names. */
+export const versionArgumentPrefix = "--novadeck-version="
 /** Given as `software` when the app saw no graphics hardware, so murmur can't run and voice input goes straight to its small model; absent otherwise. */
 export const graphicsArgumentPrefix = "--novadeck-graphics="
 
@@ -296,14 +304,13 @@ export const uiErrorChannel = "novadeck:ui-error"
 export const rendererPoolChannel = "novadeck:renderer-pool"
 
 /**
- * Messages from the main process to the runner's utility process: a client's port,
- * a save of every terminal before the system session ends, or the final close; and the
- * key saved transcripts are encrypted with, base64 or null where none can be kept safe,
- * sent here rather than in an argument or the environment, which other processes can read.
+ * Messages from the main process to the runner's utility process: a client's port (the main
+ * process's own first, over which it hands over the transcript key, ends the runner and follows
+ * whether its agents work: `host.*`), a save of every terminal before the system session ends,
+ * or the final close where that connection isn't up.
  */
 export type RunnerCommand =
   | { readonly type: "connect" }
-  | { readonly type: "transcriptKey"; readonly key: string | null }
   | { readonly type: "persist" }
   | { readonly type: "close" }
   // The main process is alive and answering; see ./runner/main-watch.ts.
@@ -313,12 +320,10 @@ export type RunnerCommand =
 export const mainBeatMs = 1_000
 
 /**
- * Messages from the runner's utility process to the main process: it is ready to serve, and
- * whether any agent is at work, each time that changes (see main/awake/keep-awake.ts).
+ * Messages from the runner's utility process to the main process: it is ready to serve. The
+ * rest it says over the main process's own connection (`host.*`, main/runner-host.ts).
  */
-export type RunnerReport =
-  | { readonly type: "ready" }
-  | { readonly type: "working"; readonly working: boolean }
+export type RunnerReport = { readonly type: "ready" }
 
 /**
  * Main-to-renderer report of what the app's other windows show, `{ elsewhere, voice }`, sent on
@@ -356,3 +361,27 @@ export const windowKeysChannel = "novadeck:window-keys"
 
 /** Given to the page's preload: the window's key, a UUID (see `DesktopApp.windowKey`). */
 export const windowKeyArgumentPrefix = "--novadeck-window-key="
+
+/**
+ * Renderer-to-main request for a port to another machine the app follows, `{ id, machine }`
+ * (the request's id and the machine's runner id); the answer arrives on the same channel with the
+ * id, as the runner's does. Main relays the port to the machine, adding the credential it keeps;
+ * see main/machines/.
+ */
+export const machinePortChannel = "novadeck:machine-port"
+
+/**
+ * Main-to-renderer report of why the app has no credential for each machine that lacks one (a
+ * `MachineAccess` by runner id), sent to every app window on each change. A page that starts
+ * listening asks for the current one on `machineAccessRequestChannel`.
+ */
+export const machineAccessChannel = "novadeck:machine-access"
+
+/** Renderer-to-main request to be told, on `machineAccessChannel`, of the current state. */
+export const machineAccessRequestChannel = "novadeck:machine-access-request"
+
+/**
+ * Renderer-to-main request (`invoke`) to sign in again on a machine, given its runner id; answers
+ * whether main got a credential there.
+ */
+export const machineSignInChannel = "novadeck:machine-sign-in"

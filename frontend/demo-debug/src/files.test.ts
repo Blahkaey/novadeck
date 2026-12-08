@@ -26,6 +26,7 @@ const context = (selected?: DemoActionContext["selected"]): DemoActionContext =>
   note: () => undefined,
   crash: () => undefined,
   failViewLoads: () => undefined,
+  missViewerFrame: () => undefined,
 })
 
 // The launch's file operations, which an action that boots again turns on or off.

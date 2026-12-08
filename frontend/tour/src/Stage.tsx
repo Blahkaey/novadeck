@@ -13,7 +13,14 @@ import {
 } from "react"
 import { createPortal } from "react-dom"
 
-import { firstTarget, outOfSight, targetElements, windowSelector, type TargetsOf } from "./anchors"
+import {
+  firstTarget,
+  inFullView,
+  outOfSight,
+  targetElements,
+  windowSelector,
+  type TargetsOf,
+} from "./anchors"
 import { captionDelayMs, hasPointed } from "./caption"
 import { placeBox, sameBox, type Box } from "./place"
 import { tourActs, type Coach, type TourAct } from "./steps"
@@ -34,6 +41,47 @@ const wipeMs = 1_300
 // and the result, as what the team made comes out. The acts between follow on with their
 // captions alone.
 const cuts: ReadonlySet<TourAct> = new Set<TourAct>([1, 4])
+// How long the stage holds a caption box (and Nyx's line) back once an act's wipe has gone, or
+// the tour's project is back on screen: a beat for the view to settle, so she never starts under
+// the wipe, or while the windows are still being drawn again.
+const settleMs = 500
+// How long, at most, it then waits on top for the page to draw smoothly again: coming back to the
+// tour's project draws every window anew, and a take started meanwhile loses its first words.
+const settleCapMs = 2_500
+// Two frames in a row this close together count as drawing smoothly.
+const smoothFrameMs = 34
+
+// Whether the view has settled: not while the tour is out of sight or an act's wipe is on, and
+// only a beat after either ends and the page draws smoothly again (or the longest wait has passed).
+const useSettled = (away: boolean, wiping: boolean): boolean => {
+  const [settled, setSettled] = useState(false)
+  if (settled && (away || wiping)) setSettled(false)
+  useEffect(() => {
+    if (away || wiping) return
+    const from = performance.now()
+    let frame = 0
+    let last = 0
+    let smooth = 0
+    const settle = (): void => {
+      cancelAnimationFrame(frame)
+      clearTimeout(cap)
+      setSettled(true)
+    }
+    const tick = (now: number): void => {
+      smooth = now - from >= settleMs && last > 0 && now - last <= smoothFrameMs ? smooth + 1 : 0
+      last = now
+      if (smooth >= 2) return settle()
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    const cap = setTimeout(settle, settleMs + settleCapMs)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(cap)
+    }
+  }, [away, wiping])
+  return settled
+}
 
 const boxOf = (element: Element | null): Box | null => {
   if (!element) return null
@@ -58,6 +106,9 @@ type Scene = {
   // The step's subject itself is drawn (the first of its click targets, or what it looks at
   // where it marks nothing to press), not only what opens it: its line may be said.
   readonly present: boolean
+  // All of the step's subject is in full view, whole and readable: the caption box's button, and
+  // the box itself, have nothing to bring.
+  readonly framed: boolean
 }
 
 const noScene: Scene = {
@@ -67,11 +118,13 @@ const noScene: Scene = {
   dialogs: [],
   lost: false,
   present: false,
+  framed: false,
 }
 
 const sameScene = (a: Scene, b: Scene): boolean =>
   a.lost === b.lost &&
   a.present === b.present &&
+  a.framed === b.framed &&
   sameBox(a.subject, b.subject) &&
   sameBox(a.area, b.area) &&
   sameBoxes(a.windows, b.windows) &&
@@ -326,6 +379,7 @@ const lookAt = (subject: HTMLElement | undefined): Scene => {
       .filter(drawn),
     lost: false,
     present: false,
+    framed: false,
   }
 }
 
@@ -355,11 +409,22 @@ const useMarks = (
     const looked = new Set<HTMLElement>()
     const clicked = new Set<HTMLElement>()
     const tick = (): void => {
-      const marks = marksOf(coach, {
+      const targets = {
         ...where,
         terminalId: coach?.terminalId ?? where.roles.lead ?? "",
         tab: coach?.tab,
-      })
+      }
+      const marks = marksOf(coach, targets)
+      const subject = coach?.click?.[0] ?? coach?.look
+      // Where the step's targets end in a sidebar panel's rail button, the box's button opens
+      // that panel (the driver's `show`): there is nothing more to bring once anything the
+      // panel holds is what's marked.
+      const rail =
+        coach?.click?.findIndex((each) => each === "inbox-button" || each === "files-button") ?? -1
+      const framed =
+        rail > 0
+          ? firstTarget(coach?.click?.slice(0, rail) ?? [], targets).index >= 0
+          : subject !== undefined && inFullView(subject, targets)
       remark(lookMark, looked, marks.look)
       remark(clickMark, clicked, marks.click)
       marked.current = { subject: marks.subject ? marks.click : [] }
@@ -367,6 +432,7 @@ const useMarks = (
         ...lookAt(marks.look[0] ?? marks.click[0]),
         lost: marks.lost,
         present: marks.subject || (coach?.click === undefined && marks.look.length > 0),
+        framed,
       }
       setRead((current) =>
         current.coach === coach && sameScene(current.scene, next)
@@ -529,6 +595,7 @@ export const TourStage = ({
   if (!sameBoxed(kept, boxed)) setKept(boxed)
   const slot = useFooterSlot(!away)
   const wiping = useWipe(act)
+  const settled = useSettled(away, wiping !== null)
   // She stops as the tour goes out of sight, and as it ends.
   useEffect(() => {
     if (away) tourVoice.stop()
@@ -557,7 +624,8 @@ export const TourStage = ({
     <div className="tour-print">
       {boxed && area && (
         <CaptionBox
-          key={boxed.said.line}
+          // One box per beat: its cue turning into its line keeps it, already shown.
+          key={boxed.coach.line}
           coach={boxed.coach}
           said={boxed.said}
           bring={bring}
@@ -567,6 +635,7 @@ export const TourStage = ({
           clear={clear}
           onShown={boxed.said.cue ? noCaption : onCaption}
           offers={!holding}
+          held={!settled}
           onShow={onShow}
         />
       )}
@@ -654,9 +723,9 @@ const footlessControls = (area: Box): readonly Box[] => [
 ]
 
 // The step's caption box: its line (or its cue) lettered in Nyx's box from the skits, a note
-// under it for a moment the person has to act on, and, where the step has something to bring
-// into view, a button that does; placed by its own size beside what it names.
-
+// under it for a moment the person has to act on, and, while what the step is about isn't in their
+// full view, a button that brings it (as a press anywhere on the box does then); placed by its own
+// size beside what it names.
 const CaptionBox = ({
   coach,
   said,
@@ -668,6 +737,7 @@ const CaptionBox = ({
   onShown,
   onShow,
   offers,
+  held,
 }: {
   readonly coach: Coach
   // What it says now: the coach's line and note, or its cue's.
@@ -683,6 +753,9 @@ const CaptionBox = ({
   readonly onShow: () => void
   // Whether its button may show: not on a box kept on screen past its own step.
   readonly offers: boolean
+  // Whether it waits on the view to settle (an act's wipe, the tour's project just back): it
+  // shows once it has, at once where its own moment has already come.
+  readonly held: boolean
 }): React.JSX.Element => {
   const box = useRef<HTMLElement>(null)
   // Shown a moment after what the step marks first shows on the page (a moment after it comes,
@@ -703,12 +776,14 @@ const CaptionBox = ({
   }, [scene.lost])
   // A cue shows where its button can bring its subject, too: what opens it may be nowhere drawn.
   const showing = pointedOnce || lostLong || (said.cue && bring)
-  const [shown, setShown] = useState(false)
+  const [due, setDue] = useState(false)
   useEffect(() => {
-    if (shown || !showing) return
-    const timer = setTimeout(() => setShown(true), captionDelayMs)
+    if (due || !showing) return
+    const timer = setTimeout(() => setDue(true), captionDelayMs)
     return () => clearTimeout(timer)
-  }, [showing, shown])
+  }, [showing, due])
+  const [shown, setShown] = useState(false)
+  if (due && !held && !shown) setShown(true)
   // Said once it shows, for the step's hold to count from.
   useEffect(() => {
     if (shown) onShown(said.line)
@@ -734,27 +809,35 @@ const CaptionBox = ({
     sized.observe(element)
     return () => sized.disconnect()
   }, [scene, area, clear, coach.overWindows, showing])
+  // Its button only while it has something to do: what the step brings isn't in full view yet,
+  // or what it's about went out of sight a while. Its coming is the moment to press it; the
+  // person there, it goes.
+  const offering = offers && ((bring && !scene.framed) || lostLong)
   // No box on screen while its step has nothing to point at.
   if (!showing) return <></>
   return (
+    // While it offers, a press anywhere on the box is a press on its button: "Go look." is what
+    // the person reaches for. The button stays the one to tab to, and its own press (a click, or
+    // a key on it) comes here as any press in the box does.
     <section
       ref={box}
       aria-label="Tour step"
       className="tour-caption"
       data-shown={shown || undefined}
+      data-offers={offering || undefined}
       style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}
+      onClick={offering ? onShow : undefined}
     >
       <div className="tour-caption-head">
         <div className="tour-caption-panel" data-tilt={tilt}>
           <p className="tour-caption-line">{said.line}</p>
         </div>
-        {offers && (bring || lostLong) && (
+        {offering && (
           <Tooltip content="Show me">
             <button
               type="button"
               aria-label="Show me"
               className="tour-button tour-button-go tour-show"
-              onClick={onShow}
             >
               <Eye aria-hidden="true" size={18} strokeWidth={2.25} />
             </button>

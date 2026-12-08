@@ -10,6 +10,8 @@ import type { CanvasHandle } from "../layouts/canvas/types"
 import { Focus } from "../layouts/focus/Focus"
 import { EmptyWorkspace } from "../shell/EmptyWorkspace"
 import { firstFlight, flies, flightAfter } from "../shell/shell-state"
+import type { ViewFlow } from "../terminals/FlowPulse"
+import { useFlows } from "../terminals/message-flows"
 import { useUiState, useWorkspaceServices, useWorkspaceState } from "./controller/context"
 import { Canvas, Grid, preloadViews } from "./deferred-views"
 import {
@@ -20,6 +22,7 @@ import {
   sameTarget,
   shallowEqual,
 } from "./selectors"
+import { useShownView } from "./shown-view"
 import { useFoldedOrder, useReorderTiles } from "./team-fold"
 import { renderTerminal } from "./WorkspaceTerminal"
 
@@ -27,6 +30,8 @@ const useLayoutHidden = (hidden: Record<string, boolean>, preview: string) =>
   useMemo(() => (preview ? { ...hidden, [preview]: false } : hidden), [hidden, preview])
 
 // The current session's view, remounted per session so each keeps its own view state.
+const noFlows: readonly ViewFlow[] = []
+
 export const WorkspaceStage = memo(
   ({ canvas }: { readonly canvas: RefObject<CanvasHandle | null> }): React.JSX.Element => {
     const { commands, backend } = useWorkspaceServices()
@@ -40,25 +45,33 @@ export const WorkspaceStage = memo(
       return () => clearTimeout(timer)
     }, [])
     const target = useWorkspaceState(currentTarget, sameTarget)
-    const { context, view, selected, terminals, listed, layout } = useWorkspaceState(
-      (workspace) => {
-        const state = currentState(workspace)
-        return {
-          context: currentContext(workspace),
-          view: state.view,
-          selected: state.selected,
-          terminals: tilesOf(state.roster),
-          // In the sidebar's order, which Grid and Canvas arrange their windows by.
-          listed: orderedTiles(state.roster),
-          layout: state.layout,
-        }
-      },
-      shallowEqual,
-    )
+    const view = useShownView()
+    const { context, selected, terminals, listed, layout } = useWorkspaceState((workspace) => {
+      const state = currentState(workspace)
+      return {
+        context: currentContext(workspace),
+        selected: state.selected,
+        terminals: tilesOf(state.roster),
+        // In the sidebar's order, which Grid and Canvas arrange their windows by.
+        listed: orderedTiles(state.roster),
+        layout: state.layout,
+      }
+    }, shallowEqual)
     // Every team, which Grid and Canvas draw whatever is selected, and the selected
     // terminal's, whose wire lights as the sidebar's rail does.
     const teams = useWorkspaceState(allTeams, sameTeams)
     const team = useWorkspaceState((workspace) => teamOf(workspace, selected), sameTeam)
+    // The messages flowing in this session now, which Grid and Canvas run between windows.
+    const arrivals = useFlows(view === "focus" ? undefined : backend.messages)
+    const flows = useMemo(() => {
+      const here = arrivals.flatMap((arrival) =>
+        arrival.to.projectId === target.projectId &&
+        arrival.to.workspaceSessionId === target.workspaceSessionId
+          ? [{ id: arrival.id, from: arrival.from, to: arrival.to.terminalId }]
+          : [],
+      )
+      return here.length ? here : noFlows
+    }, [arrivals, target])
     const { canvas: canvasLayout, hidden, spans } = layout
     const {
       zen,
@@ -150,6 +163,7 @@ export const WorkspaceStage = memo(
                   selected={selected}
                   team={team}
                   teams={teams}
+                  flows={flows}
                   onSelect={setSelected}
                   navigation={shellNavigation.count}
                   onReorder={reorderTiles}
@@ -176,6 +190,7 @@ export const WorkspaceStage = memo(
                   selected={selected}
                   team={team}
                   teams={teams}
+                  flows={flows}
                   keyboardFocusRequest={
                     canvasKeyboardFocus?.context === context && canvasKeyboardFocus.id === selected
                       ? canvasKeyboardFocus.request

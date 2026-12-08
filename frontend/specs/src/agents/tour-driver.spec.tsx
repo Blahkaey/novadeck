@@ -1,10 +1,11 @@
+import { onTestFinished } from "vitest"
 import { page, type Locator } from "vitest/browser"
 
 import { takeTourFromHelp } from "../support/help"
 import { findDialog, pressShortcut } from "../support/keyboard"
 import { switchProject, workspaceSwitcher } from "../support/sessions"
 import { closeConfirmation, confirmClose, tabAction } from "../support/terminals"
-import { coach, coachSays, consent, expectLookAt, windowNamed } from "../support/tour"
+import { closing, coach, coachSays, consent, expectLookAt, windowNamed } from "../support/tour"
 import {
   expectSelected,
   openWorkspace,
@@ -35,6 +36,11 @@ const startTour = async (address = offered): Promise<void> => {
 // after its caption has shown and been held.
 const leadNamed = { timeout: 10_000 }
 
+// The step the tour's run is at, as it keeps it through a reload (frontend/tour's `storageKey`).
+const keptStep = (): unknown =>
+  (JSON.parse(sessionStorage.getItem("novadeck.tour") ?? "null") as { stepId?: unknown } | null)
+    ?.stepId
+
 describe("The tour's driver", () => {
   it("points at the agent as it starts, and moves on once it has taken its brief", async () => {
     await startTour()
@@ -45,9 +51,26 @@ describe("The tour's driver", () => {
     // The agent describes itself as the tour's lead: its step is done, and holds until its
     // caption has been on screen 4 s, however soon the agent named itself.
     await expect.poll(terminalTabNames, leadNamed).toContain("Game lead")
-    // Its next step is the team's: the demo's lead opens none here, so nothing is marked yet and
-    // no caption shows, but the act has begun.
-    await expect.element(page.getByText(/^Act 2, Your call\./), leadNamed).toBeInTheDocument()
+    // Its next step, still the first act's, is its ask to run the game: the demo's lead makes none
+    // here, so no act begins and nothing is marked to press.
+    await expect.poll(keptStep, leadNamed).toBe("run")
+    expect(page.getByText(/^Act 2,/).query()).toBeNull()
+    expect(document.querySelectorAll("[data-tour-click]")).toHaveLength(0)
+  })
+
+  it("moves a held step on at its hold's end, even where the page's timers fire a moment early", async () => {
+    // As Windows' Chromium can: a timer's callback runs a millisecond or more before the clock
+    // reads the time it was set for. Only the long waits a hold ends by are moved.
+    const set = window.setTimeout
+    window.setTimeout = ((handler: TimerHandler, ms?: number, ...rest: unknown[]) =>
+      set(handler, ms !== undefined && ms > 1_000 ? ms - 5 : ms, ...rest)) as typeof setTimeout
+    onTestFinished(() => {
+      window.setTimeout = set
+    })
+    await startTour()
+    await coachSays("That's your agent. It does the work. I talk.")
+    await expect.poll(terminalTabNames, leadNamed).toContain("Game lead")
+    await expect.poll(keptStep, leadNamed).toBe("run")
   })
 
   it("says each line in Nyx's voice as its box shows, from the take's own file", async () => {
@@ -82,12 +105,13 @@ describe("The tour's driver", () => {
       await startTour()
       const line = "That's your agent. It does the work. I talk."
       await coachSays(line)
-      // The lead names itself and its step's hold passes: the story is at act 2, but she's still
-      // saying the first line, so its box stays. (The demo's lead names itself before the box
-      // shows, so act 2 comes 4 s after the box, well before the take's 6 s cap lets it go.)
-      await expect.element(page.getByText(/^Act 2, Your call\./), leadNamed).toBeInTheDocument()
+      // The lead names itself and its step's hold passes: the story is at the run step, but she's
+      // still saying the first line, so its box stays. (The demo's lead names itself before the
+      // box shows, so the run step comes 4 s after the box, well before the take's 6 s cap lets
+      // it go.)
+      await expect.poll(keptStep, leadNamed).toBe("run")
       expect(coach().query()?.textContent).toContain(line)
-      // Her take ends: the box goes with it, as act 2 marks nothing yet.
+      // Her take ends: the box goes with it, as the run step marks nothing yet.
       takes[0]!.dispatchEvent(new Event("ended"))
       await expect.element(coach()).not.toBeInTheDocument()
     } finally {
@@ -161,56 +185,70 @@ describe("The tour's driver", () => {
   })
 
   context("while the agent asks the person something of its own first", () => {
+    // How long the demo's agent holds its screen before answering it itself. Nyx's lines wait
+    // for the act's wipe (1.3 s) and a settled view (0.5 s, then up to 2.5 s for smooth frames),
+    // so the screen has to outlast that on a slow runner, or it's answered before she speaks.
+    const screenMs = 10_000
+
     it("says so, with its screen's own words, and goes on once it's answered", async () => {
-      await startTour(`${offered}&tourScreen=sign-in&tourScreenMs=1500`)
+      await startTour(`${offered}&tourScreen=sign-in&tourScreenMs=${screenMs}`)
       await coachSays("It wants an answer first. From you.")
       await coachSays("Answer it here, in its terminal")
-      await expect.poll(terminalTabNames, leadNamed).toContain("Game lead")
+      await expect
+        .poll(terminalTabNames, { timeout: screenMs + leadNamed.timeout })
+        .toContain("Game lead")
     })
 
     it("says it's the agent's own question, such as folder trust, to answer in its terminal", async () => {
-      await startTour(`${offered}&tourScreen=startup&tourScreenMs=1500`)
+      await startTour(`${offered}&tourScreen=startup&tourScreenMs=${screenMs}`)
       await coachSays("Answer it here, in its terminal")
     })
 
     it("says Novadeck can't follow it until a screen of its hooks is answered", async () => {
-      await startTour(`${offered}&tourScreen=hooks&tourScreenMs=1500`)
+      await startTour(`${offered}&tourScreen=hooks&tourScreenMs=${screenMs}`)
       await coachSays("Novadeck can't follow it until that's answered")
     })
   })
 
   context("while the agent asks the person's permission", () => {
-    it("points at its terminal, and goes on once the person has answered", async () => {
-      await startTour(`${offered}&tourAgent=permission&tourPatienceMs=500`)
-      await coachSays("It's asking your permission. Read it first.")
-      await coachSays("Answer it here, in its terminal")
-      // The person's wait isn't the agent's silence: no nudge or move on comes meanwhile.
-      await new Promise((resolve) => setTimeout(resolve, 1500))
-      await coachSays("It's asking your permission. Read it first.")
-      expect(terminalTabNames()).not.toContain("Game lead")
+    // Its longest walk: the tour started, 2.3 s of waits, a switch of project, an answer in the
+    // Inbox and two polls of up to 10 s; on a loaded machine (load 48) it ran past 30 s, its
+    // last click left 129 ms.
+    it(
+      "points at its terminal, and goes on once the person has answered",
+      { timeout: 60_000 },
+      async () => {
+        await startTour(`${offered}&tourAgent=permission&tourPatienceMs=500`)
+        await coachSays("It's asking your permission. Read it first.")
+        await coachSays("Answer it here, in its terminal")
+        // The person's wait isn't the agent's silence: no nudge or move on comes meanwhile.
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        await coachSays("It's asking your permission. Read it first.")
+        expect(terminalTabNames()).not.toContain("Game lead")
 
-      // The terminal on screen holds its own agent's rows out of the Inbox, so the person looks
-      // away first, and answers there.
-      await switchProject("storefront")
-      await sidebarPanel("Inbox").click()
-      await page
-        .getByRole("list", { name: "Messages from your agents" })
-        .getByRole("button", { name: /^Unblock: Run pnpm lint/ })
-        .first()
-        .click()
-      // The agent's context comes in late, and a click just after the card moved is held back.
-      await new Promise((resolve) => setTimeout(resolve, 800))
-      await page
-        .getByRole("dialog")
-        .getByRole("button", { name: "Yes, proceed", exact: true })
-        .click()
+        // The terminal on screen holds its own agent's rows out of the Inbox, so the person looks
+        // away first, and answers there.
+        await switchProject("storefront")
+        await sidebarPanel("Inbox").click()
+        await page
+          .getByRole("list", { name: "Messages from your agents" })
+          .getByRole("button", { name: /^Unblock: Run pnpm lint/ })
+          .first()
+          .click()
+        // The agent's context comes in late, and a click just after the card moved is held back.
+        await new Promise((resolve) => setTimeout(resolve, 800))
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name: "Yes, proceed", exact: true })
+          .click()
 
-      await bar().getByRole("button", { name: "Back to the tour" }).click()
-      await expect.element(page.getByText(/^Act 2, Your call\./), leadNamed).toBeInTheDocument()
-      // The Inbox the person answered in is still open: the terminals are listed in their panel.
-      await sidebarPanel("Terminals").click()
-      await expect.poll(terminalTabNames, leadNamed).toContain("Game lead")
-    })
+        await bar().getByRole("button", { name: "Back to the tour" }).click()
+        await expect.poll(keptStep, leadNamed).toBe("run")
+        // The Inbox the person answered in is still open: the terminals are listed in their panel.
+        await sidebarPanel("Terminals").click()
+        await expect.poll(terminalTabNames, leadNamed).toContain("Game lead")
+      },
+    )
   })
 
   context("while the agent's program has ended and its shell is back", () => {
@@ -221,6 +259,24 @@ describe("The tour's driver", () => {
       expect(document.querySelectorAll("[data-tour-click]")).toHaveLength(1)
       await page.getByRole("button", { name: "End tour" }).click()
       await expect.element(coach()).not.toBeInTheDocument()
+    })
+  })
+
+  context("once the tour's model service ran out", () => {
+    it("says so, pointing at the agent it ran out under, and once ended keeps the game as theirs", async () => {
+      await startTour(`${offered}&tourAgent=spent&tourPatienceMs=60000`)
+      await coachSays("Out of model time. The game's still yours.")
+      await coachSays("End the tour and the game stays as a project of yours")
+      expect(document.querySelectorAll("[data-tour-click]")).toHaveLength(1)
+      await page.getByRole("button", { name: "End tour" }).click()
+      await expect.element(coach()).not.toBeInTheDocument()
+      // The project is kept as a finished one is, and the card says why it ended.
+      await expect
+        .poll(() => closing().query()?.textContent ?? "")
+        .toContain("The tour's free model calls ran out")
+      await closing().getByRole("button", { name: "Close" }).click()
+      // Its terminal stays, its error there to read.
+      expect(terminalTabNames()).toHaveLength(1)
     })
   })
 

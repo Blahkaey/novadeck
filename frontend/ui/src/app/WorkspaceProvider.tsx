@@ -15,6 +15,7 @@ import type { CanvasHandle } from "../layouts/canvas/types"
 import { readPreferences } from "../preferences/preferences-storage"
 import { listedArrangement } from "../projects/project-arrangement"
 import { readStoredProjectArrangement } from "../projects/project-arrangement-storage"
+import { isDesktop, subscribeDesktop } from "../shell/desktop"
 import { readSidebarCollapsed, readWindowedView } from "../shell/shell-storage"
 import { readFoldedTeams } from "../terminals/team-fold"
 import { createTeamNews, TeamNewsContext } from "../terminals/team-news"
@@ -27,6 +28,7 @@ import { WorkspaceServicesContext, type WorkspaceServices } from "./controller/c
 import { domEffects } from "./controller/effects"
 import { dialogDepthOf, useRouteSync } from "./controller/useRouteSync"
 import { dingOf } from "./ding"
+import { watchFollowing } from "./follow-machines"
 import { watchHistoryDrops } from "./history-drops"
 import { landInbox, noLanding } from "./inbox-landing"
 import { noticeBoard, watchBellRings, watchInboxPings } from "./inbox-pings"
@@ -56,6 +58,7 @@ import {
   watchClosing,
   watchMoving,
   watchTerminalsView,
+  watchPhoneSelection,
   watchCrashLoop,
   keepProjectArrangement,
   watchSwitcher,
@@ -127,6 +130,7 @@ const createServices = (
     chat,
     navigation,
     newTerminal: backend.newTerminal,
+    machines: backend.machines,
     pickDirectory: backend.pickDirectory,
     crashLoop: backend.crashLoop,
     resetTitle: backend.resetTitle,
@@ -224,6 +228,10 @@ export const WorkspaceProvider = ({
     return arrange ? keepProjectArrangement(services.ui, arrange, arranged) : undefined
   }, [services])
   useEffect(() => watchCrashLoop(services.backend.crashLoop?.crashes, services.ui), [services])
+  useEffect(
+    () => watchFollowing(services.backend.machines, services.backend.updates, services.ui),
+    [services],
+  )
   useEffect(() => watchUpdates(services.backend.updates, services.ui), [services])
   useEffect(
     () =>
@@ -247,6 +255,7 @@ export const WorkspaceProvider = ({
   useEffect(() => watchClosing(services.workspace, services.ui), [services])
   useEffect(() => watchMoving(services.workspace, services.ui), [services])
   useEffect(() => watchTerminalsView(services.ui, services.workspace), [services])
+  useEffect(() => watchPhoneSelection(services.workspace, isDesktop, subscribeDesktop), [services])
   useEffect(() => {
     const { history } = services.backend
     return history && historyShown(services.backend)

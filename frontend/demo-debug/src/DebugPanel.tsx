@@ -109,6 +109,7 @@ type DebugPanelProps = {
   readonly selected: () => TerminalKey | undefined
   readonly select: (key: TerminalKey) => void
   readonly failViewLoads: () => void
+  readonly missViewerFrame: () => void
   readonly openPanels: DemoActionContext["openPanels"]
   readonly refuseNextWindow: DemoActionContext["refuseNextWindow"]
 }
@@ -137,6 +138,7 @@ export const createDebugPanel = ({
     selected,
     select,
     failViewLoads,
+    missViewerFrame,
     openPanels,
     refuseNextWindow,
   }: DebugPanelProps): React.JSX.Element => {
@@ -192,6 +194,7 @@ export const createDebugPanel = ({
       note: setNote,
       crash: () => setCrashed(true),
       failViewLoads,
+      missViewerFrame,
     })
     const groups = [
       ...shellGroups({ launch, shell, states }),

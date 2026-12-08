@@ -12,7 +12,14 @@ import { act, createElement, useLayoutEffect } from "react"
 import { afterEach, beforeEach, vi } from "vitest"
 
 import { context, describe, expect, it } from "../test"
-import { HeldPill, InboxClear, InboxCount, InboxList, useInboxClear } from "./InboxList"
+import {
+  HeldPill,
+  InboxClear,
+  InboxCount,
+  InboxList,
+  MarkAllRead,
+  useInboxClear,
+} from "./InboxList"
 import { InboxProvider, useInboxContext, type InboxContextValue } from "./InboxProvider"
 import { InboxSheet } from "./InboxSheet"
 import { sightDwellMs } from "./read-on-leaving"
@@ -103,9 +110,12 @@ const mount = (
   active = true,
   looking = true,
   clearing = false,
+  batching = false,
 ) => {
   const state = createStore<InboxState>({ ...emptyInbox, items: entries })
   const answered: string[] = []
+  // The batches read where the backend reads many at once.
+  const batches: (readonly string[])[] = []
   const order = createStore<readonly string[]>([])
   const inbox: Inbox = {
     state,
@@ -136,6 +146,7 @@ const mount = (
             })),
         }
       : {}),
+    ...(batching ? { read: (ids: readonly string[]) => void batches.push(ids) } : {}),
   }
   // The Inbox's own handlers, as the views that open its sheets hold them.
   const handlers: { current: InboxContextValue | null } = { current: null }
@@ -164,6 +175,7 @@ const mount = (
         { id: "inbox-panel" },
         snoozing ? createElement("span", { className: "count" }, createElement(InboxCount)) : null,
         createElement(HeldPill),
+        createElement(MarkAllRead),
         createElement(Clear),
         // The panel's Hide button, where the keyboard goes once Clear has gone.
         createElement("button", { className: "sidebar-close" }),
@@ -236,6 +248,7 @@ const mount = (
     arrive,
     press,
     answered,
+    batches,
     row,
     order,
     step,
@@ -434,10 +447,104 @@ describe("The Inbox's list", () => {
       inbox.view.unmount()
     })
 
-    it("offers no Mark all read", async () => {
-      const inbox = mount([told("u1", 1), agentAsk("b", 2, { how: "replied", at: 5 })], false, true)
+    it("keeps Mark all read in its place, and lets it act only while an update is unread", async () => {
+      const button = (inbox: ReturnType<typeof mount>): HTMLElement | null =>
+        inbox.view.container.querySelector("[data-inbox-read-all]")
+      // A backend that reads many at once, which an empty read would still call.
+      const asking = mount(
+        [permission("a", 1), agentAsk("b", 2)],
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+        false,
+        true,
+      )
+      expect(button(asking)?.getAttribute("aria-label")).toBe("Nothing unread")
+      expect(button(asking)?.getAttribute("aria-disabled")).toBe("true")
+      act(() => button(asking)!.click())
+      expect(asking.batches).toEqual([])
+      expect(asking.answered).toEqual([])
+      await nextFrame()
+      asking.view.unmount()
 
-      expect(inbox.view.container.querySelector('[aria-label="Mark all read"]')).toBeNull()
+      const inbox = mount([told("u1", 1), permission("a", 2), told("u2", 3)])
+      expect(button(inbox)?.getAttribute("aria-label")).toBe("Mark 2 updates read")
+      act(() =>
+        inbox.state.update((current) => ({
+          ...current,
+          items: current.items.filter((entry) => entry.id !== "u1"),
+        })),
+      )
+      expect(button(inbox)?.getAttribute("aria-label")).toBe("Mark 1 update read")
+      expect(button(inbox)?.hasAttribute("aria-disabled")).toBe(false)
+      act(() =>
+        inbox.state.update((current) => ({
+          ...current,
+          items: current.items.map((entry) =>
+            entry.id === "u2" ? { ...entry, settled: { how: "read", at: 4 } } : entry,
+          ),
+        })),
+      )
+      expect(button(inbox)?.getAttribute("aria-label")).toBe("Nothing unread")
+      expect(button(inbox)?.getAttribute("aria-disabled")).toBe("true")
+      await nextFrame()
+      inbox.view.unmount()
+    })
+
+    it("marks every unread update read, and leaves what asks", async () => {
+      const newer: InboxEntry = {
+        id: "newer",
+        source,
+        at: 6,
+        stopped: false,
+        seen: false,
+        kind: "update",
+        update: { type: "newer", subject: "newer", body: "" },
+      }
+      const inbox = mount([
+        told("u1", 1),
+        permission("a", 2),
+        agentAsk("b", 3),
+        { ...told("read", 4), settled: { how: "read", at: 5 } },
+        told("u2", 5),
+        newer,
+        told("failed", 7),
+        told("reading", 8),
+      ])
+      act(() =>
+        inbox.state.update((current) => ({
+          ...current,
+          failed: { failed: "Couldn't reach the runner." },
+          answering: { reading: true },
+        })),
+      )
+      act(() => inbox.view.container.querySelector<HTMLElement>("[data-inbox-read-all]")!.click())
+
+      // A read that failed is tried again: the person asked for them all.
+      expect(inbox.answered.toSorted()).toEqual(["failed", "u1", "u2"])
+      await nextFrame()
+      inbox.view.unmount()
+    })
+
+    it("reads them in one go where the backend reads many at once", async () => {
+      const inbox = mount(
+        [told("u1", 1), permission("a", 2), told("u2", 3)],
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+        false,
+        true,
+      )
+      act(() => inbox.view.container.querySelector<HTMLElement>("[data-inbox-read-all]")!.click())
+
+      expect(inbox.batches.map((ids) => ids.toSorted())).toEqual([["u1", "u2"]])
+      expect(inbox.answered).toEqual([])
       await nextFrame()
       inbox.view.unmount()
     })

@@ -32,6 +32,7 @@ import {
   keptOrder,
   nextEntry,
   openEntry,
+  readable,
   rearranged,
   release,
   settle,
@@ -96,7 +97,9 @@ export type InboxContextValue = {
   // The document the Inbox is drawn in: the page's, or its window's of its own, where its sheet
   // opens and its keys are heard.
   readonly page: Document
-  // Opens a entry's sheet; with `once`, for that entry alone (see `OpenOptions`).
+  // Reads every update that needs no answer, as the header's Mark all read does.
+  readonly readAll: () => void
+  // Opens an entry's sheet; with `once`, for that entry alone (see `OpenOptions`).
   readonly open: (id: string, options?: OpenOptions) => void
   readonly close: () => void
   readonly showHeld: () => void
@@ -416,16 +419,21 @@ export const InboxProvider = ({
   const noteSeen = useReadOnLeaving(active && looking, (keys) => {
     const snapshot = inbox.state.getSnapshot()
     for (const entry of snapshot.items)
-      if (
-        keys.has(entryKey(entry)) &&
-        entry.kind === "update" &&
-        !entry.settled &&
-        !snapshot.answering[entry.id] &&
-        snapshot.failed[entry.id] === undefined
-      )
+      if (keys.has(entryKey(entry)) && readable(entry, snapshot))
         inbox.answer(entry.id, { kind: "update", action: "read" })
   })
   const sighted = useCallback((entry: InboxEntry): void => noteSeen(entryKey(entry)), [noteSeen])
+
+  // Reads every update at once, held ones and ones whose read failed too, as the person asks;
+  // what asks stays. Together where the backend reads many in one go.
+  const readAll = useCallback((): void => {
+    const snapshot = inbox.state.getSnapshot()
+    const ids = snapshot.items
+      .filter((entry) => readable(entry, snapshot, true))
+      .map(({ id }) => id)
+    if (inbox.read) inbox.read(ids)
+    else for (const id of ids) inbox.answer(id, { kind: "update", action: "read" })
+  }, [inbox])
 
   const dismiss = useMemo(
     () => (inbox.dismiss ? (id: string): void => inbox.dismiss?.(id) : undefined),
@@ -612,6 +620,7 @@ export const InboxProvider = ({
       looking,
       sighted,
       page,
+      readAll,
       open,
       close,
       showHeld,
@@ -641,6 +650,7 @@ export const InboxProvider = ({
       looking,
       sighted,
       page,
+      readAll,
       open,
       close,
       showHeld,

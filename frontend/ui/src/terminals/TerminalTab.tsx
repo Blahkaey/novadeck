@@ -1,6 +1,7 @@
 import { useSortable } from "@dnd-kit/react/sortable"
 import { subagentMarks, subagentsBadge, subagentsDetail } from "@novadeck/core/agents/subagents"
 import { nextTurnAge, turnAge } from "@novadeck/core/agents/turn-age"
+import type { Machine } from "@novadeck/core/machines"
 import { messageBadgeLabel, type MessageBadge } from "@novadeck/core/messages"
 import { isPanel, isTerminal, tileName } from "@novadeck/core/roster"
 import { programWord } from "@novadeck/core/terminals/agent-look"
@@ -40,6 +41,7 @@ import { Check, Eye, EyeOff, PanelLeftOpen, Pencil, X, type LucideIcon } from "l
 import { lazy, Suspense, type ReactNode } from "react"
 
 import { workspaceShortcutBindings } from "../interaction/shortcuts"
+import { MachineIcon, machineWords } from "./MachineIcon"
 import { isProjectWindow } from "./project-window"
 import { SubagentBranches, SubagentLine } from "./TabSubagents"
 import { TerminalRenameInput, type TerminalRename } from "./TerminalRenameInput"
@@ -69,6 +71,7 @@ const actionClasses = "terminal-tab-action icon-button small dim quiet"
 export const TerminalTab = ({
   terminal,
   icon: Icon,
+  machine,
   avatar,
   index,
   selected,
@@ -108,6 +111,8 @@ export const TerminalTab = ({
   terminal: Tile
   // What it presents as: its program, or what the window shows.
   icon: LucideIcon
+  // The machine it runs on, where that isn't here: drawn into its icon, said in its description.
+  machine?: Machine | undefined
   // The critter that stands in the icon's place (Agent avatars): its handle,
   // and whether its agent works, rests or has gone, as Messages draws it.
   avatar?: { readonly handle: string; readonly live: AvatarLive } | undefined
@@ -119,7 +124,8 @@ export const TerminalTab = ({
   teamWords?: string | undefined
   hidden: boolean
   // Its agent ended a turn while the person looked elsewhere: on its own, which brightens
-  // its program, or on an error, which marks it failed, until they look.
+  // its program until they look, or on an error, which marks it failed, and still does once
+  // they look while its agent rests on the error (`restsFailed`).
   unread?: "unread" | "failed" | undefined
   // What the Inbox says it needs of the person (`unblock` or `ask`), the subject of the Inbox
   // entry behind it. The agent's live dialog adds its own need.
@@ -174,7 +180,7 @@ export const TerminalTab = ({
   const icon = avatar ? (
     <Avatar handle={avatar.handle} live={avatar.live} size={24} />
   ) : (
-    <Icon size={14} strokeWidth={1.5} />
+    <MachineIcon icon={Icon} machine={machine} />
   )
   const label = terminalLabel(name, shell?.handle)
   // The detail line shows the state: a glyph (a spinner while a program runs) before the
@@ -222,7 +228,12 @@ export const TerminalTab = ({
   const folded = foldTeam?.folded
     ? `${foldTeam.count === 1 ? "its teammate is" : `its ${foldTeam.count} teammates are`} folded out of this list`
     : undefined
-  const description = [[note, messages, kinds].filter(Boolean).join(", "), teamWords, folded]
+  const description = [
+    [note, messages, kinds].filter(Boolean).join(", "),
+    machineWords(machine),
+    teamWords,
+    folded,
+  ]
     .filter(Boolean)
     .map((part) => capital(part!))
     .join(". ")

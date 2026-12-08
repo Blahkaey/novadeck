@@ -13,6 +13,7 @@ import type {
 import type { NovaFetchState, TourRun } from "@novadeck/core/port"
 import { sameArgv } from "@novadeck/core/roster"
 import { projectFromSeed } from "@novadeck/core/seed"
+import type { TerminalShell, TerminalShells } from "@novadeck/core/shells"
 import { createStore, type Store } from "@novadeck/core/store"
 import { handleText } from "@novadeck/core/terminals/handle"
 import { createTerminalRegistry } from "@novadeck/core/terminals/registry"
@@ -39,6 +40,7 @@ import {
   type Approval as RunnerApproval,
   type TerminalExit,
   type PageLook,
+  type RunnerSettingsChange,
   type RunnerSettingsState,
   type TerminalRequest,
   type TerminalRequestAnswer,
@@ -69,8 +71,11 @@ import { createRunnerItems } from "./companions/items"
 import { answerLook, type Looks } from "./companions/looks"
 import { createRunnerFiles } from "./files"
 import { createRunnerHistory } from "./history"
+import { createRunnerMachineLinks } from "./machine-links"
 import { createRunnerNotes } from "./notes"
-import { runnerPreferences } from "./person"
+import { runnerPreferences, type StampedPreferences } from "./person"
+import { compositeBackend } from "./runners/composite"
+import { recordOf } from "./runners/projection"
 import { listProject } from "./sessions/listing"
 import { followProjects, type ProjectArrangement } from "./sessions/projects-feed"
 import { createSessionSaves } from "./sessions/saves"
@@ -130,7 +135,7 @@ export type RunnerApi = Pick<
   | "works"
 > &
   // Not every runner has them (an older one doesn't): none are offered without.
-  Partial<Pick<Runner, "forges" | "tour" | "preferences">>
+  Partial<Pick<Runner, "forges" | "tour" | "preferences" | "machines" | "listener">>
 
 // What a terminal says while another window controls it and this one waits its turn.
 const openElsewhere: TerminalStatus = { state: "failed", message: "Open in another window" }
@@ -146,8 +151,17 @@ export const runnerTour = (
   agent: Store<NovaFetchState>,
   // Wraps each prepare, which removes the tours before on the runner itself.
   preparing: (work: Promise<TourRun>) => Promise<TourRun> = (work) => work,
+  // Whether the runner starts Nova's download as the tour is offered (revision 33): one before it
+  // downloads it as its Nova switch goes on.
+  downloads = false,
 ): NonNullable<Backend["tour"]> => ({
   agent,
+  ...(downloads && {
+    download: () => void track(tour.fetch()).catch(() => {}),
+  }),
+  // A runner before revision 34 refuses it: the tour is offered there as before. Not tracked as
+  // the backend's work: it changes nothing, so nothing should wait on it.
+  available: () => tour.available().catch(() => true),
   prepare: () => preparing(track(tour.prepare())),
   brief: (terminalId) => track(tour.brief(terminalId)),
   nudge: (terminalId) => track(tour.nudge(terminalId)),
@@ -210,6 +224,10 @@ export type RunnerBackendOptions = {
   readonly pagePhone?: NonNullable<Backend["companions"]>["phone"]
   readonly pageZoom?: NonNullable<Backend["companions"]>["zoom"]
   readonly now?: () => number
+  // Whether the app may link this computer to others (Preferences > Machines): not over the
+  // tunnel, where a page reaches its one computer only (architecture/tunnel-design.md, §6).
+  // Offered when absent, where the runner links.
+  readonly machineLinks?: boolean
   // Whether the runner keeps transcripts, as it said at startup; unknown when absent.
   readonly transcripts?: boolean
   // Whether it can keep them at all, as it said at startup: they are saved only
@@ -218,9 +236,6 @@ export type RunnerBackendOptions = {
   // After how many idle minutes the runner stops an agent, null for never, as it said at
   // startup; not offered when absent.
   readonly hibernateAfterMinutes?: number | null
-  // Whether Solo and Swarm may be picked (an Experimental switch), as the runner said at
-  // startup; not offered when absent.
-  readonly agentModes?: boolean
   // How agents work with each other, as the runner said at startup; not offered when absent.
   readonly agentMode?: AgentMode
   // Whether the shipping gate is on (an Experimental switch), as the runner said at startup;
@@ -230,12 +245,19 @@ export type RunnerBackendOptions = {
   // the runner said at startup; not offered when absent, as from a runner before revision 16.
   readonly nova?: boolean
   readonly novaFetch?: RunnerSettingsState["novaFetch"]
+  // Whether the footer's Help menu shows (an Experimental switch), as the runner said at startup;
+  // absent from a runner before revision 33, whose Nova switch held it.
+  readonly tourHelp?: boolean
   // Whether Murmur may run (an Experimental switch), as the runner said at startup; absent from
   // a runner before revision 20, whose Murmur has no switch.
   readonly murmur?: boolean
   // Whether the runner keeps main current in the repositories of open projects, as it said at
   // startup; absent from a runner before revision 24, which does so always.
   readonly keepMain?: boolean
+  // The shell new terminals start in, and the shells the runner can start them in, as it said at
+  // startup; absent from a runner before revision 44, which starts the system shell always.
+  readonly shell?: TerminalShell
+  readonly shells?: TerminalShells
   // Whether the runner lets agents open worktrees, as it said at startup; not offered when
   // absent.
   readonly worktrees?: boolean
@@ -261,6 +283,23 @@ export type RunnerBackendOptions = {
   readonly inboxHistory?: readonly string[]
   // The page's theme, which its terminals draw in; tests pass `noTheme`.
   readonly theme: ThemeSource
+  // Whether this backend writes a project's record: creates the project and its sessions,
+  // renames them, keeps their order, saves their layouts and removes them, and lays in what
+  // other clients did to them (session/shared, session/arrived, session/gone, sessions/arranged,
+  // project/renamed, project/gone, project/sync). One that doesn't, a host of a project another
+  // runner keeps, does its terminals alone. Every project, where absent, as with one runner
+  // (architecture/multi-runner-frontend.md, "The projected workspace").
+  readonly records?: (projectId: string) => boolean
+  // Whether this backend joins a page that already rendered, as a runner reached after the first
+  // render: its projects aren't in the page's seed, so as it starts it lays them in itself
+  // (project/sync), and its terminals in a project the page already has (terminal/add). False
+  // where absent: its listing is the seed.
+  readonly late?: boolean
+  // The word of the machine this runner runs on, where that isn't this page's (one the desktop app
+  // follows): dropped and pasted files are uploaded, as a path here names nothing there, and a page
+  // its agents show on that machine's own loopback can't load here, nor be looked at from here
+  // (architecture/multi-runner-frontend.md, "Things that make sense only on the own machine").
+  readonly elsewhere?: () => string
 }
 
 type TerminalSize = { readonly cols: number; readonly rows: number }
@@ -374,6 +413,10 @@ export type SurfaceRuntime = {
 
 export type RunnerBackend = {
   readonly backend: Backend
+  // What the composite over several runners keeps in step across them (runners/person.ts):
+  // the person's preferences and settings, stamped, and the Inbox's order whole. Absent over
+  // the composite itself.
+  readonly person?: SlicePerson
   // For tests: whether the adapter holds the terminal, and a wait for its I/O to land
   // (pending saves are sent at once).
   readonly holds: (key: TerminalKey) => boolean
@@ -382,6 +425,21 @@ export type RunnerBackend = {
   readonly restart: (key: TerminalKey) => void
   // For tests: what a mount's seen terminal tells the adapter, and the release.
   readonly seen: (key: TerminalKey) => () => void
+}
+
+/** The person's preferences and settings on one runner, for the composite over several. */
+export type SlicePerson = {
+  readonly preferences?: StampedPreferences
+  readonly settings?: {
+    // The runner's settings, each time it tells them. Returns what stops it.
+    readonly watch: (listener: (settings: RunnerSettingsState) => void) => () => void
+    readonly set: (change: RunnerSettingsChange) => Promise<unknown>
+  }
+  // Keeps the Inbox's order as given, every runner's entries in it, not only this one's.
+  readonly arrangeInbox?: (keys: readonly string[]) => void
+  // From now on, the person's changes of their settings here carry when they were made (`at`),
+  // as their preferences do, rather than taking the runner's clock.
+  readonly stamp?: () => void
 }
 
 const connectionState = (status: WireStatus): BackendConnectionState => {
@@ -417,7 +475,7 @@ const revival = (): Pick<RunnerEntry, "revived" | "revive"> => {
 // ones among them), and of those not listed, which may be back (a waiting agent's row while it
 // works, a request while its stream reconnects), as many as room is left for, those nearest
 // the end first, where the rows put off sit; the rest, gone for good mostly, go.
-const trimmed = (keys: readonly string[], listed: ReadonlySet<string>): string[] => {
+export const trimmed = (keys: readonly string[], listed: ReadonlySet<string>): string[] => {
   let room = maxInboxOrder - keys.filter((key) => listed.has(key)).length
   const away = new Set(
     keys
@@ -433,15 +491,30 @@ const trimmed = (keys: readonly string[], listed: ReadonlySet<string>): string[]
 const fitted = (ids: readonly string[]): string[] =>
   ids.filter((id) => id.length > 0 && id.length <= maxInboxEntryIdLength).slice(0, maxInboxOrder)
 
-// A backend over a connected runner and what it listed at startup. Creating it starts
-// nothing: I/O begins with the first commit that changes the workspace, or `start`.
+// A backend over a connected runner and what it listed at startup: the app's, a composite over
+// this one runner's (runners/composite.ts), which is that runner's own backend in all it does.
+// Creating it starts nothing: I/O begins with the first commit that changes the workspace, or
+// `start`.
 export const runnerBackend = (
+  runner: RunnerApi,
+  listing: RunnerListing,
+  options: RunnerBackendOptions,
+): RunnerBackend =>
+  compositeBackend([
+    { id: "here", name: "this computer", runner: runnerSlice(runner, listing, options) },
+  ])
+
+// One runner's backend (a slice): what it holds, as the composite over the runners hands it its
+// part of the workspace.
+export const runnerSlice = (
   runner: RunnerApi,
   listing: RunnerListing,
   options: RunnerBackendOptions,
 ): RunnerBackend => {
   const newId = options.newId ?? (() => crypto.randomUUID())
   const now = options.now ?? Date.now
+  // Whether the person's settings changes carry this page's time (`SlicePerson.stamp`).
+  let stamping = false
   const lostAtStart = new Set(lostTerminals(listing))
   const runs = new Map(terminalRuns(listing))
   const leftovers = [...cleanlyExited(listing)]
@@ -520,8 +593,21 @@ export const runnerBackend = (
   let round = 0
   let latest: Workspace | undefined
 
+  const records = options.records ?? (() => true)
+  // The workspace with only the projects whose record this backend writes, whose layouts it saves.
+  const recorded = (workspace: Workspace): Workspace =>
+    options.records && workspace.projects.some(({ id }) => !records(id))
+      ? { ...workspace, projects: workspace.projects.filter(({ id }) => records(id)) }
+      : workspace
+  // What other clients did to a project's record is laid in only by the backend that writes it.
   const dispatch = (actions: readonly BackendAction[]): void => {
-    if (actions.length) sink?.dispatch(actions)
+    const kept = options.records
+      ? actions.filter((action) => {
+          const projectId = recordOf(action)
+          return projectId === undefined || records(projectId)
+        })
+      : actions
+    if (kept.length) sink?.dispatch(kept)
   }
   // Keeps what the terminal's agent says of its tokens and quotas, or, with none, forgets
   // it. A report of the same usage changes nothing, so a status line's tick that moves
@@ -798,7 +884,10 @@ export const runnerBackend = (
   }
   // Whether the project, and the session, exist on the runner, creating them there unless
   // they do or an attempt is under way.
+  // A project another runner keeps the record of is there already as far as this one goes: its
+  // host makes nothing of it.
   const projectReady = (project: WorkspaceProject): Promise<boolean> =>
+    (records(project.id) ? undefined : created) ??
     projects.get(project.id) ??
     attempt(
       projects,
@@ -811,6 +900,7 @@ export const runnerBackend = (
       ),
     )
   const sessionReady = (project: WorkspaceProject, session: WorkspaceSession): Promise<boolean> =>
+    (records(project.id) ? undefined : created) ??
     sessions.get(session.id) ??
     attempt(
       sessions,
@@ -1523,7 +1613,18 @@ export const runnerBackend = (
     stopAgents,
     novaDownload,
     ...switches
-  } = runnerSwitches(runner, options, track)
+  } = runnerSwitches(
+    {
+      agents: runner.agents,
+      ...(typeof runner.supports === "function" && { supports: runner.supports.bind(runner) }),
+      ...(runner.forges && { forges: runner.forges }),
+      settings: {
+        set: (change) => runner.settings.set(stamping ? { ...change, at: now() } : change),
+      },
+    },
+    options,
+    track,
+  )
   // Whether the runner has the call, as one from before it has none: the shipping gate's
   // standing permits are neither shown nor taken back there.
   const takeBack = takeBackCall(runner)
@@ -1776,7 +1877,9 @@ export const runnerBackend = (
   )
   // The runner's settings and the person's preferences as another client changes them, where
   // the runner tells (`settings.watch`, `preferences.watch`).
-  const has = (path: "settings.watch" | "preferences.get"): boolean =>
+  const has = (
+    path: "settings.watch" | "preferences.get" | "machines.list" | "listener.get",
+  ): boolean =>
     typeof (runner as Partial<typeof runner>).supports === "function" && runner.supports(path)
   let settingsStream: AsyncIterableIterator<unknown> | undefined
   const followSettings = (): void => {
@@ -1787,13 +1890,26 @@ export const runnerBackend = (
       if (settingsStream !== changes) return
       takeSettings(settings)
       takeInbox(settings)
+      for (const tap of settingsTaps) tap(settings)
     })
   }
+  // The composite over several runners reads the settings too (runners/person.ts), and has
+  // the person's changes of them carry when they were made here (`stamp`).
+  const settingsTaps = new Set<(settings: RunnerSettingsState) => void>()
   const stopSettings = (): void => {
     const ended = settingsStream
     settingsStream = undefined
     void ended?.return?.()?.catch(() => {})
   }
+  // The runners this one is linked to, from revision 35.
+  const machineLinks =
+    options.machineLinks !== false && runner.machines && has("machines.list")
+      ? createRunnerMachineLinks(
+          runner.machines,
+          track,
+          runner.listener && has("listener.get") ? runner.listener : undefined,
+        )
+      : undefined
   const person =
     runner.preferences && has("preferences.get")
       ? runnerPreferences(runner as Pick<Runner, "preferences">, track)
@@ -1816,7 +1932,8 @@ export const runnerBackend = (
   // join it, as those of a session this window knew do.
   const arrive = (session: RunnerSession): boolean => {
     const project = latest?.projects.find(({ id }) => id === session.projectId)
-    if (!project || removedSessions.has(session.id)) return false
+    // A session in a project another runner keeps the record of is that runner's to lay in.
+    if (!project || !records(project.id) || removedSessions.has(session.id)) return false
     if (project.history.some(({ id }) => id === session.id)) return false
     asked.add(session.id)
     sessions.set(session.id, created)
@@ -1854,7 +1971,8 @@ export const runnerBackend = (
   const saves = createSessionSaves({
     save: sharing.save,
     ready: sessionById,
-    latest: () => latest,
+    // A host saves no layout of a project another runner keeps the record of.
+    latest: () => latest && recorded(latest),
     track,
     halted: () => halted,
     delay: saveDelay,
@@ -1873,6 +1991,8 @@ export const runnerBackend = (
     const initial = !initialized
     initialized = true
     latest = workspace
+    // A late backend started before the page's first commit joins once it knows the page.
+    if (!joined) queueMicrotask(join)
     reading = actions.some((action) => action.type === "project/sync")
     for (const project of workspace.projects) {
       if (!asked.has(project.id)) void projectReady(project)
@@ -1907,18 +2027,26 @@ export const runnerBackend = (
     }
     registry.reconcile(workspace, actions)
     reading = false
-    for (const projectId of removed) void removeOnRunner(projectId)
-    for (const sessionId of deleted) void removeSessionOnRunner(sessionId)
+    // Only the backend that writes a project's record removes, renames or arranges it there.
+    for (const projectId of removed) if (records(projectId)) void removeOnRunner(projectId)
+    for (const action of actions)
+      if (
+        action.type === "session/remove" &&
+        deleted.includes(action.workspaceSessionId) &&
+        records(action.projectId)
+      )
+        void removeSessionOnRunner(action.workspaceSessionId)
     // The person's renames and arrangements of sessions, as the workspace has them now.
     for (const action of actions) {
       if (action.type !== "session/rename" && action.type !== "session/move") continue
+      if (!records(action.projectId)) continue
       const project = workspace.projects.find((each) => each.id === action.projectId)
       const session = project?.history.find((each) => each.id === action.workspaceSessionId)
       if (!project || !session) continue
       if (action.type === "session/rename") void track(renameSessionOnRunner(project, session))
       else void track(arrangeOnRunner(project))
     }
-    saves.note(workspace)
+    saves.note(recorded(workspace))
     sharing.seen(
       initial,
       actions.flatMap((action) => (action.type === "project/sync" ? [action.project.id] : [])),
@@ -1945,8 +2073,9 @@ export const runnerBackend = (
     await settleSaves()
     const project = (await runner.projects.list()).find((each) => each.id === projectId)
     if (!project || halted) return undefined
-    const entry = await listProject(runner, project, newId, now)
-    if (!entry || halted) return undefined
+    const entry = await listProject(runner, project, newId, now, records(project.id))
+    // A host with no session of the project here has nothing of it to lay in.
+    if (!entry?.sessions.length || halted) return undefined
     const one: RunnerListing = [entry]
     const terminals = entry.sessions.flatMap((each) => each.terminals)
     for (const { id } of terminals) lostAtStart.delete(id)
@@ -2049,9 +2178,39 @@ export const runnerBackend = (
     },
   }
 
+  // What a backend that joins a rendered page lays in of its listing as it first starts: a
+  // project the page lacks whole, a session it lacks in a project it has, and its terminals in
+  // a session it has, as terminals the runner holds (`adopt`), never made again. Once only, and
+  // only once the page's workspace is known (the first commit): what the runner says after
+  // comes as it does for any backend. The page is the part of it the composite hands this
+  // backend, so a project another runner owns is the composite's to keep or drop.
+  let joined = !options.late
+  const join = (): void => {
+    if (joined || !latest || !sink) return
+    joined = true
+    const held = latest.projects
+    const synced: BackendAction[] = []
+    for (const listed of seed.projects) {
+      const project = projectFromSeed(listed, seedDefaults())
+      const there = held.find(({ id }) => id === listed.id)
+      if (!there) synced.push({ type: "project/sync", project })
+      else
+        for (const session of project.history)
+          if (!there.history.some(({ id }) => id === session.id))
+            synced.push({ type: "session/arrived", projectId: project.id, session })
+    }
+    const shown = new Set(
+      held.flatMap((project) =>
+        project.history.flatMap(({ state }) => state.roster.terminals.map(({ id }) => id)),
+      ),
+    )
+    for (const summary of runnerSummaries.values()) if (!shown.has(summary.id)) adopt(summary)
+    dispatch(synced)
+  }
   const start: NonNullable<Backend["start"]> = (next) => {
     sink = next
     halted = false
+    join()
     let live = true
     // Terminals the runner reported since its last `synced`, which lists them all.
     const reported = new Set<string>()
@@ -2204,7 +2363,10 @@ export const runnerBackend = (
     const onLook = (look: PageLook): void => {
       if (!live) return
       void track(
-        answerLook(look, { fresh: options.pageLook })
+        answerLook(look, {
+          fresh: options.pageLook,
+          ...(options.elsewhere && { servedOn: options.elsewhere }),
+        })
           .then((answer) => runner.companions.answerLook(answer))
           .catch(() => {}),
       )
@@ -2291,6 +2453,7 @@ export const runnerBackend = (
     followSettings()
     followAgents()
     person?.follow()
+    machineLinks?.follow()
     window.addEventListener("pagehide", flush)
     // The app waits for these saves, removals and closes before a close or quit can end
     // the shells, so they name what still runs.
@@ -2322,13 +2485,18 @@ export const runnerBackend = (
       stopSettings()
       stopAgents()
       person?.stop()
+      machineLinks?.stop()
       // The last changes are saved; nothing retries after this.
       flush()
       halted = true
     }
   }
 
-  const screenOptions = screensOptions(runtime, { theme: options.theme, messages: messages.state })
+  const screenOptions = screensOptions(runtime, {
+    theme: options.theme,
+    messages: messages.state,
+    elsewhere: options.elsewhere !== undefined,
+  })
   const screens = createTerminalScreens(screenOptions)
   const backend: Backend = {
     seed,
@@ -2373,6 +2541,7 @@ export const runnerBackend = (
     companions: {
       ...createRunnerCompanions(runner.companions, {
         livePages: options.livePages === true,
+        ...(options.elsewhere && { servedOn: options.elsewhere }),
         ...(options.pagePicture ? { picture: options.pagePicture } : {}),
         ...(options.pagePhone ? { phone: options.pagePhone } : {}),
         ...(options.pageZoom ? { zoom: options.pageZoom } : {}),
@@ -2494,25 +2663,33 @@ export const runnerBackend = (
     boot: boot.store,
     ...switches,
     ...(person && { preferences: person.preferences }),
+    ...(machineLinks && { machineLinks: machineLinks.links }),
     // Only from a runner with Nova's switch (revision 26), which the tour runs on and is offered
     // with: one before it runs the tour on its own.
     ...(runner.tour &&
       switches.nova && {
         // The tours it removes are this window's to remove, as it opens the new one: the projects
         // feed holds what goes meanwhile, and lets go only of what the run didn't remove.
-        tour: runnerTour(runner.tour, track, novaDownload, async (work) => {
-          tourPreparing += 1
-          let removed: readonly string[] = []
-          try {
-            const run = await work
-            removed = run.removed
-            return run
-          } finally {
-            tourPreparing -= 1
-            for (const projectId of removed) removedProjects.add(projectId)
-            liveProjects?.released()
-          }
-        }),
+        tour: runnerTour(
+          runner.tour,
+          track,
+          novaDownload,
+          async (work) => {
+            tourPreparing += 1
+            let removed: readonly string[] = []
+            try {
+              const run = await work
+              removed = run.removed
+              return run
+            } finally {
+              tourPreparing -= 1
+              for (const projectId of removed) removedProjects.add(projectId)
+              liveProjects?.released()
+            }
+          },
+          // A runner that reports the Help menu's switch (revision 33) has no Nova switch.
+          switches.tourHelp !== undefined,
+        ),
       }),
     ...(options.pickDirectory ? { pickDirectory: options.pickDirectory } : {}),
     ...(options.showAppearance ? { showAppearance: options.showAppearance } : {}),
@@ -2543,6 +2720,31 @@ export const runnerBackend = (
   const busy = (): boolean => saves.busy() || pending.size > 0
   return {
     backend,
+    person: {
+      stamp: () => {
+        stamping = true
+      },
+      ...(person && { preferences: person.stamped }),
+      ...(has("settings.watch") && {
+        settings: {
+          watch: (listener) => {
+            settingsTaps.add(listener)
+            return () => settingsTaps.delete(listener)
+          },
+          set: (change) => track(runner.settings.set(change)),
+        },
+      }),
+      ...(inboxOrder && {
+        arrangeInbox: (keys) => {
+          const kept = fitted(keys)
+          inboxOrder.update(() => kept)
+          ordering += 1
+          void track(runner.settings.set({ inboxOrder: kept, at: now() }))
+            .catch(() => {})
+            .finally(() => (ordering -= 1))
+        },
+      }),
+    },
     holds: (key) => registry.get(key) !== undefined,
     restart: runtime.restart,
     seen: runtime.seen,

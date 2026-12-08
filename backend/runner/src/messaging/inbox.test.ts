@@ -164,6 +164,17 @@ describe("Inbox asks and updates", () => {
     expect(inbox.hasOpenAsk(identity.terminalId)).toBe(false)
   })
 
+  it("counts a terminal's open asks", () => {
+    const { inbox, create } = setup()
+    expect(inbox.openAsks(identity.terminalId)).toBe(0)
+    const first = create()
+    create()
+    expect(inbox.openAsks(identity.terminalId)).toBe(2)
+    inbox.call(identity.terminalId, "ask", { withdraw: first })
+    expect(inbox.openAsks(identity.terminalId)).toBe(1)
+    expect(inbox.openAsks("another")).toBe(0)
+  })
+
   it("returns an id before an answer, normalizes its options, and permits only the caller's withdrawals", () => {
     const { inbox, create } = setup()
     const id = create()
@@ -2332,8 +2343,11 @@ describe("asks the person's own prompt withdraws", () => {
     // What they left open is asked again in the reply, with an ask as its copy, and the
     // Inbox goes unmentioned; their message isn't taken for an answer it may not be.
     expect(notice).toContain(
-      "ask again as before: in your reply, with an ask as its copy, never mentioning the Inbox",
+      "Where their message leaves open something those asks asked, and your turn ends waiting " +
+        "on it, ask it again as before: in your reply, with an ask as its copy, never " +
+        "mentioning the Inbox.",
     )
+    expect(withdrawnNotice(["Pick a colour"])).toContain("something that ask asked")
     expect(notice).not.toContain("Read their message as their reply")
   })
 })
@@ -2447,7 +2461,7 @@ describe("asks the person dismisses", () => {
     const options = dismissedNotice([{ subject: "S", action: "options" }])
     expect(options).toBe(
       'Novadeck · Inbox\nThe user dismissed your ask "S" from their Inbox without answering it. ' +
-        "That is no answer: they chose none of its options.",
+        "That is no answer. The user chose none of the options.",
     )
     expect(dismissedNotice([{ subject: "S", action: "text" }])).toContain(
       "without answering it. That is no answer.",

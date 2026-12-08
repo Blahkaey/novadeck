@@ -1,4 +1,4 @@
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
@@ -812,7 +812,9 @@ for (const setup of setups) {
         }
         const calls = run.model.mark()
         await t1.prompt(words, image, undefined, [request.ref])
-        const heard = await run.model.waitFor((call) => text(call).includes(words), {
+        // The turn's own call: Claude Code's side call that titles the session quotes the
+        // words too, and may come for a later prompt as well (2.1.337's did, before the turn's).
+        const heard = await run.model.waitFor((call) => !call.side && text(call).includes(words), {
           after: calls,
         })
         const turn = heard.turns.findLast(
@@ -1296,7 +1298,9 @@ describe.skipIf(!supported || !claudeSetup)("Claude Code's fullscreen view scrol
 // under it, with nothing on screen to say so; `q` closes the pager and shows the dialog, and
 // Escape would answer it (`probes/codex-hidden-dialog.e2e.ts`). With no window looking at the
 // terminal, Novadeck presses `q` itself. Claude Code's and Antigravity's dialogs need no such
-// key: Antigravity draws them over its own views.
+// key: Antigravity draws them over its own views. From 0.174.0 `/diff` opens a "Diff" tab in its
+// sidebar beside the conversation instead, and an approval then takes the whole screen, nothing
+// over it, so it answers with no key pressed (probed 0.174.0, 2026-12-04).
 describe.skipIf(!supported || !codexSetup)("Codex's /diff pager over an approval", () => {
   const it = e2e(codexSetup!)
 
@@ -1333,7 +1337,7 @@ describe.skipIf(!supported || !codexSetup)("Codex's /diff pager over an approval
     await t1.prompt("Run the thing")
     await sleep(3_000)
     await t1.submit("/diff")
-    await t1.until(/q close/, 20_000)
+    await t1.until(/q close|(?:^|│) Diff\s+×/m, 20_000)
 
     const request = await dialogOf(t1, "choices")
     expect(choices(request).detail).toContain("echo approved > probe-out.txt")
@@ -1404,4 +1408,301 @@ describe.skipIf(!supported || !codexSetup)("Codex's /side conversation over an a
     await run.model.waitFor((call) => result(call) !== undefined, { after: calls })
     await unrequested(t1)
   })
+})
+
+// opencode's read of a file outside the project asks `external_directory`, and the read's own
+// row above the dialog turns a braille spinner for as long as the dialog waits (probed 1.19.6,
+// 2026-12-05): the screen never holds still, yet the dialog answers.
+const opencodeSetup = setups.find(({ agent }) => agent === "opencode")
+describe.skipIf(!supported || !opencodeSetup)("opencode's spinner over a permission", () => {
+  const it = e2e(opencodeSetup!)
+
+  it("answers the permission from the chat while the tool's row spins", async ({ e2e: run }) => {
+    // Outside the home too, where opencode would write the folder as `~`.
+    const elsewhere = join(run.sandbox.root, "elsewhere")
+    mkdirSync(elsewhere)
+    const outside = join(elsewhere, "outside.txt")
+    writeFileSync(outside, "outside-line\n")
+    run.model.use(
+      answers("Read the outside file", () => ({
+        calls: [{ name: "read", input: { filePath: outside } }],
+      })),
+      noted,
+    )
+    const t1 = await start(run, opencodeSetup!)
+    await t1.prompt("Read the outside file")
+
+    const request = await dialogOf(t1, "choices")
+    expect(choices(request).title).toMatch(/^Access external directory /)
+    const yes = option(choices(request), /^Allow once$/, false)
+    await t1.answer(request.ref, { dialog: idOf(request), type: "choice", option: yes.id })
+    await t1.until("Noted.")
+    await unrequested(t1)
+  })
+})
+
+// opencode wraps a long path in its permission dialog (probed 2026-12-06, 1.19.6): the subject onto
+// rows indented under it, each pattern at its own indent, and its inline view shows only the
+// patterns' first rows, where ctrl+f brings up the fullscreen view that shows them whole. On
+// macOS the sandbox's temp folder alone wraps the subject (E2E run 47633051049); these wrap it
+// on every platform.
+describe.skipIf(!supported || !opencodeSetup)("opencode's long paths", () => {
+  const it = e2e(opencodeSetup!)
+
+  for (const { name, choice, folders } of [
+    {
+      name: "answers Allow always for a folder whose path wraps",
+      choice: /^Allow always$/,
+      folders: [
+        "a-folder-with-a-rather-long-name-that-goes-on",
+        "and another one with spaces in it",
+        "elsewhere",
+      ],
+      windows: true,
+    },
+    {
+      name: "answers in the fullscreen view a folder whose patterns the inline view cuts",
+      choice: /^Allow once$/,
+      folders: ["x".repeat(60), "y".repeat(70), "z ".repeat(30) + "z", "w".repeat(40)],
+      // Some 340 characters, past the 260 a Windows path keeps to without long paths turned on.
+      windows: false,
+    },
+  ].filter(({ windows }) => windows || process.platform !== "win32"))
+    it(name, async ({ e2e: run }) => {
+      const elsewhere = join(run.sandbox.root, ...folders)
+      mkdirSync(elsewhere, { recursive: true })
+      const outside = join(elsewhere, "outside.txt")
+      writeFileSync(outside, "outside-line\n")
+      run.model.use(
+        answers("Read the outside file", () => ({
+          calls: [{ name: "read", input: { filePath: outside } }],
+        })),
+        noted,
+      )
+      const t1 = await start(run, opencodeSetup!)
+      await t1.prompt("Read the outside file")
+
+      const request = await dialogOf(t1, "choices")
+      expect(choices(request).title).toBe(`Access external directory ${elsewhere}`)
+      const yes = option(choices(request), choice, false)
+      await t1.answer(request.ref, { dialog: idOf(request), type: "choice", option: yes.id })
+      await t1.until("Noted.")
+      await unrequested(t1)
+    })
+})
+
+// Wider than 120 columns opencode shows its sidebar beside the chat, its words on the dialog's rows
+// too, past a gap (probed 2026-12-06, 1.19.6, at 140, 160 and 200 columns): its dialogs answer
+// from the chat all the same.
+describe.skipIf(!supported || !opencodeSetup)("opencode beside its sidebar", () => {
+  const it = e2e(opencodeSetup!)
+
+  it("answers a command's permission from the chat at 160 columns", async ({ e2e: run }) => {
+    run.model.use(
+      answers("Run the wide command", () => ({
+        calls: [{ name: "bash", input: { command: "echo wide-approved", description: "Echo" } }],
+      })),
+      noted,
+    )
+    const t1 = await start(run, opencodeSetup!)
+    t1.resize(160, 40)
+    const calls = run.model.mark()
+    await t1.prompt("Run the wide command")
+
+    const request = await dialogOf(t1, "choices")
+    expect(choices(request)).toMatchObject({ title: "Shell command", detail: "echo wide-approved" })
+    const yes = option(choices(request), /^Allow once$/, false)
+    await t1.answer(request.ref, { dialog: idOf(request), type: "choice", option: yes.id })
+    await resulting(run.model, "wide-approved", calls)
+    await t1.until("Noted.")
+    await unrequested(t1)
+  })
+
+  it("answers a question from the chat at 160 columns", async ({ e2e: run }) => {
+    run.model.use(
+      answers("Ask me wide", () => ({
+        calls: [
+          {
+            name: "question",
+            input: {
+              questions: [
+                {
+                  question: colour.question,
+                  header: colour.header,
+                  options: colour.options,
+                  multiple: false,
+                },
+              ],
+            },
+          },
+        ],
+      })),
+      noted,
+    )
+    const t1 = await start(run, opencodeSetup!)
+    t1.resize(160, 40)
+    const calls = run.model.mark()
+    await t1.prompt("Ask me wide about the button")
+
+    const request = await dialogOf(t1, "questions")
+    const [question] = questionsOf(request).questions
+    const green = question!.options.find(({ label }) => label === "Green")!
+    await t1.answer(request.ref, {
+      dialog: idOf(request),
+      type: "questions",
+      answers: [{ question: question!.id, options: [green.id] }],
+    })
+    const told = await resulting(run.model, "Green", calls)
+    expect(result(told)).not.toContain("Blue")
+    await t1.until("Noted.")
+    await unrequested(t1)
+  })
+})
+
+// opencode draws a path under the home folder with `~` (1.19.6): a read of a file in the home
+// folder asks `← Access external directory ~`, and one in a folder under it `~/<folder>`, while
+// the dialog's patterns stay whole. The runner tells the adapter the terminals' home folder.
+describe.skipIf(!supported || !opencodeSetup)("opencode's paths under the home folder", () => {
+  const it = e2e(opencodeSetup!)
+
+  for (const [name, folder, drawn] of [
+    ["in the home folder", [], "~"],
+    ["in a folder under the home folder", ["outer"], "~/outer"],
+  ] as const) {
+    it(`answers the permission for a file ${name}, drawn as ${drawn}`, async ({ e2e: run }) => {
+      const dir = join(run.sandbox.home, ...folder)
+      mkdirSync(dir, { recursive: true })
+      const outside = join(dir, "outside.txt")
+      writeFileSync(outside, "outside-line\n")
+      run.model.use(
+        answers("Read the file at home", () => ({
+          calls: [{ name: "read", input: { filePath: outside } }],
+        })),
+        noted,
+      )
+      const t1 = await start(run, opencodeSetup!)
+      await t1.prompt("Read the file at home")
+
+      const request = await dialogOf(t1, "choices")
+      // Drawn with the platform's separator: `~\outer` on Windows.
+      expect(choices(request).title).toBe(`Access external directory ${join("~", ...folder)}`)
+      const yes = option(choices(request), /^Allow once$/, false)
+      await t1.answer(request.ref, { dialog: idOf(request), type: "choice", option: yes.id })
+      await t1.until("Noted.")
+      await unrequested(t1)
+    })
+  }
+})
+
+// Antigravity cuts a file's path too long for its confirmation's row at the dialog's edge, with
+// no mark and nothing of the rest anywhere (probed 2026-12-06, 1.5.24): a file outside the
+// workspace under folders with long names, as macOS's temp folder makes of any path, asks this.
+const agySetup = setups.find(({ agent }) => agent === "agy")
+describe.skipIf(!supported || !agySetup)("Antigravity's long paths", () => {
+  const it = e2e(agySetup!)
+
+  for (const { tool, title, input, wrote } of [
+    {
+      tool: "write_file",
+      title: "Allow creation of this file?",
+      input: { Overwrite: false, Content: "hello\n" },
+      wrote: "hello\n",
+    },
+    {
+      tool: "edit_file",
+      title: "Accept this file edit?",
+      input: { Target: "hello", Replacement: "goodbye" },
+      wrote: "goodbye\n",
+    },
+  ])
+    it(`answers ${tool}'s confirmation of a file whose path the dialog cuts`, async ({
+      e2e: run,
+    }) => {
+      const elsewhere = join(
+        run.sandbox.root,
+        "a-folder-with-a-rather-long-name-that-goes-on",
+        "and another one with spaces in it",
+        "elsewhere",
+      )
+      mkdirSync(elsewhere, { recursive: true })
+      const file = join(elsewhere, "probe.txt")
+      if (tool === "edit_file") writeFileSync(file, "hello\n")
+      run.model.use(
+        answers("Do the file", () => ({
+          calls: [{ name: tool, input: { Path: file, ...input } }],
+        })),
+        noted,
+      )
+      const t1 = await start(run, agySetup!)
+      await t1.prompt("Do the file")
+
+      const request = await dialogOf(t1, "choices")
+      expect(choices(request).title).toBe(title)
+      expect(choices(request).detail?.split("\n")[0]).toBe(file)
+      const yes = option(choices(request), /^Yes, (allow creation|accept this change)$/, false)
+      await t1.answer(request.ref, { dialog: idOf(request), type: "choice", option: yes.id })
+      await t1.until("Noted.")
+      await unrequested(t1)
+      expect(readFileSync(file, "utf8")).toBe(wrote)
+    })
+})
+
+// An edit whose diff is taller than opencode's inline view, which shows its first rows only, where
+// ctrl+f brings up the fullscreen view that shows more of it, or, taller still, its first rows
+// under a scroll bar (1.19.6). The sandbox asks only for commands; this one asks for edits too.
+describe.skipIf(!supported || !opencodeSetup)("opencode's tall edit", () => {
+  const it = e2e(opencodeSetup!)
+
+  for (const [name, length, columns] of [
+    ["answers in the fullscreen view an edit whose diff the inline view cuts", 8, 120],
+    ["answers in the fullscreen view an edit whose diff is taller than that view too", 80, 120],
+    // Beside the sidebar, inline, and side by side in the fullscreen view: its right side starts
+    // past two blank columns on every row where its line numbers have one digit, as the sidebar's
+    // words do.
+    ["answers an edit's diff drawn side by side at 160 columns", 8, 160],
+    ["answers a tall edit's diff drawn side by side at 160 columns", 80, 160],
+  ] as const)
+    it(name, async ({ e2e: run }) => {
+      const config = join(
+        run.sandbox.env.XDG_CONFIG_HOME ?? join(run.sandbox.home, ".config"),
+        "opencode",
+        "opencode.json",
+      )
+      const json = JSON.parse(readFileSync(config, "utf8")) as { permission: object }
+      writeFileSync(
+        config,
+        JSON.stringify({ ...json, permission: { ...json.permission, edit: "ask" } }),
+      )
+      const file = join(run.sandbox.project, "tall.txt")
+      const before = Array.from({ length }, (_, n) => `line ${n}\n`).join("")
+      const after = before.replaceAll("line", "row")
+      writeFileSync(file, before)
+      let edited = false
+      run.model.use(
+        answers("Edit the tall file", () => ({
+          calls: [{ name: "read", input: { filePath: file } }],
+        })),
+        own((call) => {
+          if (edited || !result(call)?.includes(`line ${length - 1}`)) return undefined
+          edited = true
+          return {
+            calls: [
+              { name: "edit", input: { filePath: file, oldString: before, newString: after } },
+            ],
+          }
+        }),
+        noted,
+      )
+      const t1 = await start(run, opencodeSetup!)
+      if (columns !== 120) t1.resize(columns, 40)
+      await t1.prompt("Edit the tall file")
+
+      const request = await dialogOf(t1, "choices")
+      expect(choices(request).title).toBe("Edit tall.txt")
+      const yes = option(choices(request), /^Allow once$/, false)
+      await t1.answer(request.ref, { dialog: idOf(request), type: "choice", option: yes.id })
+      await t1.until("Noted.")
+      await unrequested(t1)
+      expect(readFileSync(file, "utf8")).toBe(after)
+    })
 })

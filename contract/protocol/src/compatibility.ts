@@ -73,13 +73,84 @@ export const compatibility: Compatibility = {
   // 27: `projects.sync` adds a repository's `outgoing`: the commits main has that origin lacks and
   // the command that pushes them, for the Files card that offers it. Optional, so a UI reads a
   // runner before it without the card.
-  // 28: upstream's 27 with the fork's own: notes and the Todo board (`notes.*`), the Files panel's
-  // edits and imports, hiding files (`filesExclude`), browsing a runner's folders, editing a
-  // project window's file, and clearing the Inbox. The fork numbered those 12 before it took
-  // upstream's 12–27, so neither side's 12 is the other's: a UI here needs both sides', so no
-  // runner before 28, and a note's author may now be pi, which a fork UI at 12 can't read, so
-  // no UI before 28 either.
-  revision: 28,
+  // 28: `companions.part` with `file` reads the pictures a Markdown file shows, as it does a web
+  // page's files; a runner before it refuses them (NOT_FOUND), so a UI shows their alt text.
+  // 29: `projects.sync` adds the branch a repository's checkout is on (`checkout`), which the Files
+  // tree shows on the repository's row. Optional, so a UI reads a runner before it without it.
+  // 30: the handshake names the runner (`server`: the `id` it keeps across restarts and updates,
+  // and its `name`), so a client tells one runner from another where an epoch only tells its
+  // lifetimes apart. Optional, so a UI reads a runner before it without one.
+  // 31: agent modes leave Experimental: the runner serves the saved `agentMode` whatever settings'
+  // `agentModes` said, and reports `agentModes` true, so a UI before it offers its picker on
+  // Experimental. A runner before it serves Herd while its switch is off, so there a UI at 31's
+  // Solo or Swarm pick takes once the runner updates.
+  // 32: agents message across sessions and projects: a message's parties may name their
+  // project's word (`project`), where they are in different projects, and a thread whether
+  // its peer's terminal is open (`peerOpen`). Optional, so a UI before it reads them as it did.
+  // 33: Nova leaves Experimental: the runner starts it for everyone, downloading it once something
+  // asks (its launcher, `tour.prepare`, or `tour.fetch`, which the tour's offer calls again), and
+  // reports settings' `nova` true, so a UI from 26 to 32 offers Nova and its tour as switched on;
+  // its switch turned on again starts the download its tour waits for, as it never calls
+  // `tour.fetch`.
+  // Settings' `tourHelp` is the Experimental switch of the footer's Help menu, which offers the
+  // tour again; a UI offers it, and the tour after the welcome dialog, only where the runner's
+  // settings report it. A runner before it holds Nova and the tour behind settings' `nova`.
+  // 34: `tour.available` says whether Nova's free model has money left, so a UI offers the tour
+  // after the welcome dialog only while it has; one before it, or a runner before it, offers it
+  // as before.
+  // 35: runners link to each other as machines (`machines.*`, which the person calls, and
+  // `link.*`, which only a linked runner may, over the link's own connection); a UI offers
+  // machines only of a runner at 35.
+  // 36: linked runners' agents message each other (`link.roster`, `link.post`, `link.follow`,
+  // `link.release`, `link.stop`); a message handed to a linked runner says so (`handed`, a
+  // party's `runner`, a thread's `shared`), and a machine lists its projects and the messages
+  // waiting for it. A UI before it shows such a message as an ordinary one.
+  // 37: a frontend follows linked machines as a device of each (`machines.credential`, which
+  // asks a linked runner to mint one through `link.device`); `preferences.set` and the person's
+  // runner settings take when a change was made (`at`) and whether it is one carried from
+  // another runner (`carried`), and `get`/`watch` answer each key's `at`, so the newest wins key
+  // by key across runners. A runner before it drops both and keeps the last write.
+  // 38: removing a machine tells it to forget the link too (`link.drop`), now or once it can be
+  // reached, so the two can link again. A runner before it forgets only its own side.
+  // 39: a phone or browser signs in by a link (`devices.invite`, then the runner's
+  // `POST /sign-in`, which answers an HttpOnly cookie), as a device bound to its page's origin,
+  // which `link.device` carries to linked runners, whose credentials for a page are one-use
+  // tickets (`expiresAt`); any device may revoke or rename any device (`devices.rename`); a
+  // device says its `origin` and `from`, a machine its `door` (`devices.door` here, the roster's
+  // `door` there), and sign-ins are told once (`devices.signIns`). A UI offers sign-in only of a
+  // runner at 39.
+  // 40: a runner tells a linked runner the names its own devices go by now (`link.names`), as one
+  // is renamed and each time the link comes up, so the rows kept there for them are renamed too.
+  // A runner before it keeps the name it was given.
+  // 41: the app that started a runner hands it the transcript key, ends it and follows whether
+  // its agents work and what its launch check says over its own connection (`host.*`, the
+  // owner's only), rather than over a desktop utility process's parent port alone.
+  // 42: a desktop app's runner listens for other devices once the person turns it on
+  // (`listener.get`, `listener.set`), at an address they give; its door opens then. A UI offers
+  // the setting only of a runner at 42.
+  // 43: a sleeping terminal's summary says its agent rests on a failed turn
+  // (`lastTurnFailed`), so its error mark stands through sleep as a done report's does. A runner
+  // before it never sets it, and its sleepers lose the mark.
+  // 44: the person picks the shell new terminals start in (settings' `shell`, which a runner before
+  // it drops), of those the runner says it can start (`shells`); a UI offers the picker only where
+  // the runner's settings report `shell`.
+  // 45: a later part of an upload may say where in the file it goes (`terminals.upload`'s `at`),
+  // so a client sends several at once; a runner before it drops `at` and adds parts in the order
+  // they come, so a client sends it one part at a time.
+  // 46: the tunnel, a phone reaching this computer through a blind relay (`tunnel.*`, the owner's
+  // only). A UI offers it only of a runner at 46 whose `tunnel.get` doesn't answer CONFLICT, as
+  // one with no tunnel does.
+  // The fork's 28: upstream's 27 with the fork's own: notes and the Todo board (`notes.*`), the
+  // Files panel's edits and imports, hiding files (`filesExclude`), browsing a runner's folders,
+  // editing a project window's file, and clearing the Inbox. The fork numbered those 12 before it
+  // took upstream's 12–27, so neither side's 12 is the other's: a UI here needs both sides', so no
+  // runner before 28, and a note's author may now be pi, which a fork UI at 12 can't read, so no UI
+  // before 28 either.
+  // 47: upstream's 46 with the fork's own, those the fork's 28 above names. The fork's 28 was
+  // upstream's 27 with the fork's own, so a fork runner at 28 lacks upstream's 28, the pictures a
+  // Markdown file shows, which a UI here reads as a runner before 28 does: their alt text.
+  // Upstream's 29 to 46 are additive, so the fork's floor stays 28 both ways.
+  revision: 47,
   oldestClient: 28,
   oldestRunner: 28,
 }

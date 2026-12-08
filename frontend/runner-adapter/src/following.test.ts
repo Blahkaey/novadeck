@@ -12,7 +12,7 @@ const settings = (changed: Partial<RunnerSettingsState> = {}): RunnerSettingsSta
   inboxSnoozed: [],
   inboxHistory: [],
   hibernateAfterMinutes: 60,
-  agentModes: false,
+  agentModes: true,
   agentMode: "herd",
   shippingGate: false,
   worktrees: false,
@@ -67,21 +67,38 @@ describe("following another device", () => {
       const app = scripted({ shown: [], follows: true, inboxOrder: [], inboxSnoozed: [] })
       app.settingsChanges.push(
         settings({
-          agentModes: true,
           agentMode: "solo",
           hibernateAfterMinutes: null,
           welcomed: true,
         }),
       )
       await settled()
-      expect(app.backend.agentModes!.enabled.getSnapshot()).toBe(true)
       expect(app.backend.agentMode!.mode.getSnapshot()).toBe("solo")
-      expect(app.backend.hibernation!.after.getSnapshot()).toBeNull()
+      // An older runner's off: there is no off any more, so it shows the default wait.
+      expect(app.backend.hibernation!.after.getSnapshot()).toBe(60)
       expect(app.backend.agents!.welcome.getSnapshot()).toBe(false)
       expect(app.backend.inbox!.order!.getSnapshot()).toEqual([])
       app.settingsChanges.push(settings({ inboxOrder: ["a@1", "b@2"] }))
       await settled()
       expect(app.backend.inbox!.order!.getSnapshot()).toEqual(["a@1", "b@2"])
+      app.stop()
+    })
+
+    it("shows the shell another device picked, and the shells the runner finds now", async () => {
+      const app = scripted({
+        shown: [],
+        follows: true,
+        shells: { shell: "system", shells: { system: "bash", offered: ["bash"] } },
+      })
+      app.settingsChanges.push(
+        settings({ shell: "pwsh", shells: { system: "bash", offered: ["bash", "pwsh"] } }),
+      )
+      await settled()
+      expect(app.backend.terminalShell!.shell.getSnapshot()).toBe("pwsh")
+      expect(app.backend.terminalShell!.shells.getSnapshot()).toEqual({
+        system: "bash",
+        offered: ["bash", "pwsh"],
+      })
       app.stop()
     })
 

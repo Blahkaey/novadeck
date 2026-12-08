@@ -1,5 +1,5 @@
 import type { Effort, Install, Model } from "@novadeck/harness-core/harness"
-import type { AgentMode, AgentName } from "@novadeck/protocol"
+import type { AgentMode, AgentName, TerminalShell } from "@novadeck/protocol"
 import type { ProcessTrees, PtyOptions } from "@novadeck/terminal/pty"
 import type { InterruptOptions, PromptOptions } from "@novadeck/tui-input"
 
@@ -9,6 +9,7 @@ import type { DoorbellOptions } from "../messaging/doorbell.js"
 import type { InboxRecords } from "../messaging/inbox.js"
 import type { MessageRecords } from "../messaging/records.js"
 import type { Describer } from "../murmur/describer.js"
+import type { ShellSearch } from "../shell/choices.js"
 import type { InstalledShell } from "../shell/install.js"
 import type { Shipping } from "../shipping/service.js"
 import type { ClosedRecords } from "../workspaces/closed.js"
@@ -52,8 +53,20 @@ export type OpenPolicy = {
 }
 
 export type TerminalOptions = {
+  /** The system shell: `$SHELL`, or `%COMSPEC%` on Windows, when omitted (see `systemShell`). */
   shell?: string
   shellArgs?: readonly string[]
+  /**
+   * The shell the person picked for new terminals, asked as each starts: `shell` for the
+   * system's, or none, or one that isn't installed. Open terminals keep theirs.
+   */
+  shellChoice?: () => TerminalShell | undefined
+  /**
+   * Where the picked shell is looked for: the person's login environment, whose PATH holds the
+   * shells Homebrew, Nix or Scoop put where an app's own PATH has none, and /etc/shells (which a
+   * test may give its own). `env` and the system's /etc/shells when omitted.
+   */
+  shellSearch?: () => ShellSearch
   /** Variables shells get on top of `baseEnv`. */
   env?: NodeJS.ProcessEnv
   /** The environment shells start from: the runner's own when omitted. */
@@ -145,6 +158,12 @@ export type TerminalOptions = {
   clients?: ClientWindows
   /** The folder of the project a session belongs to, which names the files its agents show. */
   projectFolder?: (sessionId: string) => string | undefined
+  /**
+   * Runs a create the runner makes itself, for an agent's request no client follows, as the
+   * router runs a client's: refused for a session or project being removed. Run as it is when
+   * omitted.
+   */
+  creatingIn?: <T>(sessionId: string, work: () => Promise<T>) => Promise<T>
   /** How long an agent's request for a new terminal waits for the client's answer, in milliseconds. */
   openMs?: number
   /** Where agents' messages, their threads and the messaging pause are kept; in memory when omitted. */

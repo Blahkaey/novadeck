@@ -72,6 +72,8 @@ describe("the tour group", () => {
     tour.answered(() => (answered += 1))
     run("Answer the startup screen")
     expect(answered).toBe(1)
+    run("Tour agent: runs out of model time")
+    expect(tour.take()).toEqual({ quiet: false, spent: true })
   })
 
   it("gives each action a hint that says what appears", () => {
@@ -93,7 +95,7 @@ describe("the tour the debug panel shares with the demo", () => {
     await expect(tour.prepare()).resolves.toMatchObject({ removed: ["p1"] })
   })
 
-  it("drives the story: answers the pitch and World's question, quiets the team and Core", () => {
+  it("drives the story: answers the pitch and World's question, quiets the team and Rules", () => {
     const tour = tourOf()
     const run = runner(tour)
     const sheets: unknown[] = []
@@ -104,11 +106,11 @@ describe("the tour the debug panel shares with the demo", () => {
     tour.stopped(() => stopped.push("stop"))
     run("Tour story: answer the pitch (first game)")
     run("Tour story: answer the pitch (own words)")
-    run("Tour story: answer World's question (Red)")
+    run("Tour story: answer World's question (Hazards that hurt)")
     run("Tour agent: stop")
-    run("Tour story: the lead's pitch waits until nudged")
-    run("Tour story: Core stays quiet until nudged")
-    run("Tour story: World asks about the hero's colour")
+    run("Tour story: the lead's team waits until nudged")
+    run("Tour story: Rules stays quiet until nudged")
+    run("Tour story: World asks what the world adds")
     expect(sheets).toEqual([0, "Space pirates"])
     expect(mates).toEqual([0])
     expect(stopped).toEqual(["stop"])

@@ -18,15 +18,27 @@ type Router = Record<string, unknown>
  * one pair per connection. A test cuts the link with `drop()`, and the client reconnects; with
  * `restart()`, to a runner of a new lifetime.
  */
-export const fakeRunner = async (router: Router) => {
+export const fakeRunner = async (
+  router: Router,
+  options: {
+    /** Who each handshake says the runner is, as asked at each; none where it says undefined. */
+    readonly server?: () => { readonly id: string; readonly name: string } | undefined
+    /** The revision its handshake says, this build's where left out. */
+    readonly revision?: number
+  } = {},
+) => {
   let epoch = crypto.randomUUID()
   const links: MessagePortLike[] = []
   const handshake = {
     wire: {
-      handshake: api.wire.handshake.handler(() => ({
-        epoch,
-        protocolVersion: compatibility.revision,
-      })),
+      handshake: api.wire.handshake.handler(() => {
+        const server = options.server?.()
+        return {
+          epoch,
+          protocolVersion: options.revision ?? compatibility.revision,
+          ...(server !== undefined && { server }),
+        }
+      }),
     },
   }
   const handler = new RPCHandler({ ...router, ...handshake } as never)

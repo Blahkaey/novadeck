@@ -32,14 +32,20 @@ export type Row = {
   readonly browser?: boolean
   readonly relay?: boolean
   readonly electron?: boolean
+  /**
+   * `runner` where the row runs the runner's tests: on the Node the desktop app runs it on
+   * (backend/runner/node.json), not the repository's (.github/actions/setup's `node`).
+   */
+  readonly node?: "runner"
   readonly shard: number
   readonly command: string
 }
 
 /**
  * Windows's rows for every test, as Linux's in three parts (the root's `test:shard1`-`3`): what
- * it ran before it followed the change. Its two browser parts run the specs' Mac pass too
- * (frontend/specs' `eachPlatform`). quality.yml falls back to these where the plan's are missing.
+ * it ran before it followed the change. Each part runs a third of the specs, with their Mac pass
+ * (frontend/specs' `eachPlatform`), so each has a browser. quality.yml falls back to these where
+ * the plan's are missing.
  */
 export const wholeWindows: readonly Row[] = [
   {
@@ -47,6 +53,7 @@ export const wholeWindows: readonly Row[] = [
     os: "windows-latest",
     browser: true,
     relay: true,
+    node: "runner",
     shard: 1,
     command: "npm run test:shard1",
   },
@@ -55,10 +62,18 @@ export const wholeWindows: readonly Row[] = [
     os: "windows-latest",
     browser: true,
     electron: true,
+    node: "runner",
     shard: 2,
     command: "npm run test:shard2",
   },
-  { name: "Test (Windows, 3/3)", os: "windows-latest", shard: 3, command: "npm run test:shard3" },
+  {
+    name: "Test (Windows, 3/3)",
+    os: "windows-latest",
+    browser: true,
+    node: "runner",
+    shard: 3,
+    command: "npm run test:shard3",
+  },
 ]
 
 /**
@@ -72,6 +87,7 @@ export const systemWindows: readonly Row[] = [
     browser: true,
     relay: true,
     electron: true,
+    node: "runner",
     shard: 0,
     command: "npm run test:system",
   },
@@ -96,6 +112,7 @@ export const wholeMacos: readonly Row[] = [
     browser: true,
     relay: true,
     electron: true,
+    node: "runner",
     shard: 1,
     command: "npm run test:macos1",
   },
@@ -123,6 +140,7 @@ export const systemMacos: readonly Row[] = [
     browser: true,
     relay: true,
     electron: true,
+    node: "runner",
     shard: 0,
     command: "npm run test:system",
   },

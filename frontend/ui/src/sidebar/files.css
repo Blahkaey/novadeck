@@ -39,20 +39,22 @@
    The agents strip above the tree is a `.files-strip` of `.files-agent` buttons, wrapping onto
    as many lines as it needs. A squad's buttons sit together in a `.files-squad` track. On a
    button, aria-pressed="true" is kept, data-kept="true" that it wears the kept tint itself (not
-   so in a squad kept whole, whose track wears it: data-kept on the `.files-squad`), and
-   data-following="true" that nothing is kept and its terminal is selected: strong text only.
+   so in a squad kept whole, whose track wears it: data-kept on the `.files-squad`).
    Compact mono text, muted, a soft background on hover; the kept tint is the strong colour at
    16%, with the strong colour as text. The track is --files-squad-bg (the text colour at 7% on
    a dark sidebar, 13% on a light one).
 
-   A repository's sync with its origin's main (FilesSync.tsx): where it asks a look (main behind,
-   commits to push, a catch-up that changed a lockfile), until that is done, the rail's attention dot (`.attention-dot.files-sync-dot`) on its folder icon
-   (data-repo); a press anywhere on its row opens the card, and only its `.files-twisty`
-   (data-folds) folds it; a closed folder hiding such a repository wears the same dot. A tree
-   that starts inside a repository has a `.files-sync-line` over it instead, a row of the tree's
-   look: its branch icon with the dot, `.files-sync-branch` and `.files-sync-name`. The card is a
-   `.files-card`, the sheet recipe's card pointing at its
-   repository's row (or that line), holding a `.files-sheet` (data-tint="success" | "warning" |
+   A repository's row wears git's folder icon and ends in its `.files-repo-mark` (FilesSync.tsx):
+   its branch icon, whose `.files-repo-branch` unfolds beside it under the pointer, data-off="true"
+   where the checkout is off main. Its sync with its origin's main: where it asks a look (main
+   behind, commits to push, a catch-up that changed a lockfile), until that is done, the mark is a
+   button (data-asks, data-open while its card shows) wearing the rail's attention dot
+   (`.attention-dot.files-sync-dot`), and a press on it opens the card; a press on the rest of the
+   row folds it, as on any folder. A closed folder hiding such a repository wears the dot on its
+   icon. A tree
+   that starts inside a repository has the same mark in the panel's header, beside its title
+   (data-alone). The card is a `.files-card`, the sheet recipe's card pointing at its
+   repository's row (or the panel's header), holding a `.files-sheet` (data-tint="success" | "warning" |
    "danger" | "ink", the tag's) that reads as a terminal's readout: a `.files-readout-head`, the sheet's
    head (the tag; the crumb, a nested repository's `.files-crumb-folder` and its `.sheet-title`;
    `.files-route`; close), a
@@ -112,7 +114,7 @@
 .files-row[data-ignored="true"]:not(:has(.files-sync-dot)) {
   opacity: var(--files-ignored-opacity, 0.5);
 }
-/* The row a card points at, highlighted as the line over the tree is while its card shows. */
+/* The row a card points at, highlighted while its card shows. */
 .files-row[data-pointed="true"] {
   --_bg: var(--item-highlighted-bg, var(--color-shell));
   --_border-color: var(--item-highlighted-border-color, var(--color-line));
@@ -124,15 +126,39 @@
    ignored by it, and its dot asks a look whichever agent is lit. Such a row is a folder, with no
    trail of its own. */
 .files-row:has(.files-sync-dot)
-  :is(.files-guide, .files-twisty, .files-icon > svg, .files-name, .files-chips) {
+  :is(
+    .files-guide,
+    .files-twisty,
+    .files-icon > svg,
+    .files-name,
+    .files-chips,
+    .files-repo-mark > svg,
+    .files-repo-branch
+  ) {
   transition: opacity var(--motion-state) var(--ease-interface);
 }
 .files-row:has(.files-sync-dot)[data-ignored="true"]
-  :is(.files-guide, .files-twisty, .files-icon > svg, .files-name, .files-chips) {
+  :is(
+    .files-guide,
+    .files-twisty,
+    .files-icon > svg,
+    .files-name,
+    .files-chips,
+    .files-repo-mark > svg,
+    .files-repo-branch
+  ) {
   opacity: var(--files-ignored-opacity, 0.5);
 }
 .files-row:has(.files-sync-dot)[data-dim="true"]
-  :is(.files-guide, .files-twisty, .files-icon > svg, .files-name, .files-chips) {
+  :is(
+    .files-guide,
+    .files-twisty,
+    .files-icon > svg,
+    .files-name,
+    .files-chips,
+    .files-repo-mark > svg,
+    .files-repo-branch
+  ) {
   opacity: var(--files-dim-opacity, 0.3);
 }
 .files-row[data-cut="true"] {
@@ -170,18 +196,6 @@
   flex: none;
   justify-content: center;
   color: var(--_icon-fg);
-}
-/* While a repository's row opens its card, the twisty alone folds it: a hit area the row's full
-   height and 4px wider each side, its chevron strong under the pointer. */
-.files-twisty[data-folds="true"] {
-  align-self: stretch;
-  align-items: center;
-  margin-inline: -4px;
-  padding-inline: 4px;
-  box-sizing: content-box;
-}
-.files-twisty[data-folds="true"]:hover {
-  color: var(--color-ink);
 }
 .files-twisty svg {
   transition: transform var(--motion-feedback) var(--ease-interface);
@@ -437,26 +451,99 @@
     0 0 0 1.5px var(--region-sidebar-bg, var(--color-shell));
 }
 
-/* Over a tree that starts inside a repository, while it asks a look: a row of the tree's own look,
-   its branch icon (with the dot), the branch and the repository's name. */
-.files-sync-line {
-  flex: none;
-  height: 26px;
-  margin: 2px 0 4px;
+/* A repository's mark at its row's end (FilesSync.tsx): its branch icon, whose name unfolds beside it
+   under the pointer, with the row's keyboard focus or while its card shows, as a terminal's handle
+   does in its window's header (window.css): a moment's wait under the pointer, so one passing over
+   leaves it folded, and always open without a pointer that hovers. The name gives way to the
+   repository's, cut at 12ch. Amber off main. A mark that opens a card is in ink, with a soft
+   ground under the pointer and a line while its card shows; its dot sits on the icon's corner. */
+.files-repo-mark {
+  display: inline-flex;
+  position: relative;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: var(--radius-control);
+  color: var(--_icon-fg);
+  font-family: var(--window-metadata-font, var(--font-mono));
   font-size: var(--text-caption);
+  white-space: nowrap;
 }
-.files-sync-line > .files-row-select {
-  gap: 6px;
-  padding-left: 12px;
-}
-.files-sync-branch {
+.files-repo-mark > svg {
   flex: none;
-  color: var(--color-ink);
-  font-family: var(--font-mono);
-  font-weight: 500;
 }
-.files-sync-name {
-  color: var(--color-muted);
+.files-chips:has(+ .files-repo-mark) {
+  padding-right: 2px;
+}
+.files-repo-branch {
+  min-width: 0;
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  text-overflow: ellipsis;
+  transition:
+    max-width var(--motion-layout) var(--ease-interface),
+    padding var(--motion-layout) var(--ease-interface),
+    opacity var(--motion-feedback) var(--ease-interface);
+}
+.files-repo-mark:is(:hover, [data-open="true"]) .files-repo-branch,
+.files-row:has(> .files-row-select:focus-visible) .files-repo-branch {
+  max-width: 12ch;
+  padding-left: 5px;
+  opacity: 1;
+}
+.files-repo-mark:hover .files-repo-branch {
+  transition-delay: 60ms;
+}
+@media (hover: none) {
+  .files-repo-mark .files-repo-branch {
+    max-width: 12ch;
+    padding-left: 5px;
+    opacity: 1;
+  }
+}
+.files-repo-mark[data-asks="true"] {
+  color: var(--color-ink);
+  cursor: pointer;
+}
+.files-repo-mark[data-off="true"] {
+  color: var(--color-warning-fg);
+}
+.files-repo-mark[data-asks="true"]:is(:hover, [data-open="true"]) {
+  background-color: var(--color-soft);
+}
+.files-repo-mark[data-open="true"] {
+  box-shadow: inset 0 0 0 var(--border-width, 1px) var(--color-line);
+}
+.files-repo-mark > .files-sync-dot {
+  top: 2px;
+  right: auto;
+  left: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .files-repo-branch {
+    transition: none;
+  }
+}
+
+/* The project's own repository's mark, in the panel's header beside its title (data-alone): the
+   same mark, a control of its own, in the icons' muted colour; its branch unfolds with its own
+   keyboard focus too, and its dot is cut out of the soft ground it wears under the pointer. */
+.files-repo-mark[data-alone] {
+  --_icon-fg: var(--item-icon-fg, var(--color-muted));
+  margin-right: 0;
+}
+.files-repo-mark[data-alone]:focus-visible .files-repo-branch {
+  max-width: 12ch;
+  padding-left: 5px;
+  opacity: 1;
+}
+.files-repo-mark[data-alone][data-asks="true"]:is(:hover, :focus-visible, [data-open="true"]) {
+  --_bg: var(--color-soft);
+  background-color: var(--color-soft);
 }
 
 /* The card a repository's icon opens, a terminal's readout: a head strip, a log on the terminal's own ground and
@@ -766,7 +853,6 @@
 .files-agent:hover {
   background-color: var(--color-soft);
 }
-.files-agent[data-following="true"],
 .files-agent[data-kept="true"],
 .files-agent[aria-pressed="true"] {
   color: var(--color-strong);

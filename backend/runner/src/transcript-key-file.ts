@@ -1,12 +1,12 @@
 // A standalone runner's transcript key: a file, as a server has no keychain to wrap one. The
 // file holds the base64 of 32 bytes, as `openssl rand -base64 32` prints (URL-safe or unpadded
-// too), and is made at
-// 0600 where it is missing. It keeps transcripts out of the database file alone (a copy
-// attached to a report, a backup of just the database) and from the machine's other users; not
-// from root, the runner's own user, or a copy of the whole data folder. A key kept encrypted
-// at rest is a path away: a systemd credential (`$CREDENTIALS_DIRECTORY/…`) or a Docker secret.
-// The desktop app keeps its key behind the system's keychain instead (apps/desktop's
-// transcript-key.ts).
+// too), or the 32 bytes themselves, as earlier runners made the file NOVADECK_TRANSCRIPT_KEY_FILE
+// named, and is made at 0600 where it is missing. It keeps transcripts out of the database file
+// alone (a copy attached to a report, a backup of just the database) and from the machine's
+// other users; not from root, the runner's own user, or a copy of the whole data folder. A key
+// kept encrypted at rest is a path away: a systemd credential (`$CREDENTIALS_DIRECTORY/…`) or a
+// Docker secret. The desktop app keeps its key behind the system's keychain instead
+// (apps/desktop's transcript-key.ts).
 import { randomBytes, randomUUID } from "node:crypto"
 import { link, mkdir, open, readFile, rm, stat } from "node:fs/promises"
 import { dirname } from "node:path"
@@ -72,11 +72,13 @@ const files: Files = {
 }
 
 /**
- * The key in `text`, or null where it is not the base64 of 32 bytes: standard or URL-safe,
- * padded or not, with space around it, as secret stores write it.
+ * The key in a key file's `bytes`: the 32 bytes themselves, as earlier runners made a key
+ * file they were named, or their base64, standard or URL-safe, padded or not, with space around it, as
+ * secret stores write it; null where it is neither. No base64 of 32 bytes is 32 bytes long.
  */
-export const keyIn = (text: string): Uint8Array | null => {
-  const trimmed = text.trim()
+const keyIn = (bytes: Buffer): Uint8Array | null => {
+  if (bytes.length === keyBytes) return new Uint8Array(bytes)
+  const trimmed = bytes.toString("utf8").trim()
   if (!/^[A-Za-z0-9+/_-]{43}=?$/.test(trimmed)) return null
   const key = Buffer.from(trimmed.replaceAll("-", "+").replaceAll("_", "/"), "base64")
   return key.length === keyBytes ? key : null
@@ -94,7 +96,7 @@ export const loadTranscriptKeyFile = async (
 ): Promise<Uint8Array | null> => {
   const { path, platform, log } = host
   const read = async (): Promise<Uint8Array | null> => {
-    const key = keyIn((await io.readFile(path)).toString("utf8"))
+    const key = keyIn(await io.readFile(path))
     if (!key) {
       log.warn(
         "transcript-key.invalid",

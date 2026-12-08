@@ -70,6 +70,13 @@ const terminal = (
     after?: (escapes: number) => string | undefined
     /** A row far from the box that counts up by itself, which the profile's calm reads without. */
     ticking?: boolean
+    /**
+     * How long the event loop stalls, once, on the first read 200 ms after the first key
+     * written, as a loaded runner's does: past the time the keys are given, before their sign.
+     */
+    stallMs?: number
+    /** How long after Up what it takes shows in the box (at once if absent). */
+    takeAfterMs?: number
     /** What the person types once the box has read the same text twice, as the clear is decided. */
     typesOnSteady?: string
     /** How many reads running of the same text come before they show (2 if absent). */
@@ -78,6 +85,11 @@ const terminal = (
     settleMs?: number
     /** Whether what Up takes puts the box in its shell mode. */
     shellOnceTaken?: boolean
+    /**
+     * How many of the first shell-leaving keys empty the box but leave it in its shell mode,
+     * as opencode's Backspace lost behind a Ctrl-C it took late.
+     */
+    leavesLost?: number
     /** The lines of the one queued message the screen shows in full before Up, where it does. */
     shows?: readonly string[] | undefined
     /** The host's own prompt that waits with those lines, as `queuedWords` tells it. */
@@ -94,6 +106,8 @@ const terminal = (
   let pending = false
   let recalled = false
   let ups = 0
+  let leavesLost = options.leavesLost ?? 0
+  let stuckInShell = false
   const typed: string[] = []
   // When each key was typed, in milliseconds since the terminal was made.
   const typedAt: number[] = []
@@ -107,7 +121,10 @@ const terminal = (
       let last = first
       while (screen.rows[last + 1]?.startsWith("  ")) last += 1
       const lines = screen.rows.slice(first, last + 1).map((row) => row.slice(2))
-      const mode = options.shellOnceTaken && box !== "" ? "shell" : (options.mode ?? "prompt")
+      const mode =
+        stuckInShell || (options.shellOnceTaken && box !== "")
+          ? "shell"
+          : (options.mode ?? "prompt")
       const text = lines.join("\n").trimEnd()
       return { text, mode, first, last, ...(options.clipped && text !== "" && { clipped: true }) }
     },
@@ -160,6 +177,8 @@ const terminal = (
   let typesAfter: { looks: number; text: string } | undefined
   let steady = 0
   let last: string | undefined
+  let wroteAt: number | undefined
+  let stalled = false
   // The input holds an entry took, and whether one is in force.
   const holds: { held: boolean; settled: boolean }[] = []
   // The person's keys a hold kept back, which go out as it lets go and show a moment later.
@@ -175,6 +194,17 @@ const terminal = (
     profile: () => profile,
     prompt: () => options.prompt,
     screen: () => {
+      if (
+        options.stallMs !== undefined &&
+        !stalled &&
+        wroteAt !== undefined &&
+        Date.now() - wroteAt >= 200
+      ) {
+        stalled = true
+        const until = Date.now() + options.stallMs
+        // A synchronous stall, as a loaded runner's, which holds the timers back with it.
+        while (Date.now() < until) continue
+      }
       if (typesAfter && (typesAfter.looks -= 1) < 0) {
         box = typesAfter.text
         typesAfter = undefined
@@ -208,14 +238,19 @@ const terminal = (
     ...(options.hostQueued !== undefined && { queuedUnseen: () => options.hostQueued! }),
     write: (_id, data) => {
       written.push(data)
+      wroteAt ??= Date.now()
       heldAtWrites.push(holds.some((hold) => hold.held))
       if (data === UP) {
         ups += 1
         const took = options.takes?.(ups)
-        if (took === "recall") {
-          recalled = true
-          box = options.prompt ?? "An earlier prompt"
-        } else if (took !== undefined) box = took
+        const take = () => {
+          if (took === "recall") {
+            recalled = true
+            box = options.prompt ?? "An earlier prompt"
+          } else if (took !== undefined) box = took
+        }
+        if (options.takeAfterMs === undefined) take()
+        else setTimeout(take, options.takeAfterMs).unref()
         return true
       }
       if (data === DOWN) {
@@ -223,7 +258,11 @@ const terminal = (
         box = ""
         return true
       }
-      if ((data === ERASE || data === LEAVE) && options.clears !== false) box = ""
+      if (data === LEAVE && options.clears !== false) {
+        box = ""
+        stuckInShell = leavesLost > 0
+        if (leavesLost > 0) leavesLost -= 1
+      } else if (data === ERASE && options.clears !== false) box = ""
       else if (data === CLEAR && options.clearBrings !== undefined && written.length === 1)
         box = options.clearBrings
       else if (data === CLEAR && options.slow) {
@@ -526,6 +565,15 @@ describe("interrupts", () => {
       expect(t.typed).toEqual([ESC])
     })
 
+    it("looks once more after a stall that outlasts the time the take is given", async () => {
+      // The queue shows in the box 300 ms after Up, as the loop stalls past the 600 ms it waits:
+      // the read that straddled the stall shows the box empty, the one after it doesn't.
+      const t = taken({ takeAfterMs: 300, stallMs: 600 })
+      expect(await t.interruptIn()).toEqual({ returned: "Queued beta\nQueued gamma" })
+      expect(t.written).toEqual([UP, ERASE])
+      expect(t.typed).toEqual([ESC])
+    })
+
     describe("where the program takes a queued message back as a placeholder", () => {
       const lines = ["Queued beta", "second", "third", "fourth", "fifth"]
       const words = lines.join("\n")
@@ -632,6 +680,22 @@ describe("interrupts", () => {
       })
       expect(await t.interruptIn()).toEqual({ returned: "!echo hi" })
       expect(t.written).toEqual([UP, LEAVE])
+    })
+
+    it("leaves the shell mode again where its keys emptied the box but left it in the mode", async () => {
+      let took = false
+      const t = terminal({
+        queued: () => !took,
+        prompt: "Hold on",
+        shellOnceTaken: true,
+        leavesLost: 1,
+        takes: () => {
+          took = true
+          return "echo hi"
+        },
+      })
+      expect(await t.interruptIn()).toEqual({ returned: "!echo hi" })
+      expect(t.written).toEqual([UP, LEAVE, LEAVE])
     })
 
     it("waits out the settle after its Escape before the next Stop looks", async () => {
@@ -1132,11 +1196,23 @@ describe("interrupts", () => {
   }, 10_000)
 
   it("leaves what the person typed while no queued turn came, pressing no second Escape over it", async () => {
-    const t = terminal({ queued: true, prompt: "Hold on", working: () => t.typed.length === 0 })
-    const stopping = t.interrupt()
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    t.personTypes("mine")
-    expect(await stopping).toEqual({ returned: undefined })
+    // They type as the wait for a queued turn begins, which is the first time the host is
+    // asked after the Escape whether a turn works: a wall-clock moment would land before the
+    // box has settled when a loaded runner stalls the event loop.
+    let typed = false
+    const t = terminal({
+      queued: true,
+      prompt: "Hold on",
+      working: () => {
+        if (t.typed.length === 0) return true
+        if (!typed) {
+          typed = true
+          t.personTypes("mine")
+        }
+        return false
+      },
+    })
+    expect(await t.interrupt()).toEqual({ returned: undefined })
     expect(t.typed).toEqual([ESC])
     expect(t.written).toEqual([])
   })
@@ -1160,21 +1236,27 @@ describe("interrupts", () => {
 
   it("returns the person's text with the queued one where the queued turn came after they typed", async () => {
     const pressed: number[] = []
+    // They type past the box settling after the first Escape, before the queued turn comes:
+    // as the wait for that turn begins, not at a wall-clock moment a stalled runner overruns.
+    let typed = false
     const t = terminal({
       queued: true,
       prompt: "Hold on",
-      working: () => pressed.length === 0 || Date.now() - pressed[0]! >= 600,
+      working: () => {
+        if (pressed.length > 0 && !typed) {
+          typed = true
+          t.personTypes("mine")
+          return false
+        }
+        return pressed.length === 0 || Date.now() - pressed[0]! >= 600
+      },
       // The second Escape stops the queued turn, which puts its message after theirs.
       after: (escapes) => {
         pressed.push(Date.now())
         return escapes === 2 ? "mine\nQueued beta" : undefined
       },
     })
-    const stopping = t.interrupt()
-    // Past the box settling after the first Escape, before the queued turn comes.
-    await new Promise((resolve) => setTimeout(resolve, 350))
-    t.personTypes("mine")
-    expect(await stopping).toEqual({ returned: "mine\nQueued beta" })
+    expect(await t.interrupt()).toEqual({ returned: "mine\nQueued beta" })
     expect(t.typed).toEqual([ESC, ESC])
   })
 
@@ -1185,6 +1267,20 @@ describe("interrupts", () => {
       slow: true,
       hintAfterMs: 300,
       ticking: true,
+      prompt: "Say hi",
+      after: () => "Say hi",
+    })
+    expect(await t.interrupt()).toEqual({ returned: undefined })
+    expect(t.written).toEqual([CLEAR, ONE])
+  })
+
+  it("looks once more after a stall that outlasts the time the clear keys are given", async () => {
+    // The loop stalls past that time before the TUI's hint is drawn, as on a loaded macOS
+    // runner: the read that straddled the stall shows nothing of the keys, the one after it does.
+    const t = terminal({
+      slow: true,
+      hintAfterMs: 300,
+      stallMs: 600,
       prompt: "Say hi",
       after: () => "Say hi",
     })

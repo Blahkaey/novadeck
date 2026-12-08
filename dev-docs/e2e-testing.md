@@ -51,13 +51,13 @@ against the hook timeout (ten minutes) rather than a test's. A harness left out 
 `backend/runner/vitest.e2e.config.ts` includes them. The unit tests for its parts
 (`src/e2e/**/*.test.ts`) run with the rest.
 
-| Variable                      | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NOVADECK_E2E_CACHE`          | Where harnesses are installed. Defaults to `$XDG_CACHE_HOME/novadeck/e2e`, or `~/.cache/novadeck/e2e` without XDG_CACHE_HOME                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `NOVADECK_E2E_HARNESS=latest` | Installs and runs each harness's newest release instead of its pin, as a drift check                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `NOVADECK_E2E_AGENTS`         | The harnesses to run, comma-separated (`claude`, `codex`, `agy`); all when unset. `selected(setup)` in `fixture.ts` reads it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `NOVADECK_E2E_SPACED=1`       | Names the sandbox with a space (`novadeck e2e-…`), so the home and Novadeck's launcher are too, as Windows CI's quirks job runs it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `NOVADECK_E2E_TRACES`         | Where a failed test writes its trace (`trace.ts`): each hook's report and when its hook started, what runs under each terminal as a test fails in its body or setup (each process's command line), the person's keys, each delivery change, each fact told an agent's activity and what it made of it, each answer to a hook, each look and decision of the doorbell (`doorbell <handle> …`: whether it looked, why not, the screen's calm, the reading, the gate's verdict, a ring's start, its paste check and its end), and the model's calls; `transcripts.e2e.ts` also copies the harness's raw transcript, as `transcripts-<agent>-raw-<file>`. CI uploads them as an artifact. Unset, nothing is traced |
+| Variable                      | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NOVADECK_E2E_CACHE`          | Where harnesses are installed. Defaults to `$XDG_CACHE_HOME/novadeck/e2e`, or `~/.cache/novadeck/e2e` without XDG_CACHE_HOME                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `NOVADECK_E2E_HARNESS=latest` | Installs and runs each harness's newest release instead of its pin, as a drift check                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `NOVADECK_E2E_AGENTS`         | The harnesses to run, comma-separated (`claude`, `codex`, `agy`); all when unset. `selected(setup)` in `fixture.ts` reads it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `NOVADECK_E2E_SPACED=1`       | Names the sandbox with a space (`novadeck e2e-…`), so the home and Novadeck's launcher are too, as Windows CI's quirks job runs it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `NOVADECK_E2E_TRACES`         | Where a failed test writes its trace (`trace.ts`): each hook's report and when its hook started, what runs under each terminal as a test fails in its body or setup (each process's command line), the person's keys, each delivery change, each fact told an agent's activity and what it made of it, each answer to a hook, each request's dialog as the runner tells it anew (with its screen's first row and last ones), each look and decision of the doorbell (`doorbell <handle> …`: whether it looked, why not, the screen's calm, the reading, the gate's verdict, a ring's start, its paste check and its end), and the model's calls; `transcripts.e2e.ts` also copies the harness's raw transcript, as `transcripts-<agent>-raw-<file>`. CI uploads them as an artifact. Unset, nothing is traced |
 
 In CI (`.github/workflows/e2e.yml`) each harness runs in a job of its own, which runs
 the whole suite with `NOVADECK_E2E_AGENTS` set to that harness, so the scenarios across
@@ -75,8 +75,15 @@ the local actions `.github/actions/e2e-harness-cache/restore` and `…/save`, wh
 harness's pin themselves; the workflow calls each once per harness, as steps can't loop.
 
 A `plan` job runs first and decides which rows the jobs get (`scripts/e2e/plan`; its rules
-are unit-tested in `plan.test.ts`), so a pull request runs only what it can affect. The
-nightly schedule and a manual dispatch run everything. A pull request runs every row when
+are unit-tested in `plan.test.ts`), so a pull request runs only what it can affect. A
+dispatch, as the nights are, runs everything, unless its `harnesses` input names some
+(`-f harnesses=codex`, ids apart by commas): then only their rows run, on all three systems
+and the whole suite on macOS, with their Windows quirks and the Mixed job, whose scenarios
+run every harness together; the probes, when asked for, still run every harness's. Its run is
+titled `E2E on the pinned harnesses, only codex`, so it never counts as the pinned night
+for a promotion, nor reports as a night. An id no pin has, or an input naming none, fails
+the plan. A pull request
+runs every row when
 turbo's lists (`turbo ls --affected`, from the pull request's base to its head, and the
 runner's own `turbo ls --filter @novadeck/runner...`) or git's list of changed files can't
 be had, on all three systems when git's list is missing and on those its files choose
@@ -108,8 +115,8 @@ only for a change to the runner, `libraries/terminal`, `libraries/wire`,
 `libraries/sandbox`, the emulator's headless side, the harnesses, the relay, node-pty's
 patch, the workflow, `scripts/e2e/` or the harness cache's actions, as those are what can
 break on one system alone; the protocol, the engines, the lockfile and the dependency
-configuration run Linux alone. The nightly schedule and a manual dispatch run all three, as
-does a pull request when git's list can't be had. The quirks job runs when Windows does.
+configuration run Linux alone. A dispatch, as the nights are, runs all three, as does a pull
+request when git's list can't be had. The quirks job runs when Windows does.
 macOS runners are the scarce ones (a free account runs about five at once), which is why a
 change reaches them only by one of the paths above.
 
@@ -162,9 +169,11 @@ again without it. These tests skip anywhere else. Its traces upload as
 
 | Harness     | Published as                                                                               | Version |
 | ----------- | ------------------------------------------------------------------------------------------ | ------- |
-| Claude Code | npm, `@anthropic-ai/claude-code`                                                           | 2.1.331 |
-| Codex       | npm, `@openai/codex`                                                                       | 0.172.0 |
-| Antigravity | an archive, by its address and SHA-512 (Linux, macOS, Windows; x86-64, and arm64 on macOS) | 1.5.16  |
+| Claude Code | npm, `@anthropic-ai/claude-code`                                                           | 2.1.337 |
+| Codex       | npm, `@openai/codex`                                                                       | 0.174.0 |
+| Antigravity | an archive, by its address and SHA-512 (Linux, macOS, Windows; x86-64, and arm64 on macOS) | 1.5.25  |
+| opencode    | npm, `opencode-ai`                                                                         | 1.19.6  |
+| pi          | npm, `@earendil-works/pi-coding-agent`                                                     | 1.8.0   |
 
 `install.ts` installs each harness into `<cache>/<harness>-<version>`, staging it first
 in a folder with a random name so an interrupted install never counts as done, and
@@ -183,6 +192,16 @@ pinned SHA-512 before anything of it runs, and only its program is kept, as `agy
 `NOVADECK_E2E_HARNESS=latest` it reads that manifest for the newest release instead. A
 copy of a harness installed anywhere else on the machine is never used. To move a pin,
 change it and run the suite.
+
+A pin bump's pull request changes `harnesses.json`, in `backend/runner/`, so its own run
+runs every harness on all three systems, but on macOS only the core scenarios, as any pull
+request does. Before it merges, dispatch the whole suite for that harness on its branch:
+`gh workflow run e2e.yml --ref <branch> -f harnesses=codex` (its id in `harnesses.json`).
+That runs its shards on all three systems, its Windows quirks and Mixed, in a fraction of a
+whole run's time, which waits hours for the three shared Macs. Name every harness whose pin
+moves (`-f harnesses=claude,agy`). A pin bump that also changes code every harness runs
+(the runner's beyond that harness's own tests, the protocol, the terminal library)
+dispatches without `harnesses`, to run everything.
 
 A pin may also name the programs its harness fetches for itself at its first start online,
 which the suite, offline, installs beside it (`tools`): pi lists files for its `@` menu with
@@ -951,7 +970,7 @@ probe output, and keep their own loader.
 ### Probes and CI
 
 Pull requests' E2E jobs leave the probes out (`vitest.e2e.config.ts` runs them only when
-`NOVADECK_E2E_PROBES` is set); the nightly runs them, in six Probes jobs per harness on
+`NOVADECK_E2E_PROBES` is set); the latest-harness night runs them, in six Probes jobs per harness on
 Linux (the held reply's two halves, the box probes, the ask probes, the long ones (`agent-exit`, `add-dir-git`, `startup-screens`, `queued-stop`), and the rest: a job's
 files run one after another, and in one job they took over 90 minutes),
 against each harness's latest release (a dispatch with `probes` runs them too, at the
@@ -979,6 +998,12 @@ The `agent-exit` probe also runs on macOS and Windows, as what it times is the s
 long each harness takes to exit once the runner hangs up its terminal. The
 Exit probe workflow runs it on all three when it or that workflow changes, a job per harness
 and one with them all at once, and keeps its findings as `agent-exit-<harness>-<OS>`.
+
+The nights are started by hand on `main` when the Macs are free, as before a promotion (they
+had crons until 2026-12-04, which GitHub started 12 to 25 hours late, in the day). The pinned
+one comes with Nightly Quality, which starts it once its own tests are done
+(`gh workflow run quality-nightly.yml --ref main`); the latest-harness one, with its probes,
+is `gh workflow run e2e.yml --ref main -f harness=latest -f probes=true`.
 
 A failed night, probes included, opens the "Nightly E2E is failing" issue or adds to it,
 and the first green night closes it (`.github/workflows/nightly.yml`, `scripts/nightly`).

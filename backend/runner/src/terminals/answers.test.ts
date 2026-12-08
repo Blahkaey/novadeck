@@ -104,8 +104,21 @@ const terminal = (
      * facts, with the keys "R" to bring it into view (which do, unless `stuck`).
      */
     held?: boolean | "stuck"
-    /** A real adapter reads the screen, and the screen is these rows: no fake TUI. */
-    real?: { adapter: DialogAdapter; rows: readonly string[] }
+    /**
+     * A real adapter reads the screen, and the screen is these rows: no fake TUI. `press` gives
+     * the rows a key leaves, or undefined where it changes nothing.
+     */
+    real?: {
+      adapter: DialogAdapter
+      rows: readonly string[]
+      press?: (keys: string) => readonly string[] | undefined
+      /** The cells the screen lights by background alone (`ScreenText.lit`) for its rows. */
+      lit?: (rows: readonly string[]) => readonly string[] | undefined
+      /** The rows each look at the screen gives, as a TUI that keeps redrawing draws them. */
+      draw?: (rows: readonly string[]) => readonly string[]
+    }
+    /** The request's facts, where a real adapter reads its dialog; `ls`'s by default. */
+    facts?: RequestFacts
     /** Runs after each write, as the TUI redraws. */
     after?: (tui: FakeTui) => void
     /**
@@ -126,6 +139,8 @@ const terminal = (
   } = {},
 ) => {
   const tui = new FakeTui()
+  let realRows = options.real?.rows ?? []
+  const asks = options.facts ?? facts
   const calls: string[] = []
   const locks: string[] = []
   let closed = false
@@ -292,13 +307,13 @@ const terminal = (
       ref === "r2"
         ? options.twinWaits?.() === false
           ? undefined
-          : { facts, actor: null, adapter: adapter(), others: [] }
+          : { facts: asks, actor: null, adapter: adapter(), others: [] }
         : ref === "r1" && (options.waiting?.() ?? true)
           ? {
               facts:
                 options.turnEndsAfter !== undefined && ++asked > options.turnEndsAfter
-                  ? { ...facts, turnEnded: true as const }
-                  : facts,
+                  ? { ...asks, turnEnded: true as const }
+                  : asks,
               actor: null,
               adapter: options.adapter === false ? undefined : adapter(),
               others: (
@@ -307,10 +322,16 @@ const terminal = (
             }
           : undefined,
     ringing: () => undefined,
-    screen: () =>
-      Promise.resolve(options.real ? screen({ rows: [...options.real.rows] }) : tui.screen()),
+    screen: () => {
+      if (!options.real) return Promise.resolve(tui.screen())
+      const lit = options.real.lit?.(realRows)
+      return Promise.resolve(
+        screen({ rows: [...(options.real.draw?.(realRows) ?? realRows)], ...(lit && { lit }) }),
+      )
+    },
     press: (_terminal, data) => {
       tui.write(data)
+      realRows = options.real?.press?.(data) ?? realRows
       if (data === "R" && options.held === true) tui.state = "ask"
       options.after?.(tui)
       return true
@@ -360,6 +381,7 @@ const terminal = (
   })
   const answers = new Answers(host, queue, {
     stillMs: 5,
+    revealStillMs: 5,
     readMs: 100,
     pollMs: 5,
     answeredMs: 100,
@@ -374,7 +396,7 @@ const terminal = (
     queue,
     calls,
     locks,
-    read: () => adapter().read(tui.rows(), facts),
+    read: () => adapter().read(options.real ? realRows : tui.rows(), asks),
     host,
     busy: () => busy,
     holds: () => holds,
@@ -1472,6 +1494,7 @@ describe("answering over Codex's /diff pager, which hides the dialog under it", 
       asking: () => [{ ref: "r1", kind: "question" }],
       // The tracker shows it raw, as nothing reads there.
       shown: false,
+      raw: true,
     })
 
   it("refuses an answer, pressing nothing and locking nothing: the dialog reads raw", async () => {
@@ -1484,6 +1507,60 @@ describe("answering over Codex's /diff pager, which hides the dialog under it", 
     expect(locks).toEqual([])
   })
 
+  // The approval read in view, and the pager came over it before the answer (macOS CI run
+  // 46091895829): its `q` brings the dialog back, and the answer goes by the read in view.
+  const approval: RequestFacts = {
+    kind: "permission",
+    tool: "Bash",
+    input: { command: "echo approved > probe-out.txt", description: "Echo outside the sandbox" },
+    cwd: null,
+  }
+  const over = (shows: "permissionAfterQ" | "plainHeld") =>
+    terminal({
+      facts: approval,
+      real: {
+        adapter: harnesses.codex.dialogs!,
+        rows: states.permissionHeld!.rows,
+        press: (keys) =>
+          keys === "q" ? states[shows]!.rows : keys === "y" ? states.plainAfterQ!.rows : undefined,
+      },
+    })
+  const inView = () => {
+    const read = harnesses.codex.dialogs!.read(states.permissionAfterQ!.rows, approval)
+    return { read, id: identifiedRead(read!)!.id }
+  }
+
+  it("closes the pager with q over a dialog read before it, then answers the dialog in view", async () => {
+    const { answers, tui, calls } = over("permissionAfterQ")
+    const { read, id } = inView()
+    const yes = read!.dialog.type === "choices" ? read!.dialog.options[0]! : undefined
+    expect(yes?.label).toMatch(/^Yes, proceed/)
+    await answers.answer("t", "r1", { dialog: id, type: "choice", option: yes!.id })
+    expect(tui.written).toEqual(["q", "y"])
+    expect(calls).toContain("done")
+  })
+
+  it("never presses q to set a question aside, as a Stop or a Send would: Escape there answers it", async () => {
+    const { answers, queue, tui } = terminal({
+      real: { adapter: harnesses.codex.dialogs!, rows: states.permissionHeld!.rows },
+      escape: "skips",
+      asking: () => [{ ref: "r1", kind: "question" }],
+    })
+    await fails(queue.run("t", (entry) => answers.setAside(entry, "t", ["r1"], "hi"))).catch(
+      () => undefined,
+    )
+    expect(tui.written).toEqual([])
+  })
+
+  it("presses q once, dropping the person's keys, where the pager hides no dialog of its", async () => {
+    const { answers, tui, calls } = over("plainHeld")
+    expect(
+      await fails(answers.answer("t", "r1", { dialog: inView().id, type: "choice", option: "1" })),
+    ).toBe("CONFLICT")
+    expect(tui.written).toEqual(["q"])
+    expect(calls).toContain("discard")
+  })
+
   it("refuses to set a question aside, as a Stop or a Send would, pressing no Escape", async () => {
     const { answers, queue, tui, locks } = pager()
     expect(await fails(queue.run("t", (entry) => answers.setAside(entry, "t", ["r1"], "hi")))).toBe(
@@ -1491,5 +1568,118 @@ describe("answering over Codex's /diff pager, which hides the dialog under it", 
     )
     expect(tui.written).toEqual([])
     expect(locks).toEqual([])
+  })
+})
+
+describe("answering opencode's permission while its tool's row spins", () => {
+  // The read's own row turns a braille spinner for as long as its permission waits (probed
+  // 2026-12-05, 1.19.6): no two looks at the screen are the same.
+  const { screens } = loadProbe<{ screens: Record<string, ScreenText> }>(
+    join(import.meta.dirname, "../../../../harnesses/opencode/src"),
+    "dialogs.probe.json",
+  )
+  const external = screens.permExternal!
+  const access: RequestFacts = {
+    kind: "permission",
+    tool: "external_directory",
+    input: {
+      patterns: ["/etc/*"],
+      metadata: { filepath: "/etc/hostname", parentDir: "/etc" },
+      always: ["/etc/*"],
+    },
+    cwd: null,
+  }
+  const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+  const spinning = (adapter: DialogAdapter) => {
+    let frame = 0
+    return terminal({
+      facts: access,
+      real: {
+        adapter,
+        rows: external.rows,
+        lit: () => external.lit,
+        draw: (rows) => {
+          frame += 1
+          return rows.map((row) => row.replace(/^( *)[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /u, `$1${frames[frame % 10]} `))
+        },
+        // Enter takes Allow once, and the dialog goes.
+        press: (keys) => (keys === "\r" ? external.rows.slice(0, 6) : undefined),
+      },
+    })
+  }
+
+  it("reads the spinning screen as still, and Enter takes Allow once", async () => {
+    expect(external.rows.some((row) => /^ +⠋ Read \/etc\/hostname/.test(row))).toBe(true)
+    const { answers, tui, calls } = spinning(harnesses.opencode.dialogs!)
+    const read = harnesses.opencode.dialogs!.read(external.rows, access, external)
+    await answers.answer("t", "r1", {
+      dialog: identifiedRead(read!)!.id,
+      type: "choice",
+      option: "once",
+    })
+    expect(tui.written).toEqual(["\r"])
+    expect(calls).toContain("done")
+  })
+
+  it("never reads it as still without the adapter's steady rows, pressing nothing", async () => {
+    const { steady: _, ...adapter } = harnesses.opencode.dialogs!
+    const { answers, tui } = spinning(adapter)
+    const read = adapter.read(external.rows, access, external)
+    expect(
+      await fails(
+        answers.answer("t", "r1", {
+          dialog: identifiedRead(read!)!.id,
+          type: "choice",
+          option: "once",
+        }),
+      ),
+    ).toBe("CONFLICT")
+    expect(tui.written).toEqual([])
+  })
+
+  // A turning spinner, frame by frame, wherever opencode draws one at a row's start.
+  const turning = () => {
+    let frame = 0
+    return (rows: readonly string[]) => {
+      frame += 1
+      return rows.map((row) => row.replace(/^( *)[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /u, `$1${frames[frame % 10]} `))
+    }
+  }
+
+  it("closes the session list over the permission while its row spins, then answers it", async () => {
+    // The session list's own row for the session at work turns too.
+    const sessions = screens.permSessions!
+    const bash = screens.permBash!
+    expect(sessions.rows.some((row) => /^ +⠼ New session/.test(row))).toBe(true)
+    const command: RequestFacts = {
+      kind: "permission",
+      tool: "bash",
+      cwd: "/home/user/project",
+      input: {
+        patterns: ["echo approved"],
+        metadata: { command: "echo approved" },
+        always: ["echo *"],
+      },
+    }
+    const { answers, tui, calls } = terminal({
+      facts: command,
+      real: {
+        adapter: harnesses.opencode.dialogs!,
+        rows: sessions.rows,
+        lit: (rows) =>
+          rows === bash.rows ? bash.lit : rows === sessions.rows ? sessions.lit : undefined,
+        draw: turning(),
+        press: (keys) =>
+          keys === "\x1b" ? bash.rows : keys === "\r" ? bash.rows.slice(0, 8) : undefined,
+      },
+    })
+    const read = harnesses.opencode.dialogs!.read(bash.rows, command, bash)
+    await answers.answer("t", "r1", {
+      dialog: identifiedRead(read!)!.id,
+      type: "choice",
+      option: "once",
+    })
+    expect(tui.written).toEqual(["\x1b", "\r"])
+    expect(calls).toContain("done")
   })
 })

@@ -10,10 +10,21 @@ import type { SandboxState } from "@novadeck/core/desktop/sandbox"
 import type { UpdateOffer, WhatsNew } from "@novadeck/core/desktop/update"
 import type { AgentName } from "@novadeck/core/harnesses"
 import type { Backend } from "@novadeck/core/port"
-import { hasTile, orderedTiles } from "@novadeck/core/roster"
+import { hasTile, orderedTiles, tilesOf } from "@novadeck/core/roster"
 import { activeProject } from "@novadeck/core/state"
-import { createStore, type MutableStore, type Store } from "@novadeck/core/store"
-import type { PreferencesValue, RailPanel, SidebarPanel, Workspace } from "@novadeck/core/types"
+import {
+  createStore,
+  type MutableStore,
+  type Store,
+  type WorkspaceStore,
+} from "@novadeck/core/store"
+import type {
+  PreferencesValue,
+  RailPanel,
+  SidebarPanel,
+  Workspace,
+  WorkspaceState,
+} from "@novadeck/core/types"
 import type { FoldedTeams } from "@novadeck/toolkit/team-fold"
 
 import { writePreferences } from "../preferences/preferences-storage"
@@ -40,6 +51,7 @@ import type { WorkspaceRoute } from "./routing"
 import {
   currentContext,
   currentState,
+  currentTarget,
   mainWindowFocused,
   panelPlace,
   terminalsViewShown,
@@ -70,8 +82,8 @@ export type UiState = {
   readonly created: { readonly context: string; readonly id: string } | null
   // How each session's project window shows its open file. Never persisted.
   readonly filePreviews: Readonly<Record<string, FilePreviewRequest>>
-  // The agents the Files panel lights while it shows, by handle: the kept ones, else the
-  // selected terminal's: what the file preview emphasizes. Never persisted.
+  // The agents the Files panel keeps lit while it shows, by handle: what the file preview
+  // emphasizes. Never persisted.
   readonly filesLit: ReadonlySet<string>
   // A close waiting for the person to confirm it, since a program runs in the terminal.
   readonly closing: { readonly context: string; readonly id: string } | null
@@ -521,6 +533,11 @@ export const setFeatureFlag = (ui: UiStore, flag: FeatureFlag, on: boolean): voi
   ui.update((state) => withFeatureFlag(state, flag, on))
 }
 
+// Whether the person sees machines: Experimental and its Machines switch on. Off, the app shows
+// one machine's worth, as with one runner, whatever the backend lists.
+export const machinesShownIn = (state: UiState): boolean =>
+  state.flags.IS_EXPERIMENTAL && state.preferences.machines === true
+
 // The state with one feature flag set. IS_EXPERIMENTAL seen on reveals Preferences' Experimental
 // switch for the rest of this run, however it goes off later: this window's switch, another
 // window's, or a channel read at a launch.
@@ -533,12 +550,6 @@ export const withFeatureFlag = (state: UiState, flag: FeatureFlag, on: boolean):
         experimentalRevealed: state.experimentalRevealed || (flag === "IS_EXPERIMENTAL" && on),
       }
 
-// Turns the agent modes switch off where it is on, as the Experimental switch going off does:
-// the runner then has agents work as a Herd, and the saved pick stays for when it goes on again.
-export const switchOffAgentModes = (agentModes: Backend["agentModes"]): void => {
-  if (agentModes?.enabled.getSnapshot()) agentModes.set(false)
-}
-
 // Turns the shipping gate off where it is on, as the Experimental switch going off does: the
 // runner then stops gating and leaves what the harnesses do as it was.
 export const switchOffShippingGate = (shippingGate: Backend["shippingGate"]): void => {
@@ -546,9 +557,18 @@ export const switchOffShippingGate = (shippingGate: Backend["shippingGate"]): vo
 }
 
 // Turns Nova off where it is on, as the Experimental switch going off does: the
-// runner then fetches and starts none, and keeps a copy it has.
-export const switchOffNova = (nova: Backend["nova"]): void => {
-  if (nova?.enabled.getSnapshot()) nova.set(false)
+// runner then fetches and starts none, and keeps a copy it has. Only where Nova still has a
+// switch, as a runner before the Help menu's (revision 33): from it, Nova is on for everyone.
+export const switchOffNova = (
+  nova: Backend["nova"],
+  tourHelp: Backend["tourHelp"] = undefined,
+): void => {
+  if (!tourHelp && nova?.enabled.getSnapshot()) nova.set(false)
+}
+
+// Turns the Help menu off where it is on, as the Experimental switch going off does.
+export const switchOffTourHelp = (tourHelp: Backend["tourHelp"]): void => {
+  if (tourHelp?.enabled.getSnapshot()) tourHelp.set(false)
 }
 
 // Turns Murmur's Experimental switch off where it is on, as the Experimental switch going off
@@ -561,24 +581,24 @@ export const switchOffMurmur = (murmurSwitch: Backend["murmurSwitch"]): void => 
 // The Experimental features a backend keeps as settings, which all go off with the switch.
 export type ExperimentalFeatures = Pick<
   Backend,
-  "agentModes" | "shippingGate" | "nova" | "murmurSwitch"
+  "shippingGate" | "nova" | "tourHelp" | "murmurSwitch"
 >
 
 export const switchOffExperimental = ({
-  agentModes,
   shippingGate,
   nova,
+  tourHelp,
   murmurSwitch,
 }: ExperimentalFeatures): void => {
-  switchOffAgentModes(agentModes)
   switchOffShippingGate(shippingGate)
-  switchOffNova(nova)
+  switchOffNova(nova, tourHelp)
+  switchOffTourHelp(tourHelp)
   switchOffMurmur(murmurSwitch)
 }
 
 // Asks the backend once, as the workspace comes up, whether the desktop app follows experimental
 // builds, which is what turns IS_EXPERIMENTAL on, through `set`. A desktop app that fails to say
-// leaves it off. A channel found stable, or unreadable, also turns agent modes, the shipping gate,
+// leaves it off. A channel found stable, or unreadable, also turns the shipping gate,
 // Nova and Murmur's switch off.
 export const watchExperimental = (
   updates: Backend["updates"],
@@ -774,4 +794,73 @@ export const viewing = (
   return mainWindowFocused(ui) && selected
     ? { context: currentContext(workspace), id: selected }
     : null
+}
+
+// Canvas selects nothing as its selected terminal closes, so the map stays where it is (core's
+// items/transitions.ts). A phone's layout shows that session in Focus, whose selection the
+// keyboard and the sidebar's tabs follow, so there the closed terminal's neighbour in the sidebar
+// takes it, as it does in Focus.
+
+// The neighbour that takes the selection as `gone` leaves `before` (in the sidebar's order),
+// among the tiles still in `after`: the next, else the one before; "" where none is left.
+export const neighbourOf = (
+  before: readonly string[],
+  gone: string,
+  after: readonly string[],
+): string => {
+  const index = before.indexOf(gone)
+  if (index < 0) return ""
+  const left = new Set(after)
+  const next = before.slice(index + 1).find((id) => left.has(id))
+  return next ?? before.slice(0, index).findLast((id) => left.has(id)) ?? ""
+}
+
+// Keeps a selection in Focus on a phone's layout (`desktop` false): as the selected terminal
+// leaves, its neighbour in the sidebar; with none, the terminal Focus shows, so it's marked in
+// the sidebar and can take the keyboard, as when the layout turns a phone's with nothing
+// selected (`layout`). Returns the stop.
+export const watchPhoneSelection = (
+  workspace: WorkspaceStore,
+  desktop: () => boolean,
+  layout?: (notify: () => void) => () => void,
+): (() => void) => {
+  // The sidebar's order, worked out again only as the roster changes.
+  let roster: WorkspaceState["roster"] | undefined
+  let order: readonly string[] = []
+  const look = () => {
+    const snapshot = workspace.getSnapshot()
+    const state = currentState(snapshot)
+    if (state.roster !== roster) {
+      roster = state.roster
+      order = orderedTiles(roster).map((tile) => tile.id)
+    }
+    return { context: currentContext(snapshot), selected: state.selected, order, roster }
+  }
+  const select = (before?: ReturnType<typeof look>) => {
+    const now = look()
+    if (desktop() || now.selected) return
+    const gone =
+      before?.selected && now.context === before.context && !now.order.includes(before.selected)
+        ? neighbourOf(before.order, before.selected, now.order)
+        : ""
+    const next = gone || tilesOf(now.roster)[0]?.id
+    if (next)
+      workspace.dispatch({
+        type: "terminal/select",
+        target: currentTarget(workspace.getSnapshot()),
+        terminalId: next,
+      })
+  }
+  select()
+  let was = look()
+  const stopWorkspace = workspace.subscribe(() => {
+    const before = was
+    was = look()
+    select(before)
+  })
+  const stopLayout = layout?.(() => select())
+  return () => {
+    stopWorkspace()
+    stopLayout?.()
+  }
 }

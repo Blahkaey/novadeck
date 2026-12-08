@@ -2,6 +2,7 @@ import { afterEach } from "vitest"
 import { page, type Locator } from "vitest/browser"
 
 import { openPreferencesOn, preferencesDialog } from "../support/keyboard"
+import { turnDownTourOffer } from "../support/tour"
 import { expectSelected, openWorkspace, terminalTabNames } from "../support/workspace"
 import { context, describe, expect, it } from "../test"
 
@@ -15,6 +16,12 @@ const agentSwitch = (name: "Claude Code" | "Codex" | "Antigravity"): Locator =>
 
 const preferencesInstall = (name: "Claude Code" | "Codex" | "Antigravity"): Locator =>
   preferencesDialog().getByRole("button", { name: `Install ${name}` })
+
+// Install, then Run in terminal under the command it shows.
+const runInstall = async (name: "Antigravity"): Promise<void> => {
+  await preferencesInstall(name).click()
+  await preferencesDialog().getByRole("button", { name: "Run in terminal" }).click()
+}
 
 afterEach(() => sessionStorage.removeItem("novadeck.installs"))
 
@@ -64,6 +71,7 @@ describe("An agent that is not installed, in the welcome dialog", () => {
       expect(welcome().element().contains(document.activeElement)).toBe(true)
       await finish()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       await openPreferencesOn("Agents")
       await expect.element(agentSwitch("Antigravity")).toHaveAttribute("aria-checked", "true")
     })
@@ -97,6 +105,7 @@ describe("An agent that is not installed, in the welcome dialog", () => {
         .toBeEnabled()
       await finish()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       await expectSelected("Install Antigravity")
       await openPreferencesOn("Agents")
       await expect.element(agentSwitch("Claude Code")).toHaveAttribute("aria-checked", "true")
@@ -113,6 +122,7 @@ describe("An agent that is not installed, in the welcome dialog", () => {
       await expect.element(installButton("Antigravity")).toBeEnabled()
       await finish()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       await expectSelected("Install Antigravity")
       await expect
         .element(page.getByText("curl: (6) Could not resolve host: antigravity.google").last())
@@ -171,10 +181,29 @@ describe("An agent that is not installed, in Preferences", () => {
     await expect.element(agentSwitch("Codex")).toBeVisible()
   })
 
-  it("closes Preferences, installs in a terminal, then connects the agent and starts it", async () => {
+  it("shows the command on Install and runs nothing until asked, Cancel taking it back", async () => {
     await openWorkspace("/?demo=plain")
     await openPreferencesOn("Agents")
     await preferencesInstall("Antigravity").click()
+    const run = preferencesDialog().getByRole("button", { name: "Run in terminal" })
+    await expect.element(run).toHaveFocus()
+    await expect
+      .element(
+        preferencesDialog().getByText(
+          "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        ),
+      )
+      .toBeVisible()
+    await preferencesDialog().getByRole("button", { name: "Cancel" }).click()
+    await expect.element(preferencesInstall("Antigravity")).toHaveFocus()
+    expect(run.query()).toBeNull()
+    await expect.element(preferencesDialog()).toBeVisible()
+  })
+
+  it("closes Preferences, installs in a terminal, then connects the agent and starts it", async () => {
+    await openWorkspace("/?demo=plain")
+    await openPreferencesOn("Agents")
+    await runInstall("Antigravity")
     await expect.element(preferencesDialog()).not.toBeInTheDocument()
     await expectSelected("Install Antigravity")
 
@@ -187,7 +216,7 @@ describe("An agent that is not installed, in Preferences", () => {
   it("reads as installing while its installer runs", async () => {
     await openWorkspace("/?demo=plain&agentInstall=held")
     await openPreferencesOn("Agents")
-    await preferencesInstall("Antigravity").click()
+    await runInstall("Antigravity")
     await expectSelected("Install Antigravity")
     await openPreferencesOn("Agents")
     const installing = preferencesDialog().getByRole("button", { name: "Installing Antigravity" })

@@ -9,8 +9,9 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import {
   agoOf,
   elapsedOf,
-  asksLook,
-  cardKindOf,
+  checkoutOf,
+  checkoutWords,
+  offMain,
   landingFoot,
   lookWords,
   moveCommand,
@@ -28,9 +29,10 @@ import {
   type UpdateRun,
 } from "./files-sync"
 
-// How each git repository stands against its origin's main, in the Files panel: the dot on a
-// repository's folder icon (the rail's attention dot), the row over a tree that starts inside one,
-// and the card the icon opens, one for each repository, its steps in order.
+// How each git repository stands against its origin's main, in the Files panel: the mark at the end
+// of a repository's row (its branch, and the rail's attention dot), the same mark in the panel's
+// header for the project's own repository, and the card the mark opens, one for each repository,
+// its steps in order.
 
 export type { SyncCardKind }
 
@@ -49,64 +51,89 @@ export const SyncDot = ({
   </span>
 )
 
-// A repository's icon where it asks a look: its tooltip says what the dot is about, and it is what
-// the card points at. A press anywhere on its row opens the card; the row's twisty folds it.
-export const RepoIcon = ({
+// The mark at the end of a repository's row: its branch icon, whose name unfolds beside it under
+// the pointer, as a terminal's handle does in its window's header, amber where the checkout is off
+// main. Where the repository asks a look (`kind`), it is a button that opens the card, wearing the
+// dot, and its tooltip says why; elsewhere it opens nothing. The row's own press folds it. On a row
+// it is no control for the keyboard or a screen reader: the tree has one Tab stop, the row's label
+// says what the mark does, and the row's menu opens the card. `alone`, the Files header's mark for
+// the project's own repository, has no row to speak for it, so it is a control of its own: a Tab
+// stop with its own label, which opens the card where there is one.
+export const RepoMark = ({
   repo,
-  children,
-}: {
-  repo: RepoSync
-  children: React.ReactNode
-}): React.JSX.Element => (
-  <Tooltip content={lookWords(repo)}>
-    <span className="files-icon" data-repo="true" data-sync-mark={repo.path} aria-hidden="true">
-      {children}
-    </span>
-  </Tooltip>
-)
-
-// The row over a tree that starts inside a repository, there while the repository asks a look:
-// the branch, its name and the dot, drawn as the tree's rows are. A press opens its card.
-export const SyncLine = ({
-  repo,
+  kind,
   open,
   dot,
-  ring,
-  onRang,
+  alone = false,
   onOpen,
 }: {
-  repo: RepoSync | undefined
+  repo: RepoSync
+  kind: SyncCardKind | undefined
   // Its card shows now.
   open: boolean
-  // Its dot shows: a look the person hasn't taken.
-  dot: boolean
-  ring: boolean
-  onRang: () => void
+  // The dot, which the caller draws.
+  dot: React.ReactNode
+  alone?: boolean
   onOpen: (repo: RepoSync, kind: SyncCardKind, anchor: HTMLElement) => void
-}): React.JSX.Element | null => {
-  if (!repo || !asksLook(repo)) return null
-  const kind = cardKindOf(repo)
+}): React.JSX.Element => {
+  const branch = checkoutOf(repo)
+  const where = checkoutWords(repo)
+  const placement = alone ? "bottom" : "right-start"
+  const inner = (
+    <>
+      <GitBranch size={12} strokeWidth={1.75} aria-hidden />
+      {branch !== undefined && <span className="files-repo-branch">{branch}</span>}
+      {dot}
+    </>
+  )
+  const said = where && `${where[0]!.toUpperCase()}${where.slice(1)}`
+  if (kind === undefined && !alone)
+    return (
+      <Tooltip content={said} disabled={!said} placement={placement}>
+        <span className="files-repo-mark" data-off={offMain(repo)} aria-hidden="true">
+          {inner}
+        </span>
+      </Tooltip>
+    )
+  // The header's mark is the one button whether or not it opens a card, so the focus it holds
+  // stays with it when its card's closing ends the look.
   return (
-    <div className="item files-row files-sync-line" data-pointed={open || undefined}>
+    <Tooltip
+      content={kind ? lookWords(repo) : said}
+      disabled={!kind && !said}
+      placement={placement}
+    >
       <button
         type="button"
-        className="files-row-select"
-        data-sync-mark={repo.path}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`${repo.branch}, ${repo.name}, ${lookWords(repo)}`}
-        onClick={(event) => kind !== undefined && onOpen(repo, kind, event.currentTarget)}
+        className="files-repo-mark"
+        data-asks={kind ? "true" : undefined}
+        data-off={offMain(repo)}
+        data-alone={alone || undefined}
+        data-sync-mark={kind ? repo.path : undefined}
+        data-open={open}
+        {...(alone
+          ? {
+              "aria-label": [repo.name, where, kind && lookWords(repo)].filter(Boolean).join(", "),
+              ...(kind && { "aria-haspopup": "dialog" as const, "aria-expanded": open }),
+            }
+          : { tabIndex: -1, "aria-hidden": "true" as const })}
+        // On a row, a pointer's press leaves focus with the row, the tree's item, as a press on the
+        // row does, so the keys go on moving through the tree.
+        onMouseDown={(event) => {
+          const row = event.currentTarget.closest(".files-row")
+          if (!row) return
+          event.preventDefault()
+          row.querySelector<HTMLElement>(".files-row-select")?.focus({ preventScroll: true })
+        }}
+        onClick={(event) => {
+          // A double click's second click is no second press: the card stays open.
+          if (event.detail > 1 || kind === undefined) return
+          onOpen(repo, kind, event.currentTarget)
+        }}
       >
-        <Tooltip content={lookWords(repo)}>
-          <span className="files-icon" data-repo="true" aria-hidden="true">
-            <GitBranch size={14} strokeWidth={1.5} />
-            {dot && <SyncDot ring={ring} onRang={onRang} />}
-          </span>
-        </Tooltip>
-        <b className="files-sync-branch">{repo.branch}</b>
-        <span className="files-name files-sync-name">{repo.name}</span>
+        {inner}
       </button>
-    </div>
+    </Tooltip>
   )
 }
 

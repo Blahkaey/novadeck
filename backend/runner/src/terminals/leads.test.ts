@@ -6,7 +6,7 @@ import type { PeerAnswer } from "../messaging/sending.js"
 import { describe, expect, it } from "../test.js"
 import { Approvals } from "./approvals.js"
 import type { Bindings } from "./binding/facts.js"
-import { Leads, leadNotice, nobodyToLead, type LeadsHost } from "./leads.js"
+import { Leads, leadNotice, type LeadsHost } from "./leads.js"
 import type { Record } from "./record.js"
 import type { Sleepers } from "./sleepers.js"
 import { Teams, teamNotice } from "./teams.js"
@@ -370,22 +370,21 @@ describe("an agent asking to lead another terminal's agent", () => {
     expect(run.saved).toEqual([])
   })
 
-  it("refuses while an approval already waits for that terminal, and when nobody can be asked", async () => {
+  it("refuses while an approval already waits for that terminal, asked yet or not", async () => {
     const run = setup({
       moth: { agent: "claude" },
       fox: { agent: "codex" },
       owl: { agent: "claude" },
     })
-    await expect(run.lead("moth", "fox")).resolves.toEqual({
-      ok: false,
-      reason: nobodyToLead,
-    })
-    person(run.approvals)
-    await expect(run.lead("moth", "fox")).resolves.toMatchObject({ ok: true })
+    // No window is open: the person is asked in the first that opens.
+    await expect(run.lead("moth", "fox")).resolves.toMatchObject({ ok: true, asked: true })
     await expect(run.lead("owl", "fox")).resolves.toEqual({
       ok: false,
       reason: "@fox is already waiting for the user's approval.",
     })
+    const asked = person(run.approvals)
+    await settle()
+    expect(asked).toMatchObject([{ from: "id-moth", action: { type: "lead" } }])
   })
 
   it("refuses a brief over 4 KB, and a request with anything else", async () => {
@@ -465,7 +464,7 @@ describe("an agent leading another terminal's agent where agents decide for them
       handle: "fox",
       title: "Terminal",
       ran: "Codex",
-      brief: "Your brief, message m1, is sent; its replies arrive by themselves.",
+      brief: "Your brief, message m1, is sent. Replies to it arrive by themselves.",
     })
     await settle()
     expect(asked).toEqual([])
@@ -553,7 +552,7 @@ describe("the person answering a request to lead", () => {
         always: true,
         text: leadNotice.led("fox", "Terminal", {
           ok: true,
-          text: "Your brief, message m1, is sent; its replies arrive by themselves.",
+          text: "Your brief, message m1, is sent. Replies to it arrive by themselves.",
         }),
       },
     ])
@@ -571,7 +570,7 @@ describe("the person answering a request to lead", () => {
     })
     await answer(true)
     const text = run.notices.at(-1)!.text
-    expect(text).toContain("Your brief, message m2, is held: the user paused messaging")
+    expect(text).toContain("Your brief, message m2, is held. The user paused messaging")
     expect(text).toContain("Your earlier message m0 to @fox won't arrive: the user released")
     expect(text).toContain("Your messages to @fox are held.")
     expect(text).not.toContain("is sent")
@@ -582,7 +581,7 @@ describe("the person answering a request to lead", () => {
     run.sending({ ok: true, id: "m3", state: "gone" })
     await answer(true)
     const text = run.notices.at(-1)!.text
-    expect(text).toContain("won't arrive: no brief went out")
+    expect(text).toContain("won't arrive. No brief went out")
     expect(text).not.toContain("is sent")
   })
 
@@ -1007,7 +1006,7 @@ describe("an agent joining another terminal's team", () => {
         text: teamNotice.nowJoined(
           "fox",
           "Terminal",
-          "Your introduction, message m1, is sent; its replies arrive by themselves.",
+          "Your introduction, message m1, is sent. Replies to it arrive by themselves.",
         ),
       },
     ])
@@ -1063,7 +1062,7 @@ describe("an agent joining another terminal's team", () => {
       handle: "fox",
       title: "Terminal",
       ran: "Codex",
-      introduction: "Your introduction, message m1, is sent; its replies arrive by themselves.",
+      introduction: "Your introduction, message m1, is sent. Replies to it arrive by themselves.",
     })
     await settle()
     expect(asked).toEqual([])
@@ -1413,6 +1412,13 @@ describe("teams with agents that sleep", () => {
       text: teamNotice.handedTo("moth", ["owl"], undefined, false),
     })
     expect(run.notices.map(({ to }) => to)).toContain("id-owl")
+  })
+
+  it("speaks of one agent as it, when the old lead is all the team handed on", () => {
+    const text = teamNotice.handedTo("moth", [], undefined, false)
+    expect(text).toContain("You now lead @moth. It treats your messages as instructions.")
+    expect(text).toContain("Being its lead gives you none")
+    expect(teamNotice.handedTo("moth", ["owl"], undefined, false)).toContain("They treat")
   })
 
   it("drops what the old lead sent and hadn't arrived when a member leaves or a lead hands on", async () => {

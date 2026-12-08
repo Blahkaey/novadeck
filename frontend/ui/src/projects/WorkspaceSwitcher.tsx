@@ -3,9 +3,10 @@ import { ConfirmDialog } from "@novadeck/toolkit/ConfirmDialog"
 import { Popover } from "@novadeck/toolkit/Popover"
 import { SubjectBar, SubjectDetail, SubjectName, SubjectSide } from "@novadeck/toolkit/SubjectBar"
 import { Tooltip } from "@novadeck/toolkit/Tooltip"
-import { ChevronDown, Folder, FolderOpen } from "lucide-react"
+import { ChevronDown, Folder, FolderOpen, Server } from "lucide-react"
 import { useRef, useState } from "react"
 
+import { OpenOnMachineDialog, type OpenOn } from "./OpenOnMachineDialog"
 import type { ProjectArrangement } from "./project-arrangement"
 import { elsewhereStatus, statusText, type ProjectStatus } from "./project-status"
 import { ProjectList } from "./ProjectList"
@@ -21,8 +22,18 @@ const removeBar = (shown: Project): React.JSX.Element => (
   </SubjectBar>
 )
 
+// A project on a machine that can't be reached, as the switcher lists it: its name, and where it
+// is and why it can't open, as "on vps · can't be reached".
+export type AwayRow = { readonly id: string; readonly name: string; readonly note: string }
+
+const noAway: readonly AwayRow[] = []
+const noMachines: readonly OpenOn[] = []
+
 type WorkspaceSwitcherProps = {
   projects: Project[]
+  // Projects on machines that can't be reached (machines.ts): listed greyed under the others,
+  // each with where it is, and never opened from here.
+  away?: readonly AwayRow[] | undefined
   current: Project
   // What each project's terminals show, by its id, where they show anything, and what they
   // ask of the person, where they ask anything (`projectAsks`), which the button's dot reads.
@@ -40,12 +51,17 @@ type WorkspaceSwitcherProps = {
   onTogglePin: (id: string) => void
   // Absent where no folder can be opened, which disables "Open folder…".
   onOpenFolder?: (() => void) | undefined
+  // The other machines a folder can be opened on now, each offered under "Open folder…", and
+  // opening one there; none while the person doesn't see machines.
+  openOn?: readonly OpenOn[] | undefined
+  onOpenOn?: ((machine: string, directory: string) => Promise<void>) | undefined
   // Removes a project after the person confirms; absent where projects can't be removed.
   onRemove?: ((id: string) => void) | undefined
 }
 
 export const WorkspaceSwitcher = ({
   projects,
+  away = noAway,
   current,
   statuses,
   asks,
@@ -56,6 +72,8 @@ export const WorkspaceSwitcher = ({
   onStep,
   onTogglePin,
   onOpenFolder,
+  openOn = noMachines,
+  onOpenOn,
   onRemove,
 }: WorkspaceSwitcherProps): React.JSX.Element => {
   const [open, setOpen] = useState(false)
@@ -67,6 +85,8 @@ export const WorkspaceSwitcher = ({
   }
   // The project waiting on the person's answer to removing it.
   const [removing, setRemoving] = useState<Project | null>(null)
+  // The machine a folder is being typed for.
+  const [typing, setTyping] = useState<OpenOn | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   // The last project stays: the workspace always has one.
   const removable = Boolean(onRemove) && projects.length > 1
@@ -116,6 +136,25 @@ export const WorkspaceSwitcher = ({
             setRemoving(project)
           }}
         />
+        {away.length > 0 && (
+          <div
+            className="workspace-switcher-away flex flex-col gap-1 px-[5px] pb-[5px]"
+            role="group"
+            aria-label="On other machines"
+          >
+            {away.map((each) => (
+              <div
+                key={each.id}
+                className="item standalone workspace-switcher-project workspace-switcher-away-project flex w-full min-w-0 flex-col gap-1 px-2.5 py-[9px]"
+                aria-disabled="true"
+                data-away-project={each.id}
+              >
+                <strong className="truncate text-body font-medium">{each.name}</strong>
+                <small className="item-detail truncate text-caption">{each.note}</small>
+              </div>
+            ))}
+          </div>
+        )}
         {/* A disabled button takes no pointer, so its footer says why it's unavailable. */}
         <Tooltip content="Unavailable" disabled={Boolean(onOpenFolder)}>
           <div className="workspace-switcher-footer p-[5px]">
@@ -133,7 +172,41 @@ export const WorkspaceSwitcher = ({
             </button>
           </div>
         </Tooltip>
+        {onOpenOn && openOn.length > 0 && (
+          <div
+            className="workspace-switcher-footer flex flex-col gap-1 px-[5px] pb-[5px]"
+            role="group"
+            aria-label="Open a folder on another machine"
+          >
+            {openOn.map((machine) => (
+              <button
+                key={machine.id}
+                className="button quiet workspace-switcher-new h-auto w-full justify-start gap-2.25 px-[9px] py-2 text-left text-control"
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  setTyping(machine)
+                }}
+              >
+                <Server aria-hidden="true" className="shrink-0" size={14} strokeWidth={1.65} />
+                <span className="min-w-0 truncate">{`Open folder on ${machine.word}…`}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </Popover>
+      {onOpenOn && (
+        <OpenOnMachineDialog
+          machine={typing}
+          onOpen={async (machine, directory) => {
+            await onOpenOn(machine.id, directory)
+            // Only its own question: the person may have moved on to another meanwhile.
+            setTyping((now) => (now === machine ? null : now))
+          }}
+          onCancel={() => setTyping(null)}
+          returnFocus={() => trigger.current}
+        />
+      )}
       <ConfirmDialog
         subject={removing}
         bar={removeBar}

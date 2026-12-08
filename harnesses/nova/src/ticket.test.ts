@@ -1,14 +1,40 @@
 import { describe, expect, it } from "vitest"
 
-import { NovaTickets, requestTicket, serviceEndpoint, unreachable } from "./ticket.js"
+import {
+  freeModelOpen,
+  NovaTickets,
+  requestTicket,
+  serviceEndpoint,
+  ticketSpent,
+  unreachable,
+} from "./ticket.js"
 
-const answering = (status: number, body: unknown, asked: string[] = []): typeof fetch =>
-  ((url: string) => {
-    asked.push(url)
-    return Promise.resolve(
-      new Response(typeof body === "string" ? body : JSON.stringify(body), { status }),
-    )
-  }) as unknown as typeof fetch
+const reply = (status: number, body: unknown) =>
+  new Response(typeof body === "string" ? body : JSON.stringify(body), { status })
+
+// A service whose `/allowance` answers as `allowance` says (by default a 404, as a service from
+// before the route did), and whose other routes go to `request`.
+const withAllowance = (
+  request: typeof fetch,
+  allowance: () => Promise<Response> = async () => reply(404, {}),
+) =>
+  ((url: string, init: RequestInit) =>
+    url.endsWith("/allowance") ? allowance() : request(url, init)) as unknown as typeof fetch
+
+// Asks for tickets are listed in `asked`; checks of a kept one aren't.
+const answering = (
+  status: number,
+  body: unknown,
+  asked: string[] = [],
+  allowance?: () => Promise<Response>,
+): typeof fetch =>
+  withAllowance(
+    ((url: string) => {
+      asked.push(url)
+      return Promise.resolve(reply(status, body))
+    }) as unknown as typeof fetch,
+    allowance,
+  )
 
 describe("a ticket for Novadeck's model service", () => {
   it("is read from the service's answer", async () => {
@@ -68,7 +94,11 @@ describe("the ticket the runner's Novas share", () => {
         new Response(JSON.stringify({ ticket: `T${(nth += 1)}`, expiresAt: ends })),
       )
     }) as unknown as typeof fetch
-    const tickets = new NovaTickets({ endpoint: "http://x", request, now: () => before(120) })
+    const tickets = new NovaTickets({
+      endpoint: "http://x",
+      request: withAllowance(request),
+      now: () => before(120),
+    })
     const key = async (tour?: boolean) => {
       const given = await tickets.service(tour === undefined ? {} : { tour })
       return given.ok ? given.env.NOVADECK_NOVA_KEY : undefined
@@ -85,7 +115,11 @@ describe("the ticket the runner's Novas share", () => {
       new Promise<Response>((settle) => {
         answers.push((ticket) => settle(new Response(JSON.stringify({ ticket, expiresAt: ends }))))
       })) as unknown as typeof fetch
-    const tickets = new NovaTickets({ endpoint: "http://x", request, now: () => before(120) })
+    const tickets = new NovaTickets({
+      endpoint: "http://x",
+      request: withAllowance(request),
+      now: () => before(120),
+    })
     const nova = tickets.service()
     const tour = tickets.service({ tour: true })
     answers[1]!("tour1")
@@ -120,7 +154,11 @@ describe("the ticket the runner's Novas share", () => {
           }),
         ),
       )) as unknown as typeof fetch
-    const tickets = new NovaTickets({ endpoint: "http://x", request, now: () => before(120) })
+    const tickets = new NovaTickets({
+      endpoint: "http://x",
+      request: withAllowance(request),
+      now: () => before(120),
+    })
     const [nova, tour] = await Promise.all([tickets.service(), tickets.service({ tour: true })])
     expect(nova.ok && nova.env.NOVADECK_NOVA_KEY).toBe("nova1")
     expect(tour.ok && tour.env.NOVADECK_NOVA_KEY).toBe("tour2")
@@ -153,5 +191,149 @@ describe("the ticket the runner's Novas share", () => {
     await expect(down.service()).resolves.toEqual({ ok: false, reason: unreachable })
     await tickets.service()
     expect(asked).toHaveLength(2)
+  })
+
+  it("is dropped once the service says it is spent, and a new one asked for", async () => {
+    const asked: string[] = []
+    let nth = 0
+    let spent = false
+    const tickets = new NovaTickets({
+      endpoint: "http://x",
+      request: withAllowance(
+        ((url: string) => {
+          asked.push(url)
+          return Promise.resolve(reply(200, { ticket: `T${(nth += 1)}`, expiresAt: ends }))
+        }) as unknown as typeof fetch,
+        async () => reply(200, { pool: "nova", left: spent ? 0 : 0.6, spent, ticketEnds: ends }),
+      ),
+      now: () => before(120),
+    })
+    const key = async () => {
+      const given = await tickets.service()
+      return given.ok ? given.env.NOVADECK_NOVA_KEY : undefined
+    }
+    expect(await key()).toBe("T1")
+    expect(await key()).toBe("T1")
+    spent = true
+    expect(await key()).toBe("T2")
+    expect(asked).toEqual(["http://x/tickets", "http://x/tickets"])
+  })
+
+  it("is dropped once the service no longer knows it", async () => {
+    let nth = 0
+    const tickets = new NovaTickets({
+      endpoint: "http://x",
+      request: withAllowance(
+        (() =>
+          Promise.resolve(
+            reply(200, { ticket: `T${(nth += 1)}`, expiresAt: ends }),
+          )) as unknown as typeof fetch,
+        async () => reply(401, { error: { message: "unknown" } }),
+      ),
+      now: () => before(120),
+    })
+    await tickets.service()
+    const after = await tickets.service()
+    expect(after.ok && after.env.NOVADECK_NOVA_KEY).toBe("T2")
+  })
+
+  it("is kept where the check fails or says nothing usable", async () => {
+    for (const allowance of [
+      () => Promise.reject(new Error("offline")),
+      async () => reply(503, { error: { message: "off" } }),
+      async () => reply(200, "not json"),
+      async () => reply(200, { spent: "yes" }),
+    ]) {
+      const asked: string[] = []
+      const tickets = new NovaTickets({
+        endpoint: "http://x",
+        request: answering(200, { ticket: "T1", expiresAt: ends }, asked, allowance),
+        now: () => before(120),
+      })
+      // oxlint-disable-next-line no-await-in-loop
+      await tickets.service()
+      // oxlint-disable-next-line no-await-in-loop
+      const after = await tickets.service()
+      expect(after.ok && after.env.NOVADECK_NOVA_KEY).toBe("T1")
+      expect(asked).toHaveLength(1)
+    }
+  })
+
+  it("asks for one new ticket when Novas starting at once find it spent", async () => {
+    const asked: string[] = []
+    const tickets = new NovaTickets({
+      endpoint: "http://x",
+      request: answering(200, { ticket: "T1", expiresAt: ends }, asked, async () =>
+        reply(200, { spent: true }),
+      ),
+      now: () => before(120),
+    })
+    await tickets.service()
+    await Promise.all([tickets.service(), tickets.service(), tickets.service()])
+    expect(asked).toHaveLength(2)
+  })
+})
+
+describe("whether a ticket is spent", () => {
+  it("is asked of the service's allowance with the ticket", async () => {
+    const seen: [string, RequestInit][] = []
+    const request = ((url: string, init: RequestInit) => {
+      seen.push([url, init])
+      return Promise.resolve(reply(200, { spent: false }))
+    }) as unknown as typeof fetch
+    await expect(ticketSpent("http://x/nova/v1", "T1", request)).resolves.toBe(false)
+    expect(seen[0]?.[0]).toBe("http://x/nova/v1/allowance")
+    expect(seen[0]?.[1].headers).toEqual({ authorization: "Bearer T1" })
+  })
+})
+
+describe("whether Nova's free model is there to offer", () => {
+  const status = (answer: () => Promise<Response>, seen: string[] = []) =>
+    ((url: string) => {
+      seen.push(url)
+      return answer()
+    }) as unknown as typeof fetch
+
+  it("is the service's own word, asked of its status", async () => {
+    const seen: string[] = []
+    const open = status(async () => reply(200, { available: true }), seen)
+    await expect(freeModelOpen("http://x/nova/v1", open)).resolves.toBe(true)
+    expect(seen).toEqual(["http://x/nova/v1/status"])
+    const spent = status(async () => reply(200, { available: false }))
+    await expect(freeModelOpen("http://x/nova/v1", spent)).resolves.toBe(false)
+  })
+
+  it("isn't, where the service can't be reached, as no Nova would reach it either", async () => {
+    const down = status(() => Promise.reject(new TypeError("fetch failed")))
+    await expect(freeModelOpen("http://x/nova/v1", down)).resolves.toBe(false)
+  })
+
+  it("is, where the service is only slow, as the offer comes once", async () => {
+    const slow = status(() =>
+      Promise.reject(new DOMException("The operation timed out.", "TimeoutError")),
+    )
+    await expect(freeModelOpen("http://x/nova/v1", slow)).resolves.toBe(true)
+  })
+
+  it("is, where the service answers without saying: an older one, a failure, nonsense", async () => {
+    for (const answer of [reply(404, {}), reply(503, {}), reply(200, "<html>"), reply(200, {})]) {
+      // oxlint-disable-next-line no-await-in-loop
+      await expect(
+        freeModelOpen(
+          "http://x/nova/v1",
+          status(async () => answer),
+        ),
+      ).resolves.toBe(true)
+    }
+  })
+
+  it("is asked through the runner's shared tickets, at their endpoint", async () => {
+    const seen: string[] = []
+    const tickets = new NovaTickets({
+      endpoint: "http://y/nova/v1",
+      request: status(async () => reply(200, { available: false }), seen),
+    })
+    await expect(tickets.open()).resolves.toBe(false)
+    expect(seen).toEqual(["http://y/nova/v1/status"])
   })
 })

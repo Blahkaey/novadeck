@@ -44,6 +44,7 @@ import { withHistory } from "./history"
 import { createDemoInbox, isDemoInbox } from "./inbox"
 import { demoInboxEntries, demoEntries, demoPlanStates } from "./inbox/fixtures"
 import { inboxLeadMessages, inboxTranscripts, withInboxLead } from "./inbox/transcripts"
+import { createDemoMachineLinks, createDemoMachines } from "./machines"
 import { checkoutMessages, createDemoMessages, isDemoMessages } from "./messages"
 import { withMoves } from "./moves"
 import { createDemoNotes, withNotes } from "./notes"
@@ -57,6 +58,7 @@ import {
   demoTerminalId,
   terminalSlot,
 } from "./samples"
+import { createDemoShells } from "./shells"
 import { createShowcase } from "./showcase/simulation"
 import { checkoutPlan, storefrontArtifacts } from "./showcase/storefront"
 import { createDemoEngine, type DemoEngine } from "./terminals/engine"
@@ -112,10 +114,12 @@ export const demoBackend = (
   const terminals = createDemoTerminals(engine, setup)
   const transcripts = createStore(true)
   // Idle agents are stopped after an hour unless the person chooses otherwise, as in the app.
-  const hibernateAfter = createStore<number | null>(60)
-  // Agents work as a herd unless the person chooses Solo, as in the app.
-  const agentModes = createStore(false)
+  const hibernateAfter = createStore(60)
   const shippingGate = createStore(false)
+  // The footer's Help menu (Experimental), on as the demo's Nova was before it held the menu, so
+  // the Help menu offers the tour wherever Experimental is on.
+  const tourHelp = createStore(true)
+  // Agents work as a herd unless the person chooses Solo or Swarm, as in the app.
   const agentMode = createStore<AgentMode>("herd")
   // Agent worktrees start on, as in the app, so the demo shows the Worktrees panel they bring.
   const worktrees = createStore(true)
@@ -142,11 +146,12 @@ export const demoBackend = (
     ),
   )
   let latest: Workspace | undefined
+  const machines = createDemoMachines()
   const backend: Backend = {
     seed,
     // Every backend built here is the demo's, which shows features still being designed.
     demo: true,
-    newTerminal: ({ target, directory, title, launch }) => {
+    newTerminal: ({ target, directory, title, launch, machine }) => {
       const session = sessionOf(latest, target)
       const highest = Math.max(
         0,
@@ -158,7 +163,11 @@ export const demoBackend = (
       const number = Math.max(numbers.get(address) ?? highest, highest) + 1
       numbers.set(address, number)
       const terminal = createMockTerminal(target, number, directory, launch?.command)
-      return title ? { ...terminal, name: title } : terminal
+      return {
+        ...terminal,
+        ...(title ? { name: title } : {}),
+        ...(machine !== undefined && { machine }),
+      }
     },
     commit: (workspace, actions) => {
       // A removed project is forgotten with its sessions' numbering; the engine closes
@@ -190,16 +199,27 @@ export const demoBackend = (
       set: (enabled) => transcripts.update(() => enabled),
     },
     hibernation: { after: hibernateAfter, set: (minutes) => hibernateAfter.update(() => minutes) },
-    agentModes: { enabled: agentModes, set: (enabled) => agentModes.update(() => enabled) },
     shippingGate: {
       enabled: shippingGate,
       set: (enabled) => shippingGate.update(() => enabled),
     },
     nova: createDemoNova(),
+    // The footer's Help menu, as a runner from revision 33 keeps it: its Nova has no switch.
+    tourHelp: { enabled: tourHelp, set: (enabled) => tourHelp.update(() => enabled) },
     murmurSwitch: { enabled: murmurSwitch, set: (enabled) => murmurSwitch.update(() => enabled) },
     agentMode: { mode: agentMode, set: (mode) => agentMode.update(() => mode) },
     worktrees: { enabled: worktrees, set: (enabled) => worktrees.update(() => enabled) },
     keepMain: { enabled: keepMain, set: (enabled) => keepMain.update(() => enabled) },
+    // New terminals' shell, as a runner on Linux or macOS offers it.
+    terminalShell: createDemoShells(),
+    machines,
+    // This computer's door opens while its listener is on, as a desktop app's runner's does.
+    machineLinks: createDemoMachineLinks((url) =>
+      machines.setDoors({
+        ...machines.browsers!.doors.getSnapshot(),
+        [machines.here]: url === null ? { reason: "desktop" } : { url },
+      }),
+    ),
     agents: {
       state: agents,
       set: (agent, connected) =>
@@ -880,25 +900,29 @@ export const createDemoBackend = (terminals?: DemoTerminalSetup): Backend => {
           terminals,
           turnMs > 0 ? turnMs : undefined,
           undefined,
-          // The tour is offered with Experimental on, and plays its Files step there.
-          params.get("channel") === "experimental",
+          // The tour is offered from Help with Experimental on, and right after the welcome
+          // dialog on any channel, and plays its Files step there.
+          params.get("channel") === "experimental" || demo === "welcome",
         ),
       ),
     ),
   )
-  // `&tourPi=download` has Pi, the tour's agent, not in place as the demo opens (a download plays,
-  // as Nova switched on does), `&tourPi=fails` has the download fail, its retry playing it; else it
+  // `&tourPi=download` has Pi, the tour's agent, not in place as the demo opens (a download plays
+  // as the tour is offered), `&tourPi=held` plays it held once some of it is in, until a spec lets
+  // it go, `&tourPi=fails` has the download fail, its retry playing it; else it
   // is in place. `&tourStart=fails` makes its first start fail, as a folder of the person's own
   // does, and `&tourStart=tickets` as Nova's model service with no free ticket left does. Its agent is played as a runner
   // would report one: `&tourScreen=startup|sign-in|hooks` holds it at that screen until it's
   // answered (`&tourScreenMs=<n>` answers after n ms), `&tourAgent=quiet` has it never describe
   // itself until nudged, `&tourAgent=permission` has it ask the person's permission first, and
-  // `&tourPatienceMs=<n>` is how long the UI waits before nudging. The lead then pitches three games
-  // and opens its team and plays the story on: `&tourStory=off` stops it after it names itself,
-  // `&tourTeam=quiet` has it ask and open its team only once nudged again, `&tourMate=quiet`
-  // keeps the first teammate idle until nudged, `&tourMate=asks` has World ask a question of its own,
-  // `&tourAgent=shell` has the lead's program end, its shell back, `&tourPage=none` is a computer with neither Node nor
-  // Python (no server, no page), and `&tourKeep=fails` makes the first Keep building fail.
+  // `&tourPatienceMs=<n>` is how long the UI waits before nudging. The lead then asks to run the
+  // game, opens its builders and plays the story on: `&tourStory=off` stops it after it names itself,
+  // `&tourTeam=quiet` has it open its team only once nudged again, `&tourMate=quiet`
+  // keeps the first builder, Rules, idle until nudged, `&tourMate=asks` has World ask a question of its own,
+  // `&tourAgent=shell` has the lead's program end, its shell back, `&tourAgent=spent` has its
+  // turn fail as Nova's ticket runs out, `&tourPage=none` is a computer with neither Node nor
+  // Python (no server, no page), `&tourKeep=fails` makes the first Keep building fail, and
+  // `&tourModel=spent` has Nova's free model out of money, so the tour isn't offered after Welcome.
   if (isDemoTour(backend.tour)) {
     const screen = params.get("tourScreen")
     if (tourScreens.includes(screen as TourScreen)) backend.tour.holdAt(screen as TourScreen)
@@ -915,12 +939,14 @@ export const createDemoBackend = (terminals?: DemoTerminalSetup): Backend => {
     if (params.get("tourMate") === "quiet") backend.tour.goQuietMate()
     if (params.get("tourMate") === "asks") backend.tour.goMateAsks()
     if (params.get("tourAgent") === "shell") backend.tour.goShell()
+    if (params.get("tourAgent") === "spent") backend.tour.goSpent()
     if (params.get("tourPage") === "none") backend.tour.goNoPage()
     if (params.get("tourKeep") === "fails") backend.tour.failKeep()
     if (params.get("tourStart") === "fails") backend.tour.failNext()
+    if (params.get("tourModel") === "spent") backend.tour.spendFreeModel()
     if (params.get("tourStart") === "tickets") backend.tour.failNext("tickets")
     const piAs = params.get("tourPi")
-    if (piAs === "download" || piAs === "fails") backend.tour.startWithout(piAs)
+    if (piAs === "download" || piAs === "held" || piAs === "fails") backend.tour.startWithout(piAs)
   }
   if (isDemoInbox(backend.inbox)) {
     const answer = params.get("inboxAnswer")

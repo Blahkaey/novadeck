@@ -1,4 +1,5 @@
-export { desktop } from "./desktop.js"
+export { desktop, desktopMachine } from "./desktop.js"
+export { deviceUrl } from "./device-url.js"
 export { hasCode, type RunnerErrorCode } from "./errors.js"
 export {
   connectRunner,
@@ -11,6 +12,7 @@ export {
   type TerminalWatchItem,
   type WorkWatchItem,
 } from "./runner.js"
+export type { ServerIdentity as RunnerIdentity } from "@novadeck/wire"
 export {
   type AttachedTerminal,
   type AttachMode,

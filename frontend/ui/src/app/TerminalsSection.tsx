@@ -1,12 +1,14 @@
+import { defaultMachine } from "@novadeck/core/machines"
 import { orderedIds } from "@novadeck/core/roster"
 import { activeProject } from "@novadeck/core/state"
 import { panelLabels } from "@novadeck/core/types"
-import { Plus } from "lucide-react"
+import { useMemo } from "react"
 
 import { shortcutBindings } from "../interaction/shortcuts"
 import { PanelPointerSensor } from "../sidebar/panel-drag"
 import { usePanelView } from "../sidebar/panel-host"
-import { SidebarPanel, sidebarCreateClasses } from "../sidebar/SidebarPanel"
+import { SidebarPanel } from "../sidebar/SidebarPanel"
+import { CreateTerminal } from "../terminals/CreateTerminal"
 import { TerminalTabs } from "../terminals/TerminalTabs"
 import { useWorkspaceServices, useWorkspaceState } from "./controller/context"
 import { usePanelOpen } from "./panels-shown"
@@ -15,6 +17,7 @@ import { currentState, currentTarget, sameItems, sameTarget } from "./selectors"
 import { SessionsSection } from "./SessionsSection"
 import { useReorderTiles } from "./team-fold"
 import { terminalsViewSwitch } from "./TerminalsViewSection"
+import { useMachines } from "./useMachines"
 import { renderTab } from "./WorkspaceTab"
 
 // The Terminals panel's two views, wired to the workspace: the open session's terminals, and
@@ -47,6 +50,31 @@ export const TerminalsSection = (): React.JSX.Element => {
   const terminalsOpen = usePanelOpen("terminals")
   // The window the list is drawn in, whose observers follow its tabs.
   const view = usePanelView()
+  // Where the backend lists other machines, "+ Terminal" offers them; it opens beside the
+  // selected terminal unless the person picks.
+  const machineList = useMachines()
+  const selectedMachine = useWorkspaceState((workspace) => {
+    const state = currentState(workspace)
+    return state.roster.terminals.find((each) => each.id === state.selected)?.machine
+  })
+  const here = backend.machines?.here
+  // The machine the project lives on, where it isn't this one: a terminal opens there unless the
+  // person picks, and can't open here, where the project has no folder.
+  const projectName = useWorkspaceState((workspace) => activeProject(workspace)!.name)
+  const home = backend.machines?.placing?.projectOf(projectId)
+  const machines = useMemo(
+    () =>
+      here === undefined || machineList.length === 0
+        ? undefined
+        : {
+            here,
+            list: machineList,
+            on: defaultMachine(machineList, selectedMachine, home),
+            ...(home !== undefined && { elsewhere: projectName }),
+            onCreateOn: (machine: string | null) => add({ machine }),
+          },
+    [here, machineList, selectedMachine, home, projectName, add],
+  )
   return (
     <>
       <SidebarPanel
@@ -74,18 +102,7 @@ export const TerminalsSection = (): React.JSX.Element => {
         active={terminalsOpen}
         onClose={hideSidebar}
       >
-        <button
-          className={sidebarCreateClasses}
-          aria-label="New terminal"
-          data-terminals-create
-          onClick={() => add()}
-        >
-          <Plus size={14} className="shrink-0" />
-          <span className="min-w-0 truncate">Terminal</span>
-          <kbd className="hint mb-[-2px] ml-auto shrink-0 whitespace-nowrap">
-            {shortcutBindings().newTerminal.display.join(" ")}
-          </kbd>
-        </button>
+        <CreateTerminal onCreate={() => add()} machines={machines} />
         <TerminalTabs
           key={`${projectId}/${workspaceSessionId}`}
           ids={ids}

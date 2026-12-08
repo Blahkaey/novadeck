@@ -20,6 +20,7 @@ import { shellCall } from "@novadeck/harness-core/tools"
 import { isDelivery } from "@novadeck/protocol/harnesses"
 
 import { describe } from "./tools.js"
+import { imageMime } from "./uploads.js"
 
 /** Each session's transcript: `<time>_<id>.jsonl` under a folder per project. */
 export const store: TranscriptStore = { folder: "sessions", file: /_[0-9A-Za-z._-]+\.jsonl$/ }
@@ -73,23 +74,11 @@ const imageOf = (block: Fields): ImageSource | undefined =>
 const uploaded =
   /"((?:[A-Za-z]:|\\\\)[^"]*[\\/]uploads[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^"\\/]+)"|((?:[A-Za-z]:)?(?:[\\/](?:\\.|[^\s\\/])+)*[\\/]uploads[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/](?:\\.|[^\s\\/])+)/g
 
-// A file's image type, by its name, as the runner saves one.
-const mimeOfName = (name: string): string | null => {
-  const extension = /\.([A-Za-z0-9]+)$/.exec(name)?.[1]?.toLowerCase()
-  return extension === "png"
-    ? "image/png"
-    : extension === "jpg" || extension === "jpeg"
-      ? "image/jpeg"
-      : extension === "gif"
-        ? "image/gif"
-        : extension === "webp"
-          ? "image/webp"
-          : null
-}
-
 /**
  * The person's words with each image path Novadeck pasted made `[Image #N]`, numbered after the
  * images the message holds inline, and the files those paths name, as the shell word was read.
+ * A path to a file that is no image (`imageMime`), as of a text file dropped on the terminal,
+ * stays as it was written: the model reads it as a path, and so does the person.
  */
 export const pastedImages = (
   words: string,
@@ -98,10 +87,12 @@ export const pastedImages = (
   const files: ImageSource[] = []
   const text = words.replace(
     uploaded,
-    (_whole, quoted: string | undefined, bare: string | undefined) => {
+    (whole: string, quoted: string | undefined, bare: string | undefined) => {
       // A POSIX path's backslashes escape what follows; a Windows one's are its separators.
       const file = quoted ?? (bare?.startsWith("/") ? bare.replace(/\\(.)/g, "$1") : (bare ?? ""))
-      files.push({ mime: mimeOfName(file), file })
+      const mime = imageMime(file)
+      if (mime === null) return whole
+      files.push({ mime, file })
       return `[Image #${before + files.length}]`
     },
   )
@@ -181,11 +172,14 @@ const scriptedItems = (message: Fields, time: number | null): readonly Transcrip
 }
 
 // The items of a message of Novadeck's, its extension's: a delivery of agents' messages, which
-// the chat reads apart, or Novadeck's standing notices.
+// the chat reads apart, and Novadeck's notices, alone or printed after the delivery in the same
+// text, each an item of its own as other harnesses' are.
 const ownItems = (content: unknown, time: number | null): readonly TranscriptEntry[] => {
   const text = wordsOf(content)
   if (!text.trim()) return []
-  return isDelivery(text) ? [entry("user", "text", text, { at: time })] : noticeEntries(text, time)
+  return isDelivery(text)
+    ? [entry("user", "text", text, { at: time }), ...noticeEntries(text, time)]
+    : noticeEntries(text, time)
 }
 
 const messageItems = (record: Fields): readonly TranscriptEntry[] => {

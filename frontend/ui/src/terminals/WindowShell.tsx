@@ -1,3 +1,4 @@
+import { machineStateText, reachable, type Machine } from "@novadeck/core/machines"
 import { isPanel, isTerminal, tileName } from "@novadeck/core/roster"
 import {
   idleNote,
@@ -78,7 +79,7 @@ export type WindowShellProps = {
   active?: boolean
   fresh?: boolean
   // Its agent ended a turn while the person looked elsewhere, on its own or on an error: a
-  // failed one says so until they look.
+  // failed one says so until they look, and after while its agent rests on the error.
   unread?: "unread" | "failed" | undefined
   // What the Inbox says it needs of the person (`unblock` or `ask`), the subject of the Inbox
   // entry behind it. The agent's live dialog adds its own need.
@@ -93,6 +94,8 @@ export type WindowShellProps = {
   lead?: { handle: string; name: string }
   // The terminals this one directs while it leads: how many, and who in words.
   leads?: { count: number; names: string }
+  // The machine it runs on, where that isn't here (machines.ts).
+  machine?: Machine
   rename: TerminalRename | null
   onBeginRename: () => void
   onRenameDraft: (value: string) => void
@@ -129,6 +132,7 @@ export const WindowShell = ({
   needSnoozedRequests,
   lead,
   leads,
+  machine,
   rename,
   onBeginRename,
   onRenameDraft,
@@ -322,6 +326,18 @@ export const WindowShell = ({
               <Tooltip content={`Directs the agents in ${leads.names}`}>
                 <span className="terminal-lead nodrag nopan" data-terminal-leads={leads.count}>
                   leads {leads.count}
+                </span>
+              </Tooltip>
+            )}
+            {machine && !renaming && (
+              <Tooltip content={machineStateText(machine)}>
+                <span
+                  className="terminal-lead terminal-machine nodrag nopan"
+                  data-terminal-machine={machine.word}
+                  data-machine-id={machine.id}
+                  data-reachable={reachable(machine)}
+                >
+                  on {machine.word}
                 </span>
               </Tooltip>
             )}

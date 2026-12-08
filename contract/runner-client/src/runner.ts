@@ -3,6 +3,7 @@ import {
   fileImportLimits,
   maxUploadBytes,
   maxUploadPartLength,
+  uploadPartsAtSince,
   answerReaders,
   maxVoicePartLength,
   compatibility,
@@ -38,7 +39,15 @@ import {
   type FilePart,
   type FolderMatch,
   type WroteFolder,
+  type HostLaunch,
+  type Machine,
+  type MachineInvite,
   type MintedDevice,
+  type DeviceInvite,
+  type DeviceSignIn,
+  type Door,
+  type Listener,
+  type ListenerSettings,
   type MurmurSettings,
   type MurmurState,
   type OriginFailing,
@@ -51,9 +60,10 @@ import {
   type PlanSaveResult,
   type Project,
   type RequestAnswer,
-  type RunnerSettings,
+  type RunnerSettingsChange,
   type RunnerSettingsState,
   type PreferenceChange,
+  type MachineCredential,
   type SessionChange,
   type ProjectsChange,
   type SessionPatch,
@@ -79,7 +89,7 @@ import {
   type WorkPreview,
   type WorkspaceSession,
 } from "@novadeck/protocol"
-import { WireError } from "@novadeck/wire"
+import { WireError, type ServerIdentity } from "@novadeck/wire"
 import {
   connect,
   serves,
@@ -139,6 +149,11 @@ export type NotesWatchItem = NotesChange | Reset
  */
 export type WorkWatchItem = WorkChange | Reset
 
+// The parts of one upload on their way at once, to a runner that places each by its `at`: enough
+// to keep a link with a long round trip busy, few enough (576 KiB of the file) to stay far inside
+// the connection's send budget.
+const uploadPartsAtOnce = 4
+
 // Each procedure's dotted path in `T`, as `sessions.save`.
 type Paths<T, Prefix extends string = ""> = {
   [K in keyof T & string]: T[K] extends { readonly "~orpc": unknown }
@@ -165,6 +180,13 @@ export type Runner = {
    * value rejects with `UNSUPPORTED` without asking the runner.
    */
   supports(path: ProcedurePath, input?: { readonly at: string; readonly value: string }): boolean
+  /**
+   * Who the runner is: the id it keeps across restarts and updates, which tells one runner from
+   * another where an epoch only tells its lifetimes apart, and the name a person knows it by (its
+   * machine's, unless set). Undefined from a runner before revision 30. While reconnecting, it
+   * answers for the runner last reached.
+   */
+  readonly identity: ServerIdentity | undefined
   /**
    * Yields the current status, then the latest one after each change, until the runner
    * closes. Quick successive changes may be coalesced. `break` stops it at any time.
@@ -1084,8 +1106,12 @@ export type Runner = {
   }
   readonly settings: {
     get(): Promise<RunnerSettingsState>
-    /** Changes the settings given; the others stay. */
-    set(settings: Partial<RunnerSettings>): Promise<void>
+    /**
+     * Changes the settings given; the others stay. From revision 37 the person's settings take
+     * `at`, when the person made the change, and `carried`, for one carried from another runner,
+     * which a runner before it drops.
+     */
+    set(settings: RunnerSettingsChange): Promise<void>
     /**
      * The settings now, then as any client changes them, again after each reconnection
      * (revision 3; ask `supports("settings.watch")` first).
@@ -1099,8 +1125,17 @@ export type Runner = {
   readonly preferences: {
     /** Every preference kept, and their revision. */
     get(): Promise<PreferenceChange>
-    /** Keeps `value` (JSON text) as `key`, or forgets it for null, as `writer`; the new revision. */
-    set(key: string, value: string | null, writer: string): Promise<number>
+    /**
+     * Keeps `value` (JSON text) as `key`, or forgets it for null, as `writer`; the new revision.
+     * From revision 37, `stamp` says when the person made the change (`at`), or that it is one
+     * carried from another runner (`carried`), which a runner before it drops.
+     */
+    set(
+      key: string,
+      value: string | null,
+      writer: string,
+      stamp?: { readonly at?: number; readonly carried?: boolean },
+    ): Promise<number>
     /** Every preference, then each change, opened again (every preference first) after each reconnection. */
     watch(): AsyncIterableIterator<PreferenceChange, undefined>
   }
@@ -1113,13 +1148,96 @@ export type Runner = {
     mint(name: string): Promise<MintedDevice>
     /** The devices not revoked, oldest first. */
     list(): Promise<Device[]>
-    /** Revokes a device's credential and ends its sessions: any, as the owner, or this device. */
+    /**
+     * Revokes a device's credential and ends its sessions: any, as the owner or, from revision
+     * 39, as a device (before, a device only itself).
+     */
     revoke(id: string): Promise<void>
+    /**
+     * A sign-in link for a phone or browser, one use, good for ten minutes (revision 39; ask
+     * `supports("devices.invite")` first): FORBIDDEN unless the person's Machines switch is on.
+     */
+    invite(): Promise<DeviceInvite>
+    /** Names a device anew; the owner or any device may rename any (revision 39). */
+    rename(id: string, name: string): Promise<Device>
+    /** The device this connection is, or null for the owner's (revision 39). */
+    me(): Promise<Device | null>
+    /** Where a phone or browser comes in through this runner, or why it can't (revision 39). */
+    door(): Promise<Door>
+    /**
+     * The phones and browsers signed in here, newest first, then again on each change, opened
+     * again after each reconnection (revision 39): each to tell the person of once.
+     */
+    signIns(): AsyncIterableIterator<DeviceSignIn[], undefined>
+    /** Marks sign-ins read, for every frontend (revision 39). */
+    readSignIns(ids: readonly string[]): Promise<void>
+  }
+  /**
+   * A desktop app's listener for other devices (`listener.*`, revision 42; ask
+   * `supports("listener.get")` first).
+   */
+  readonly listener: {
+    /** How it stands, what the person set, and whether this connection may set it. */
+    get(): Promise<Listener>
+    /** Turns it on at `settings`, or off for null; the owner's alone. Answers how it then stands. */
+    set(settings: ListenerSettings | null): Promise<Listener>
+  }
+  /**
+   * Other runners this one is linked to (`machines.*`, revision 35; ask
+   * `supports("machines.list")` first).
+   */
+  readonly machines: {
+    /** The linked runners, oldest link first. */
+    list(): Promise<Machine[]>
+    /** The linked runners, then again on each change, opened again after each reconnection. */
+    watch(): AsyncIterableIterator<Machine[], undefined>
+    /** A one-use invite for another runner to join with, good for ten minutes. */
+    invite(): Promise<MachineInvite>
+    /** Links this runner to the one that made `invite`, which it dials at `url` from now on. */
+    join(url: string, invite: string): Promise<Machine>
+    /** Ends the link here and forgets it. */
+    remove(id: string): Promise<void>
+    /** Changes the word a machine goes by here. */
+    rename(id: string, word: string): Promise<Machine>
+    /**
+     * A device credential on that machine for this frontend, which it then dials at the
+     * machine's `url`; null where that machine signed it out, which `asked` (the person signing
+     * in again) mints over (revision 37; ask `supports("machines.credential")` first).
+     */
+    credential(id: string, asked?: boolean): Promise<MachineCredential>
+  }
+  /**
+   * What the app that started the runner hands it and follows of it (`host.*`, revision 41; ask
+   * `supports("host.working")` first). The owner's only: a device is FORBIDDEN.
+   */
+  readonly host: {
+    /**
+     * Hands over the key saved transcripts are sealed with, base64 of 32 bytes, or null where
+     * none can be kept safe; the first one settles it. A runner with a key of its own refuses
+     * it (CONFLICT).
+     */
+    transcriptKey(key: string | null): Promise<void>
+    /** Ends the runner as quitting the app does; answered as the end begins. */
+    close(): Promise<void>
+    /** Whether any agent is at work, now and each time that changes, again after each reconnection. */
+    working(): AsyncIterableIterator<boolean, undefined>
+    /** What the launch check says of the runner, now and on each change, again after each reconnection. */
+    launch(): AsyncIterableIterator<HostLaunch, undefined>
   }
   /** Novadeck's tour, a live run of Nova in a folder of Novadeck's. */
   readonly tour: {
     /** Readies a run (`tour.prepare`), on Nova: its folder emptied and briefed, its launch line. */
     prepare(): Promise<TourPrepared>
+    /**
+     * Starts Nova's download where it isn't in place, as the tour is offered (`tour.fetch`); a
+     * runner from 26 to 32 does nothing, and one before 21 refuses it (`UNSUPPORTED`).
+     */
+    fetch(): Promise<void>
+    /**
+     * Whether the tour is worth offering now: Nova's free model has money left and can be reached
+     * (`tour.available`); a runner before 34 refuses it (`UNSUPPORTED`).
+     */
+    available(): Promise<boolean>
     /** Rings the tour's start line to the agent in the terminal (`tour.brief`). */
     brief(terminalId: string): Promise<void>
     /** Rings the tour's agent in the terminal to carry on with its brief (`tour.nudge`). */
@@ -1154,9 +1272,12 @@ export const connectRunner = async (
     fatal: (code) => code === "WORKSPACE_TOO_NEW",
   })
   let revision = connection.session().revision
+  let identity = connection.session().server
   const current = (): number => {
     try {
-      revision = connection.session().revision
+      const session = connection.session()
+      revision = session.revision
+      identity = session.server
     } catch {
       // Reconnecting or closed: the runner last reached stands.
     }
@@ -1229,6 +1350,10 @@ export const connectRunner = async (
       return connection.status.value
     },
     watch: () => connection.status.watch(),
+    get identity() {
+      current()
+      return identity
+    },
     supports: (path, input) =>
       serves(contract, path.split("."), current()) &&
       (input === undefined ||
@@ -1327,13 +1452,36 @@ export const connectRunner = async (
         const started = await call((client) =>
           client.terminals.upload({ terminalId, name, data: first?.data ?? "" }),
         )
-        // Each later part adds to the file the first one started.
-        for (const part of rest)
-          // eslint-disable-next-line no-await-in-loop -- Parts arrive in order.
-          await call((client) =>
-            client.terminals.upload({ terminalId, path: started.path, data: part.data }),
-          )
-        return started.path
+        const { path } = started
+        // Each later part adds to the file the first one started: several at once where the
+        // runner places each by its `at`, else one at a time, in order.
+        if (current() < uploadPartsAtSince) {
+          for (const part of rest)
+            // eslint-disable-next-line no-await-in-loop -- Parts arrive in order.
+            await call((client) => client.terminals.upload({ terminalId, path, data: part.data }))
+          return path
+        }
+        let next = 0
+        let failed = false
+        // Each lane sends the next part once its last one is in. The first refusal sends no more:
+        // the upload fails, though parts already on their way still land in its abandoned file.
+        const lane = async (): Promise<void> => {
+          while (!failed && next < rest.length) {
+            const part = rest[next]!
+            next += 1
+            try {
+              // eslint-disable-next-line no-await-in-loop -- A lane has one part on its way.
+              await call((client) =>
+                client.terminals.upload({ terminalId, path, data: part.data, at: part.offset }),
+              )
+            } catch (error) {
+              failed = true
+              throw error
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(uploadPartsAtOnce, rest.length) }, lane))
+        return path
       },
       restart: (terminalId, { cols, rows, resume }) =>
         call((client) =>
@@ -1542,8 +1690,8 @@ export const connectRunner = async (
     },
     preferences: {
       get: () => call((client) => client.preferences.get()),
-      set: async (key, value, writer) =>
-        (await call((client) => client.preferences.set({ key, value, writer }))).revision,
+      set: async (key, value, writer, stamp) =>
+        (await call((client) => client.preferences.set({ key, value, writer, ...stamp }))).revision,
       watch: () =>
         followSession(connection, (client, signal) =>
           client.preferences.watch(undefined, { signal }),
@@ -1553,9 +1701,43 @@ export const connectRunner = async (
       mint: (name) => call((client) => client.devices.mint({ name })),
       list: () => call((client) => client.devices.list()),
       revoke: (id) => call((client) => client.devices.revoke({ id })),
+      invite: () => call((client) => client.devices.invite()),
+      rename: (id, name) => call((client) => client.devices.rename({ id, name })),
+      me: () => call((client) => client.devices.me()),
+      door: () => call((client) => client.devices.door()),
+      signIns: () =>
+        followSession(connection, (client, signal) =>
+          client.devices.signIns(undefined, { signal }),
+        ),
+      readSignIns: (ids) => call((client) => client.devices.readSignIns({ ids: [...ids] })),
+    },
+    listener: {
+      get: () => call((client) => client.listener.get()),
+      set: (settings) => call((client) => client.listener.set({ settings })),
+    },
+    machines: {
+      list: () => call((client) => client.machines.list()),
+      watch: () =>
+        followSession(connection, (client, signal) => client.machines.watch(undefined, { signal })),
+      invite: () => call((client) => client.machines.invite()),
+      join: (url, invite) => call((client) => client.machines.join({ url, invite })),
+      remove: (id) => call((client) => client.machines.remove({ id })),
+      rename: (id, word) => call((client) => client.machines.rename({ id, word })),
+      credential: (id, asked) =>
+        call((client) => client.machines.credential({ id, ...(asked === true && { asked }) })),
+    },
+    host: {
+      transcriptKey: (key) => call((client) => client.host.transcriptKey({ key })),
+      close: () => call((client) => client.host.close()),
+      working: () =>
+        followSession(connection, (client, signal) => client.host.working(undefined, { signal })),
+      launch: () =>
+        followSession(connection, (client, signal) => client.host.launch(undefined, { signal })),
     },
     tour: {
       prepare: () => call((client) => client.tour.prepare({})),
+      fetch: () => call((client) => client.tour.fetch()),
+      available: () => call((client) => client.tour.available()),
       brief: (terminalId) => call((client) => client.tour.brief({ terminalId })),
       nudge: (terminalId) => call((client) => client.tour.nudge({ terminalId })),
       artist: (terminalId) => call((client) => client.tour.artist({ terminalId })),

@@ -17,7 +17,7 @@ import { noTeam, sameSignals, tourSignals, type TourSignals } from "./signals"
 import type { TourStarted } from "./start"
 import { stepsOf, type Coach, type TourAct, type TourStep } from "./steps"
 import type { TourHost } from "./tour-host"
-import { closingKey, storageKey } from "./tour-storage"
+import { clockKey, closingKey, storageKey } from "./tour-storage"
 import { useSelected } from "./use-selected"
 
 // How long the tour waits on its agent at a step before nudging it, unless the backend says.
@@ -87,6 +87,32 @@ const writeTourRun = (run: TourRun | null, steps: readonly TourStep[] | null): v
   }
 }
 
+// The run's clock as the driver last saw it (`clockKey`), kept with the run and gone with it: the
+// run it is for, its next tick and how many times that was set since one last fired, when one last
+// fired and how late, the last event it took, and whether the page was shown and had focus then.
+type Clock = {
+  readonly terminalId?: string
+  readonly due?: number | null
+  readonly armed?: number
+  readonly fired?: number
+  readonly late?: number
+  readonly event?: {
+    readonly type: TourEvent["type"]
+    readonly at: number
+    readonly onScreen: boolean
+  }
+  readonly visible?: DocumentVisibilityState
+  readonly focused?: boolean
+}
+const storeClock = (clock: Clock | null): void => {
+  try {
+    if (clock === null) sessionStorage.removeItem(clockKey)
+    else sessionStorage.setItem(clockKey, JSON.stringify(clock))
+  } catch {
+    // Only a failure's message reads it.
+  }
+}
+
 type Closing = NonNullable<TourDriver["closing"]>
 type StoredClosing = Omit<Closing, "keepError">
 
@@ -94,11 +120,11 @@ const readClosing = (): StoredClosing | null => {
   try {
     const stored: unknown = JSON.parse(sessionStorage.getItem(closingKey) ?? "null")
     if (typeof stored !== "object" || stored === null) return null
-    const { terminalId, projectId, agent } = stored as Record<string, unknown>
+    const { terminalId, projectId, agent, spent } = stored as Record<string, unknown>
     return typeof terminalId === "string" &&
       (typeof projectId === "string" || projectId === null) &&
       harnesses.some(({ id }) => id === agent)
-      ? { terminalId, projectId, agent: agent as AgentName }
+      ? { terminalId, projectId, agent: agent as AgentName, ...(spent === true && { spent }) }
       : null
   } catch {
     return null
@@ -151,6 +177,9 @@ export type TourDriver = {
     readonly terminalId: string
     readonly projectId: string | null
     readonly agent: AgentName
+    // Whether the person ended it once the tour's model service ran out, rather than its story
+    // finishing: the card says so.
+    readonly spent?: true
     // Why keeping the project failed, where it did: the card says so and offers another try.
     readonly keepError: string | null
   } | null
@@ -229,6 +258,23 @@ export const useTourDriver = ({ backend, workspace, commands }: TourHost): TourD
   // The run as the last event left it, which the next one moves on from, so a burst of events
   // in one frame each builds on the one before.
   const current = useRef(run)
+  // The run's clock (`Clock`), changed by `change` and stamped with the run and the page as they
+  // are now, or dropped with null.
+  const clock = useRef<Clock>({})
+  const noteClock = useCallback((change: Clock | null): void => {
+    const followed = current.current
+    clock.current =
+      change === null || followed === null
+        ? {}
+        : {
+            ...clock.current,
+            ...change,
+            terminalId: followed.terminalId,
+            visible: document.visibilityState,
+            focused: document.hasFocus(),
+          }
+    storeClock(change === null || followed === null ? null : clock.current)
+  }, [])
   // The lead's first line to ring again, for the run it was for, and how many times it was tried.
   const retry = useRef<{ timer?: ReturnType<typeof setTimeout>; tries: number }>({ tries: 0 })
   const dropRetry = useCallback((): void => {
@@ -287,13 +333,26 @@ export const useTourDriver = ({ backend, workspace, commands }: TourHost): TourD
       const outcome = stepRun(before, stepsFor(before), event, patienceMs)
       current.current = outcome.run
       writeTourRun(outcome.run, outcome.run && stepsFor(outcome.run))
+      noteClock({
+        event: {
+          type: event.type,
+          at: Date.now(),
+          onScreen: "signals" in event && event.signals.onScreen,
+        },
+      })
       setRun(outcome.run)
       if (!outcome.run) dropRetry()
-      // Its story done: the project is the person's to keep, so it is kept at once, whatever
-      // they do with the closing card; a refusal shows on the card.
-      if (outcome.end === "done") keep()
+      // Ended by the person once the tour's model service ran out: the team can't go on (its
+      // agents share the one ticket), so the game so far is theirs as a finished one is.
+      const spent =
+        outcome.end === "ended" &&
+        tourSignals(workspace.getSnapshot(), before.terminalId, sources.current).spent !== null
+      // Its story done, or spent: the project is the person's to keep, so it is kept at once,
+      // whatever they do with the closing card; a refusal shows on the card. The tour's rules
+      // hold no longer there: it is a project of theirs, where their own agents carry on.
+      if (outcome.end === "done" || spent) keep()
       // Its closing card, in the project it ran in.
-      if (outcome.end === "done") {
+      if (outcome.end === "done" || spent) {
         const project = workspace
           .getSnapshot()
           .projects.find((each) =>
@@ -305,6 +364,7 @@ export const useTourDriver = ({ backend, workspace, commands }: TourHost): TourD
           terminalId: before.terminalId,
           projectId: project?.id ?? null,
           agent: before.agent,
+          ...(spent && { spent: true as const }),
         })
       }
       const { terminalId } = before
@@ -342,7 +402,7 @@ export const useTourDriver = ({ backend, workspace, commands }: TourHost): TourD
             console.error("Novadeck couldn't nudge the tour's agent:", error),
           )
     },
-    [tour, patienceMs, keep, workspace, dropRetry, setClosing],
+    [tour, patienceMs, keep, workspace, dropRetry, setClosing, noteClock],
   )
 
   // A retry left waiting goes with the page.
@@ -353,16 +413,24 @@ export const useTourDriver = ({ backend, workspace, commands }: TourHost): TourD
     if (current.current) dispatch({ type: "signals", signals, now: Date.now() })
   }, [signals, dispatch])
 
-  // And so does the end of a wait.
+  // And so does the end of a wait. The tick is told it is the time it was set for at least: a
+  // timer can run a moment before the clock reads that time (Windows' Chromium does), and a
+  // wait not over yet then would leave the run as it was, its tick the same, so never set again.
   const tickAt = run ? nextTick(run, steps, signals, patienceMs) : null
   useEffect(() => {
+    if (current.current)
+      noteClock({ due: tickAt, armed: (clock.current.armed ?? 0) + (tickAt === null ? 0 : 1) })
     if (tickAt === null) return
     const timer = setTimeout(
-      () => dispatch({ type: "tick", signals, now: Date.now() }),
+      () => {
+        const now = Date.now()
+        noteClock({ fired: now, late: now - tickAt, armed: 0 })
+        dispatch({ type: "tick", signals, now: Math.max(now, tickAt) })
+      },
       Math.max(0, tickAt - Date.now()),
     )
     return () => clearTimeout(timer)
-  }, [tickAt, signals, dispatch])
+  }, [tickAt, signals, dispatch, noteClock])
 
   // The step's caption box showed, or the person touched what it marks: the run is told, with
   // the signals as they are now.
@@ -392,6 +460,8 @@ export const useTourDriver = ({ backend, workspace, commands }: TourHost): TourD
         { terminalId: started.terminalId, agent, brief, command, page },
         Date.now(),
       )
+      // A run before's clock goes with it.
+      noteClock(null)
       current.current = next
       writeTourRun(next, stepsFor(next))
       setRun(next)
@@ -403,7 +473,7 @@ export const useTourDriver = ({ backend, workspace, commands }: TourHost): TourD
         { kind: "travel", terminalId: started.terminalId },
       ])
     },
-    [dropRetry, setClosing, make],
+    [dropRetry, setClosing, make, noteClock],
   )
 
   // What the caption box's button brings into view: a terminal held at something of its own, or

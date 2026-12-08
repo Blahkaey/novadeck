@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import type { ScreenText } from "@novadeck/emulator/headless"
 
 import {
+  enterHold,
   eraseRows,
   fillsViewport,
   isEmpty,
@@ -670,13 +671,33 @@ export class Prompts {
       throw taken(this.notShown())
     }
     if (left) this.host.note?.(terminalId, "sent-along")
-    if (!shell && profile.echoed) await this.echoShown(terminalId, profile, typed, started)
+    // A shell command is waited on only where it starts the session: opencode moves to the
+    // session's screen after one too, which shows it as `$ <command>`.
+    const echoing = profile.echoed !== undefined && (!shell || starts)
+    const enteredAt = Date.now()
+    const echoed =
+      echoing &&
+      (await this.echoShown(terminalId, profile, typed, started, enteredAt + this.echoMs))
     // The next prompt waits until the session it started is there: a program given one while
     // it still starts its conversation may start another with it, and the first is lost
     // (one TUI did, 160 ms apart: about 1 in 60 CI runs, a few percent under heavy local
     // load). A session that binds late holds up whatever is queued behind this prompt, a
     // prompt, an interrupt or a delivery, for up to `bindMs`.
     if (starts) await this.bindDone(terminalId)
+    // A session's first prompt whose echo is overdue is waited on past its bind, within the
+    // same time as before (`echoMs` and `bindMs` from its Enter): opencode binds as it sends
+    // one, then moves from its home screen to the session's, the only one it echoes on, and
+    // keys typed before the move were merged into the first prompt, sent ahead of it, left in
+    // the box or lost, and those typed once it echoed were taken (probes/first-prompt-move.e2e.ts,
+    // 1.19.6). A loaded Windows runner took 3.2 s from the Enter to the bind, past `echoMs`.
+    if (starts && echoing && !echoed)
+      await this.echoShown(
+        terminalId,
+        profile,
+        typed,
+        started,
+        enteredAt + this.echoMs + this.bindMs,
+      )
     // A resize as the turn starts may crash a TUI, as a delivery's ring found of one. The
     // next entry there takes this hold over, with the resizes it holds.
     hold.settleAfter(this.settleMs)
@@ -684,28 +705,31 @@ export class Prompts {
   }
 
   /**
-   * Waits, up to `echoMs`, for the program to show the prompt as taken (`BoxProfile.echoed`),
-   * keys typed before it being lost by some programs. Gives up quietly: the prompt went.
+   * Waits, up to `until`, for the program to show the prompt as taken (`BoxProfile.echoed`),
+   * keys typed before it being lost by some programs: whether it did. Gives up quietly: the
+   * prompt went.
    */
   private async echoShown(
     terminalId: string,
     profile: BoxProfile,
     text: string,
     before: ScreenText | undefined,
-  ): Promise<void> {
-    const until = Date.now() + this.echoMs
+    until: number,
+  ): Promise<boolean> {
     while (Date.now() < until) {
       // eslint-disable-next-line no-await-in-loop -- The screen is looked at in turn.
       const after = await this.host.screen(terminalId)
-      if (!after || profile.echoed!(after, text, before)) return
+      if (!after || profile.echoed!(after, text, before)) return true
       // eslint-disable-next-line no-await-in-loop -- As above.
       await sleep(this.pollMs)
     }
+    return false
   }
 
   /**
    * Whether the box shows `count` images, steady on two reads running within `pasteMs`, in its
    * prompt mode with no view of the program over it: an image's path pasted alone becomes one.
+   * Where an Enter may follow, they have shown for the program's `enterHold` too.
    */
   private async imageShown(
     terminalId: string,
@@ -714,7 +738,8 @@ export class Prompts {
     holding: () => boolean,
   ): Promise<boolean> {
     const until = Date.now() + this.pasteMs
-    let seen = false
+    const hold = enterHold(profile)
+    let seen: number | undefined
     while (Date.now() < until && holding()) {
       // eslint-disable-next-line no-await-in-loop -- The screen is looked at in turn.
       await sleep(this.pollMs)
@@ -727,8 +752,8 @@ export class Prompts {
         box.mode === "prompt" &&
         !profile.overlay(after) &&
         (profile.images?.attached(after) ?? 0) === count
-      if (shown && seen) return holding()
-      seen = shown
+      if (shown && seen !== undefined && Date.now() - seen >= hold) return holding()
+      seen = shown ? (seen ?? Date.now()) : undefined
     }
     return false
   }
@@ -922,6 +947,7 @@ export class Prompts {
       leave(box),
       holding,
       (after) => leftoverOf(profile, after).kind === "empty",
+      profile,
     )
     const words = unwrapped(
       box.text,
@@ -999,9 +1025,10 @@ export class Prompts {
     keys: string,
     holding: () => boolean,
     reached: (screen: ScreenText) => boolean,
+    profile?: BoxProfile,
   ): Promise<ScreenText | undefined> {
     const timing = { pollMs: this.pollMs, keysMs: this.keysMs }
-    return await pressKeys(this.keysHost(terminalId, holding), timing, keys, reached)
+    return await pressKeys(this.keysHost(terminalId, holding), timing, keys, reached, profile)
   }
 
   private keysHost(terminalId: string, holding: () => boolean): BoxKeysHost {
@@ -1169,7 +1196,9 @@ export class Prompts {
   }
 
   /**
-   * Whether the pasted text showed in time, steady on two reads running: the box, in the
+   * Whether the pasted text showed in time, steady on two reads running and for the program's
+   * `enterHold`, as its Enter follows (Codex on Windows took one that came sooner as a line
+   * break in the paste, the prompt left unsent, 2026-12-05): the box, in the
    * mode asked, holds exactly the text, or only its tail where the box is as tall as its
    * viewport (see `showsTail`), or only the placeholder its TUI shows for a
    * long paste (for a command, only where its shell runs the text the placeholder stands
@@ -1187,7 +1216,9 @@ export class Prompts {
     images = false,
   ): Promise<boolean | "unexpanded"> {
     const until = Date.now() + this.pasteMs
+    const hold = enterHold(profile)
     let last: string | undefined
+    let since = 0
     let unexpanded = false
     while (Date.now() < until && holding()) {
       // eslint-disable-next-line no-await-in-loop -- The screen is looked at in turn.
@@ -1219,7 +1250,8 @@ export class Prompts {
       unexpanded = placeholder && mode === "shell" && !profile.shell.expands
       const fits = holds || (placeholder && (mode === "prompt" || profile.shell.expands))
       const key = fits ? `${box.first}:${box.last}:${box.text}` : undefined
-      if (key !== undefined && key === last) return holding()
+      if (key !== undefined && key === last && Date.now() - since >= hold) return holding()
+      if (key !== last) since = Date.now()
       last = key
     }
     return unexpanded ? "unexpanded" : false

@@ -1,4 +1,5 @@
 import type { ClosedTerminal } from "@novadeck/core/history"
+import type { Machine, MachineState } from "@novadeck/core/machines"
 import type { TerminalRequest } from "@novadeck/core/port"
 import { orderedTiles } from "@novadeck/core/roster"
 import { createStore } from "@novadeck/core/store"
@@ -215,6 +216,68 @@ describe("workspace commands", () => {
       const before = app.workspace.getSnapshot()
       await app.commands.openFolder()
       expect(app.workspace.getSnapshot()).toBe(before)
+    })
+
+    context("on another machine", () => {
+      const vps = "6f0d8a1e-0c1b-4c55-9a3e-0d5f2f1f3b7a"
+      // A backend that follows vps: where each project lives, and those put there.
+      const following = (reached = true) => {
+        const on = new Map<string, string>()
+        const placing = {
+          projectOf: (id: string) => on.get(id),
+          place: async (project: { id: string; directory: string }, machine: string) => {
+            if (!reached) throw new Error("Novadeck can't reach vps now. Try again once it can.")
+            if (project.directory === "/nope")
+              throw new Error("There's no folder /nope on vps. Check the path.")
+            on.set(project.id, machine)
+          },
+          agents: () => undefined,
+        }
+        const machines = { here: "laptop", list: createStore<readonly Machine[]>([]), placing }
+        return { machines, on }
+      }
+
+      it("opens the folder typed as a project on that machine, with no picker", async () => {
+        const picker = vi.fn<() => Promise<string | null>>(() => Promise.resolve("/picked"))
+        const { machines, on } = following()
+        const app = openCommands({ pickDirectory: picker, machines })
+        await app.commands.openFolder({ machine: vps, directory: "/srv/api" })
+        const opened = app.workspace.getSnapshot().projects.at(-1)!
+        expect(opened).toMatchObject({ name: "api", directory: "/srv/api" })
+        expect(on.get(opened.id)).toBe(vps)
+        expect(app.workspace.getSnapshot().activeProjectId).toBe(opened.id)
+        expect(picker).not.toHaveBeenCalled()
+      })
+
+      it("tells a folder there from the same path here", async () => {
+        const { machines } = following()
+        const app = openCommands({ pickDirectory: () => Promise.resolve("/srv/api"), machines })
+        await app.commands.openFolder()
+        await app.commands.openFolder({ machine: vps, directory: "/srv/api" })
+        await app.commands.openFolder({ machine: vps, directory: "/srv/api" })
+        const opened = app.workspace.getSnapshot().projects.filter((each) => each.name === "api")
+        expect(opened).toHaveLength(2)
+      })
+
+      it("adds nothing where that machine has no such folder", async () => {
+        const { machines } = following()
+        const app = openCommands({ machines })
+        const before = app.workspace.getSnapshot()
+        await expect(app.commands.openFolder({ machine: vps, directory: "/nope" })).rejects.toThrow(
+          "There's no folder /nope on vps. Check the path.",
+        )
+        expect(app.workspace.getSnapshot()).toBe(before)
+      })
+
+      it("adds nothing where that machine can't be reached", async () => {
+        const { machines } = following(false)
+        const app = openCommands({ machines })
+        const before = app.workspace.getSnapshot()
+        await expect(
+          app.commands.openFolder({ machine: vps, directory: "/srv/api" }),
+        ).rejects.toThrow("Novadeck can't reach vps now.")
+        expect(app.workspace.getSnapshot()).toBe(before)
+      })
     })
   })
 
@@ -953,6 +1016,99 @@ describe("workspace commands", () => {
     })
   })
 
+  context("while the backend lists other machines", () => {
+    // Terminal 01 runs on vps, by its runner's id; 02 runs here.
+    const laptop = "0b9d6c43-6d2e-4b8a-9f51-3c2a7e1d5f60"
+    const vps = "6f0d8a1e-0c1b-4c55-9a3e-0d5f2f1f3b7a"
+    const onVps = (state: MachineState = "connected") => {
+      const workspace = workspaceFixture()
+      workspace.projects[0]!.history[0]!.state.roster.terminals[0]!.machine = vps
+      const machines = {
+        here: laptop,
+        list: createStore<readonly Machine[]>([
+          { id: laptop, word: "laptop", name: "laptop", state: "connected" },
+          { id: vps, word: "vps", name: "vps", state },
+        ]),
+      }
+      return { workspace, machines }
+    }
+    // Experimental and its Machines switch on, as the person sees machines.
+    const seeing = <App extends ReturnType<typeof openCommands>>(app: App): App => {
+      app.ui.update((state) => ({
+        ...state,
+        flags: { ...state.flags, IS_EXPERIMENTAL: true },
+        preferences: { ...state.preferences, machines: true },
+      }))
+      return app
+    }
+
+    it("opens a plain shell beside the selected terminal, on its machine", () => {
+      const app = seeing(openCommands(onVps()))
+      app.commands.add()
+      expect(app.allocated.at(-1)).toMatchObject({ machine: vps })
+    })
+
+    it("opens one here while the person doesn't see machines", () => {
+      const app = openCommands(onVps())
+      app.commands.add()
+      expect(app.allocated.at(-1)).not.toHaveProperty("machine")
+    })
+
+    it("opens one here beside a terminal whose machine isn't connected", () => {
+      const app = seeing(openCommands(onVps("incompatible")))
+      app.commands.add()
+      expect(app.allocated.at(-1)).not.toHaveProperty("machine")
+    })
+
+    it("opens one here when the person picks this computer", () => {
+      const app = openCommands(onVps())
+      app.commands.add({ machine: null })
+      expect(app.allocated.at(-1)).not.toHaveProperty("machine")
+    })
+
+    it("never opens one picked here on the machine its project lives on, which has its folder", () => {
+      const { workspace, machines } = onVps()
+      const placing = {
+        projectOf: () => vps,
+        place: () => Promise.resolve(),
+        agents: () => undefined,
+      }
+      const app = openCommands({ workspace, machines: { ...machines, placing } })
+      const opened = app.allocated.length
+      expect(() => app.commands.add({ machine: null })).toThrow(
+        `${workspace.projects[0]!.name} has no folder on this computer`,
+      )
+      // Nor named by this computer's own id.
+      expect(() => app.commands.add({ machine: laptop })).toThrow("has no folder on this computer")
+      expect(app.allocated).toHaveLength(opened)
+      // Left out, it opens in its project's runner, on that machine, as before.
+      app.commands.add()
+      expect(app.allocated).toHaveLength(opened + 1)
+    })
+
+    it("opens one to run a command here, as an installer's is for this computer", () => {
+      const app = openCommands(onVps())
+      app.commands.add({ title: "Install Claude Code", command: "npm i -g claude" })
+      app.commands.add({ directory: "/work/app", command: "pnpm install", quiet: true })
+      expect(app.allocated.slice(-2).map((input) => input.machine)).toEqual([undefined, undefined])
+    })
+
+    it("opens one beside a terminal that runs here, here", () => {
+      const app = openCommands({
+        ...onVps(),
+        url: "/projects/project/sessions/initial/grid?terminal=02",
+      })
+      app.commands.add()
+      expect(app.allocated.at(-1)).not.toHaveProperty("machine")
+    })
+
+    it("opens one an agent asks for on the asking terminal's machine", () => {
+      const app = openCommands(onVps())
+      app.commands.openRequested(asking({ from: "01" }).asked)
+      expect(app.allocated.at(-1)).toMatchObject({ machine: vps, directory: "/work/app" })
+    })
+  })
+
   context("when an agent asks for a terminal", () => {
     it("adds it beside the asking terminal as the + button would, without taking focus", () => {
       const app = openCommands({ url: "/projects/project/sessions/initial/canvas?terminal=01" })
@@ -1133,6 +1289,88 @@ describe("workspace commands", () => {
       expect(app.state().view).not.toBe("grid")
       expect(app.shell().revealCanvas).toBe(false)
       expect(app.effects).toContain("cancel transition")
+    })
+  })
+
+  context("on a phone's layout, which shows Focus alone", () => {
+    const onPhone = () =>
+      openCommands({
+        desktop: false,
+        workspace: workspaceFixture({ view: "focus", terminals: 2 }),
+        url: "/projects/project/sessions/initial/focus?terminal=01",
+      })
+
+    it("keeps the chosen view, as there's no other to change to", () => {
+      const app = onPhone()
+      app.commands.changeView("canvas")
+      expect(app.state().view).toBe("focus")
+    })
+
+    it("leaves a terminal in Focus rather than taking it back to a windowed view", () => {
+      const app = onPhone()
+      app.commands.openWindowed("02")
+      app.flush()
+      expect(app.state()).toMatchObject({ view: "focus", selected: "01" })
+    })
+
+    it("keeps Focus as chosen, rather than writing it over Grid or Canvas", () => {
+      const app = openCommands({
+        desktop: false,
+        workspace: workspaceFixture({ view: "canvas", terminals: 2 }),
+        url: "/projects/project/sessions/initial/canvas?terminal=01",
+      })
+      app.commands.changeView("focus")
+      expect(app.state().view).toBe("canvas")
+    })
+
+    it("passes the selection to the closed terminal's neighbour, though Canvas is chosen", () => {
+      const app = openCommands({
+        desktop: false,
+        workspace: workspaceFixture({ view: "canvas", terminals: 3 }),
+        url: "/projects/project/sessions/initial/canvas?terminal=02",
+      })
+      app.commands.close("02")
+      app.flush()
+      expect(app.state().selected).toBe("03")
+    })
+
+    it("selects the terminal Focus shows, as Canvas chosen with nothing selected opens", () => {
+      const app = openCommands({
+        desktop: false,
+        workspace: workspaceFixture({ view: "canvas", terminals: 2 }),
+        url: "/projects/project/sessions/initial/canvas?terminal=",
+      })
+      app.flush()
+      expect(app.state()).toMatchObject({ view: "canvas", selected: "01" })
+    })
+
+    it("leaves nothing selected on the desktop's layout, as Canvas can", () => {
+      const app = openCommands({
+        workspace: workspaceFixture({ view: "canvas", terminals: 2 }),
+        url: "/projects/project/sessions/initial/canvas?terminal=",
+      })
+      app.flush()
+      expect(app.state().selected).toBe("")
+    })
+
+    it("tags keyboard focus with Focus, the view on screen", () => {
+      const app = openCommands({
+        desktop: false,
+        workspace: workspaceFixture({ view: "grid", terminals: 2 }),
+        url: "/projects/project/sessions/initial/grid?terminal=01",
+      })
+      app.commands.setKeyboardFocus({ id: "02", view: "grid" })
+      expect(app.shell().keyboardFocus).toEqual({ id: "02", view: "focus" })
+    })
+
+    it("leaves a chosen Grid or Canvas for the desktop's layout to show again", () => {
+      const app = openCommands({
+        desktop: false,
+        workspace: workspaceFixture({ view: "canvas", terminals: 2 }),
+        url: "/projects/project/sessions/initial/canvas?terminal=01",
+      })
+      app.commands.select("02")
+      expect(app.state()).toMatchObject({ view: "canvas", selected: "02" })
     })
   })
 })

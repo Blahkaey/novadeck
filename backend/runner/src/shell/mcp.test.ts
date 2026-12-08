@@ -279,13 +279,13 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
       content: [{ type: "text", text: "Opened a new terminal in /work." }],
       isError: false,
     })
-    answer = { ok: false, reason: "Novadeck isn't open to show a new terminal." }
+    answer = { ok: false, reason: "Not now." }
     const [, refused] = await session(terminal(), [
       initialize,
       { id: 5, method: "tools/call", params: { name: "open_terminal", arguments: {} } },
     ])
     expect(refused?.result).toEqual({
-      content: [{ type: "text", text: "Novadeck isn't open to show a new terminal." }],
+      content: [{ type: "text", text: "Not now." }],
       isError: true,
     })
   })
@@ -878,8 +878,8 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
       coming: [{ id: "m-7", sent: "01:48" }],
     })
     expect(coming.content[0]?.text).toBe(
-      "Closed @fox · api-server.\nIts message m-7 (sent 01:48) to you hadn't reached you: it " +
-        "arrives marked as from a closed terminal, and no reply reaches its sender.",
+      "Closed @fox · api-server.\nIts message m-7 (sent 01:48) to you had not reached you. " +
+        "The message arrives marked as from a closed terminal. No reply reaches its sender.",
     )
     const two = await said({
       ok: true,
@@ -894,10 +894,10 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
     })
     // Those held for the user arrive only if they let them go.
     expect(two.content[0]?.text).toContain(
-      "Its messages m-7 (sent 01:48), m-8 (sent 01:49) and m-9 (sent 01:49) to you hadn't " +
-        "reached you: they arrive marked as from a closed terminal, and no reply reaches their " +
-        "sender. Its message m-10 (sent 01:50) to you is held by the user in Novadeck: it " +
-        "arrives only if they let it go, marked as from a closed terminal.",
+      "Its messages m-7 (sent 01:48), m-8 (sent 01:49) and m-9 (sent 01:49) to you had not " +
+        "reached you. The messages arrive marked as from a closed terminal. No reply reaches their " +
+        "sender. Its message m-10 (sent 01:50) to you is held by the user in Novadeck. The " +
+        "message arrives only if the user lets it go, marked as from a closed terminal.",
     )
     const own = await said({ ok: true, self: true, handle: "moth", title: "api-server" })
     expect(own.content[0]?.text).toBe(
@@ -1371,7 +1371,9 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
     expect(text).toMatch(/^Described this terminal\. Before you go on: this is a swarm/)
     expect(text).toContain("look once at the task for parts that can go on side by side")
     expect(text).toContain("Open an agent in its own Novadeck terminal for each such part")
-    expect(text).toContain("If no part is, carry on alone.")
+    // Where no part is, the agent goes on as it normally would, subagents and all.
+    expect(text).toContain("If no part is, carry on as you normally would, subagents included.")
+    expect(text).not.toContain("carry on alone")
     answer = { ok: true }
     expect(await said()).toBe("Described this terminal.")
   })
@@ -2127,7 +2129,7 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
     expect(listed?.result).toEqual({ content: [{ type: "text", text }], isError: false })
   })
 
-  it("takes only handles for agents, so an older one's terminal or full asks for the listing", async () => {
+  it("takes only handles and a project for agents, so an older one's terminal or full asks for the listing", async () => {
     calls.length = 0
     answer = { ok: true, text: "listed" }
     await session(terminal(), [
@@ -2139,8 +2141,14 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
         method: "tools/call",
         params: { name: "agents", arguments: { handles: ["@fox", "owl"], full: true } },
       },
+      { id: 6, method: "tools/call", params: { name: "agents", arguments: { in: "api" } } },
     ])
-    expect(calls.map(({ request }) => request)).toEqual([{}, {}, { handles: ["@fox", "owl"] }])
+    expect(calls.map(({ request }) => request)).toEqual([
+      {},
+      {},
+      { handles: ["@fox", "owl"] },
+      { in: "api" },
+    ])
     const [, tools] = await session(terminal(), [initialize, list])
     const described = tools?.result?.tools as {
       name: string
@@ -2150,7 +2158,10 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
     const agents = described.find((tool) => tool.name === "agents")
     expect(agents?.inputSchema).toEqual({
       type: "object",
-      properties: { handles: expect.objectContaining({ type: "array" }) },
+      properties: {
+        handles: expect.objectContaining({ type: "array" }),
+        in: expect.objectContaining({ type: "string" }),
+      },
       additionalProperties: false,
     })
     expect(agents?.description).toContain("To follow your own team's work, call team instead.")
@@ -2226,18 +2237,20 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
           expect(text).not.toContain("In a swarm, a part of your task")
         }
       }
-      // In a swarm, a part that goes on beside the agent goes to a Novadeck agent it leads,
-      // and a subagent stays its pick for its own context: one rule, not two that pull apart.
+      // In a swarm, a part that needs a terminal of its own goes to a Novadeck agent it leads,
+      // told by what it needs, not by running beside the agent, as subagents do too; subagents,
+      // a skill's among them, stay its pick as in Herd.
       for (const text of swarm) {
         expect(text).toContain(
-          "In a swarm, a part of your task that can go on beside you, such as work that outlasts your turn, needs its own worktree, or holds something others use",
+          "In a swarm, a part of your task that needs its own worktree, holds something others use",
         )
         expect(text).toContain(
-          "goes to an agent in its own Novadeck terminal that you open with open_agent.",
+          "keeps running after you are done, or that the user may want to watch or talk to, goes to an agent in its own Novadeck terminal that you open with open_agent.",
         )
         expect(text).toContain(
-          "A subagent within your turn stays yours to pick as you normally would for what serves your own work and context",
+          "Subagents that you, the user or a skill want used for the rest of your task, such as to do it faster, stay yours to pick as you normally would",
         )
+        expect(text).not.toContain("can go on beside you, such as work that outlasts your turn")
         expect(text).not.toContain("are yours to pick as you normally would, except")
       }
     } finally {
@@ -2348,6 +2361,11 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
           "How you organise is yours to shape, and it changes as the work does.",
         )
         expect(text).not.toContain("Teams are how a swarm gets the user's work done")
+        // Parts go to agents by what they need, as subagents run side by side too.
+        expect(text).toContain(
+          "When a task has parts that need a terminal of their own, open agents for them, or hand them to agents already here.",
+        )
+        expect(text).not.toContain("parts that can run side by side")
         expect(text).toContain("Leading is for when you direct an agent and want its reports back")
         expect(text).toContain("release lets it work on as a peer")
         expect(text).toContain(
@@ -2431,7 +2449,7 @@ describe("Novadeck's MCP server in a Novadeck terminal", () => {
     }[]
     const send = described.find((tool) => tool.name === "send")!
     expect(send.description).toContain(
-      "several handles (@fox @owl) or team, which is the terminals you lead or, if you lead none, your lead and its other members",
+      "or several (@fox @owl) or team, which is the terminals you lead or, if you lead none, your lead and its other members",
     )
     expect(send.description).toContain("Send to several only when each of them needs the message")
     expect(send.description).toContain(

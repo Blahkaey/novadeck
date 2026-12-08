@@ -81,7 +81,8 @@ const paneOf = (
 
 /**
  * The elements a target names now, as drawn: none where the view hides them. A role names its
- * terminal's window (`lead`, `mate`, `talker`, `maker`, `writer`) or, with `-pane`, its companion pane;
+ * terminal's window (`lead`, `mate`, `talker`, `maker`, `writer`, `tester`) or, with `-pane`, its
+ * companion pane;
  * `terminal` the one the coach names (the lead's where it names none); `team` the windows of the
  * lead's teammates, not the terminals it opened for the game's server; `approve` the approval
  * dialog's button to allow; `asking-row` the Inbox row of the question waiting (a teammate's,
@@ -100,12 +101,14 @@ export const targetElements = (
     case "talker":
     case "maker":
     case "writer":
+    case "tester":
       return windowOf(roles[target], seen)
     case "lead-pane":
     case "mate-pane":
     case "talker-pane":
     case "maker-pane":
     case "writer-pane":
+    case "tester-pane":
       return paneOf(
         roles[target.slice(0, -"-pane".length) as TourRole],
         open[target.slice(0, -"-pane".length) as TourRole],
@@ -159,6 +162,44 @@ export const outOfSight = (targets: readonly TourTarget[], where: TargetsOf): bo
       targetElements(target, where, laidOut).length > 0 &&
       targetElements(target, where).length === 0,
   )
+
+// The zoom from which a Canvas window's text can be read (the UI's `legibleZoom`, what a travel
+// flies in to): below it a window is an overview tile.
+const legibleScale = 0.5
+
+// Whether `element` is drawn whole where the person can read it: a window (or a part of one) with
+// its whole window inside the workspace, at a zoom of `least` or more; anything else (an Inbox row,
+// the approval) whole on the page.
+const readable = (element: HTMLElement, least: number): boolean => {
+  if (!drawn(element)) return false
+  const holder = element.closest<HTMLElement>(windowSelector) ?? element
+  const box = holder.getBoundingClientRect()
+  const edge =
+    (holder.matches(windowSelector) ? area() : null)?.getBoundingClientRect() ??
+    new DOMRect(0, 0, window.innerWidth, window.innerHeight)
+  const scale = holder.offsetWidth > 0 ? box.width / holder.offsetWidth : 1
+  return (
+    scale >= least - 0.01 &&
+    box.left >= edge.left - 1 &&
+    box.top >= edge.top - 1 &&
+    box.right <= edge.right + 1 &&
+    box.bottom <= edge.bottom + 1
+  )
+}
+
+/**
+ * Whether everything `target` names is in the person's full view, as the caption box's button
+ * would bring it: each element there drawn whole and readable. Not so (a window partly past an
+ * edge, a teammate off screen, Canvas zoomed out to tiles, a pane not showing the step's tab),
+ * the button has something to do.
+ */
+export const inFullView = (target: TourTarget, where: TargetsOf): boolean => {
+  const elements = targetElements(target, where, laidOut)
+  // The whole team, as the button frames it (every window at once), is an overview by nature: it
+  // may well sit below a readable zoom, so all of it whole on screen is what counts.
+  const least = target === "team" ? 0 : legibleScale
+  return elements.length > 0 && elements.every((element) => readable(element, least))
+}
 
 /**
  * Whether every one of these terminals' windows is drawn wholly inside the workspace: where one

@@ -1,4 +1,4 @@
-import { inboxType, entryKey, type InboxEntry } from "@novadeck/core/inbox"
+import { inboxType, entryKey, terminalless, type InboxEntry } from "@novadeck/core/inbox"
 import { HandleChip } from "@novadeck/toolkit/HandleChip"
 import { isElement } from "@novadeck/toolkit/realm"
 import { Sheet, type SheetBounds } from "@novadeck/toolkit/Sheet"
@@ -88,6 +88,8 @@ const SheetBody = ({ entry }: { readonly entry: InboxEntry }): React.JSX.Element
     reveal: () => reveal(entry),
   }
   const { source } = entry
+  // A note of no terminal (a browser that signed in): no handle, and no terminal to show.
+  const note = terminalless(entry)
   const leave = phone ? "Back to the Inbox" : "Close"
   return (
     <div
@@ -133,7 +135,7 @@ const SheetBody = ({ entry }: { readonly entry: InboxEntry }): React.JSX.Element
             {source.title}
           </h2>
         </span>
-        <HandleChip handle={source.handle} />
+        {!note && <HandleChip handle={source.handle} />}
         <span className="console-grow" />
         {snooze && asks(entry) && present && !state.answering[entry.id] && !answered ? (
           <Tooltip content={entry.snoozed ? "Unsnooze · S" : "Snooze · S"}>
@@ -151,16 +153,18 @@ const SheetBody = ({ entry }: { readonly entry: InboxEntry }): React.JSX.Element
             </button>
           </Tooltip>
         ) : null}
-        <Tooltip content="Show terminal">
-          <button
-            type="button"
-            className="icon-button dim size-7"
-            aria-label="Show terminal"
-            onClick={content.reveal}
-          >
-            <Terminal size={14} strokeWidth={1.6} />
-          </button>
-        </Tooltip>
+        {!note && (
+          <Tooltip content="Show terminal">
+            <button
+              type="button"
+              className="icon-button dim size-7"
+              aria-label="Show terminal"
+              onClick={content.reveal}
+            >
+              <Terminal size={14} strokeWidth={1.6} />
+            </button>
+          </Tooltip>
+        )}
         <Tooltip content={leave}>
           <button
             type="button"

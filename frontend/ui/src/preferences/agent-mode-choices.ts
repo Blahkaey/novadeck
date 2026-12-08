@@ -1,13 +1,12 @@
 import type { AgentMode } from "@novadeck/core/port"
 
 // One way agents may work with each other, as Preferences offers it: its name, when it's the
-// right pick, what agents then do, what it costs, and what its map shows, read in its place.
+// right pick, what agents then do, and what its map shows, read in its place.
 export type AgentModeChoice = {
   readonly mode: AgentMode
   readonly label: string
   readonly lead: string
   readonly facts: readonly string[]
-  readonly cost?: string
   readonly map: string
 }
 
@@ -19,9 +18,9 @@ export const agentModeChoices: readonly AgentModeChoice[] = [
     lead: "Best when you run one or two agents and steer each yourself.",
     facts: [
       "Overlaps between agents come to you.",
-      "Agents never message or open other agents unless you ask.",
+      "Agents answer each other, but message, open or lead an agent only when you ask.",
     ],
-    map: "@owl and @fern both want port 5173, and each asks you. Agents don't talk to each other.",
+    map: "@owl and @fern both want port 5173, and each asks you rather than the other.",
   },
   {
     mode: "herd",
@@ -29,7 +28,7 @@ export const agentModeChoices: readonly AgentModeChoice[] = [
     lead: "Best when you run several agents side by side.",
     facts: [
       "Agents settle shared files, ports and CI between them.",
-      "You set up teams; opening an agent asks you first.",
+      "Agents open other agents only when you ask them to or allow it. Leading, joining or closing another agent's terminal asks you first.",
     ],
     map: "Agents are linked to each other, and @owl tells @fern it holds port 5173. Nothing reaches you.",
   },
@@ -38,11 +37,12 @@ export const agentModeChoices: readonly AgentModeChoice[] = [
     label: "Swarm",
     lead: "Best for a big goal you want split up and finished without managing it.",
     facts: [
-      "Agents open, lead and close agents without asking.",
-      "They decide what you left open instead of waiting.",
+      "Agents open agents for parts of a task on their own, and lead, release and close them without asking.",
+      "An agent opened by another agent closes itself when it's done.",
+      "Agents don't close terminals you opened.",
+      "Agents make the choices you left to them instead of waiting for you.",
     ],
-    cost: "More agents running, and more of your usage.",
-    map: "@owl leads a team it opened, @wren and @lark. Agents settle things among themselves and report to you.",
+    map: "@owl opened @wren and @lark for parts of its task, and settles the port with @fern as a peer.",
   },
 ]
 

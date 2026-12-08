@@ -282,19 +282,24 @@ describe("a model's still", () => {
   })
 })
 
+// A viewer's first view comes once its frame has loaded the bundle, three.js with it: on a
+// loaded macOS runner that took over the 5 s a poll has (7 s for one load, in a nightly).
+const loading = { timeout: 12_000 }
+
 describe("the 3D model viewer", () => {
   it("fits the model at first and says where its camera is", async () => {
     const viewer = mount(content("stl", stl()))
-    await expect.poll(() => viewOf(viewer)).toBeDefined()
+    await expect.poll(() => viewOf(viewer), loading).toBeDefined()
     const view = viewOf(viewer)!
     // Looking at the cube's middle, turned to Y up.
     expect(view.target.map((each) => Math.round(each))).toEqual([5, 5, -5])
     expect(view.grid).toBe(true)
-  })
+    // Past the browser's 15 s, so the poll's 12 s isn't cut short by a slow mount before it.
+  }, 30_000)
 
   it("opens where an earlier viewer of it was, and keeps it as the model is written again", async () => {
     const first = mount(content("stl", stl()))
-    await expect.poll(() => viewOf(first)).toBeDefined()
+    await expect.poll(() => viewOf(first), loading).toBeDefined()
     const glass = first.pane.querySelector<HTMLElement>(".model-glass")!
     // Turned by a drag that starts on the glass, and zoomed by the wheel over it.
     const before = viewOf(first)!
@@ -316,12 +321,13 @@ describe("the 3D model viewer", () => {
     const again = mount(content("stl", stl()), {
       saved: { model: turned } as unknown as ViewerState,
     })
-    await expect.poll(() => viewOf(again)).toEqual(turned)
+    await expect.poll(() => viewOf(again), loading).toEqual(turned)
     // Written again, larger: the camera stays where it was.
     again.update(content("stl", stl()))
     await new Promise((settled) => setTimeout(settled, 500))
     expect(viewOf(again)).toEqual(turned)
-  })
+    // Two viewers, each loading the frame's bundle: past the browser's 15 s.
+  }, 40_000)
 
   it.each([
     [

@@ -150,6 +150,14 @@ export type Update =
   // An entry of a kind a newer Novadeck lists that this one doesn't know: said as such, and
   // never marked read from here, as its agent may wait on it.
   | { readonly type: "newer"; readonly subject: string; readonly body: string }
+  // A browser signed in through a machine (step 3b, behind Experimental Machines): the person's
+  // own note, from no agent and no terminal. `machine` is that machine's runner id.
+  | {
+      readonly type: "signed-in"
+      readonly subject: string
+      readonly body: string
+      readonly machine: string
+    }
 
 export type InboxContent =
   | { readonly kind: "request"; readonly request: ChatRequest }
@@ -311,6 +319,9 @@ export type Inbox = {
   readonly answer: (id: string, answer: InboxAnswer) => void
   // Marks an entry opened.
   readonly see: (id: string) => void
+  // Optional. Reads these updates together, as answering each read would, in as few calls as
+  // the backend takes. Absent where reading each in turn costs nothing more.
+  readonly read?: (ids: readonly string[]) => void
   // Optional. Dismisses an agent's open ask without answering it: it stays, resolved, and its
   // agent is told. Absent where asks can't be dismissed.
   readonly dismiss?: (id: string) => void
@@ -342,6 +353,23 @@ export const maxResolved = 10
 
 // The Inbox's order: the entry added last first, open and resolved entries together; of the
 // resolved ones only the `maxResolved` that resolved last.
+// Whether an entry is the person's own note, which no agent's terminal holds (its source names
+// none): a browser that signed in.
+export const terminalless = (entry: InboxContent): boolean =>
+  entry.kind === "update" && entry.update.type === "signed-in"
+
+// The source of a note no terminal holds: no project, session or terminal, so it matches none,
+// under the machine it is about, which the Inbox shows where a project's name goes.
+export const noteSource = (machineWord: string, title: string): InboxSource => ({
+  projectId: "",
+  workspaceSessionId: "",
+  terminalId: "",
+  handle: "",
+  agent: "newer",
+  title,
+  projectName: machineWord,
+})
+
 export const ordered = (entries: readonly InboxEntry[]): InboxEntry[] => {
   const resolved = new Set(
     entries

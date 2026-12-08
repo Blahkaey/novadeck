@@ -30,15 +30,18 @@ import {
 
 import { prefersReducedMotion } from "../../interaction/reduced-motion"
 import { workspaceOverlayOpen, workspaceShortcutTarget } from "../../interaction/shortcuts"
+import type { ViewFlow } from "../../terminals/FlowPulse"
 import { backgroundPointerHandlers } from "../background"
 import { createTileVisibility } from "../tileVisibility"
 import { legibleZoom } from "../useSeen"
 import { useTerminalVisibility } from "../useTerminalVisibility"
+import { CanvasFlow } from "./CanvasFlow"
 import { CanvasTeamWire } from "./CanvasTeamWire"
 import {
   canvasStep,
   chromeScaleAt,
   fitOptions,
+  flyToPadding,
   headerGrowthAt,
   inSight,
   terminalHeaderHeight,
@@ -92,6 +95,8 @@ const unmeasured = { width: 1280, height: 800 }
 
 const origin: Readonly<XYPosition> = { x: 0, y: 0 }
 
+const noFlows: readonly ViewFlow[] = []
+
 const TerminalCanvas = ({
   layout,
   revealOnMount,
@@ -107,6 +112,7 @@ const TerminalCanvas = ({
   selected,
   team,
   teams,
+  flows = noFlows,
   keyboardFocusRequest,
   navigation,
   onSelect,
@@ -279,7 +285,8 @@ const TerminalCanvas = ({
   useEffect(() => {
     visibility.select(selected || undefined)
   }, [visibility, selected])
-  // Where the camera frames a terminal's window whole: its fly-to's destination.
+  // Where the camera frames a terminal's window whole, with room above and below it: its
+  // fly-to's destination.
   const framing = useCallback(
     (id: string): CanvasViewport | null => {
       const node = getNode(id)
@@ -294,7 +301,7 @@ const TerminalCanvas = ({
         size.height,
         0,
         Infinity,
-        0,
+        flyToPadding,
       )
     },
     [getNode, viewportSize],
@@ -670,6 +677,7 @@ const TerminalCanvas = ({
                 bgColor="transparent"
               />
               <CanvasTeamWire teams={teams} team={team} />
+              <CanvasFlow flows={flows} teams={teams} />
               {ghost && (
                 <ViewportPortal>
                   <div

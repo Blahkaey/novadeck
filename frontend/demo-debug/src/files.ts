@@ -67,6 +67,14 @@ export const filesGroups = (
               run: () => files.degrade("src/cart", "fail"),
             },
             {
+              label: "Agent makes a folder in its worktree",
+              hint: "Open Files: src/receipts opens with Receipt.tsx, added by the selected storefront agent (Crow if none), and no \"Can't read this folder\" row, though the project's folder doesn't have src/receipts to read",
+              run: ({ selected, workspace }) => {
+                files.degrade("src/receipts", "fail")
+                files.write(handleOf(selected(), workspace()), "src/receipts/Receipt.tsx")
+              },
+            },
+            {
               label: "A folder lists only part",
               hint: 'Open Files, then show the panel again or end an agent\'s turn: src/components, once open, lists two files and a muted "More not shown" row',
               run: () => files.degrade("src/components", "truncate"),
@@ -167,12 +175,12 @@ export const filesGroups = (
             },
             {
               label: "Checkout is behind main",
-              hint: 'Open Files: a row over the tree ("main storefront", a branch icon with the attention dot) opens a card with git merge --ff-only origin/main and Run; Run moves the checkout (the row goes, Receipt.tsx appears in src/checkout and Price.tsx leaves src/components)',
+              hint: 'Open Files: the branch icon beside the panel\'s title stays grey with no dot, as Keep main current moves main itself and asks no look ("Checkout is behind, Keep main current off" and "Checkout can\'t update" bring the dot)',
               run: () => files.stand({ count: 3 }),
             },
             {
               label: "Checkout is behind, Keep main current off",
-              hint: "Open Files: the row over the tree opens a card with the waiting merges, the command and Run, and no reason line (the person turned it off) (the checkout may be on any branch: Run moves main)",
+              hint: "Open Files: the branch icon beside the panel's title wears the dot; a press on it opens a card with the waiting merges, the command and Run, and no reason line (the person turned it off) (the checkout may be on any branch: Run moves main)",
               run: () => files.stand({ count: 3, why: keepMainOffWhy }),
             },
             {
@@ -186,26 +194,52 @@ export const filesGroups = (
             },
             {
               label: "Checkout is ahead of origin",
-              hint: 'Open Files: the row over the tree (with the dot) opens a card that lists the two commits and git push origin main with Copy and Run (Run opens a terminal); with "Checkout is behind main" too, the card is Behind: origin\'s merges, git pull --rebase origin main as the first Run, then the commits and the push',
+              hint: "Open Files: the branch icon beside the panel's title (with the dot) opens a card that lists the two commits and git push origin main with Copy and Run (Run opens a terminal); with \"Checkout is behind main\" too, the card is Behind: origin's merges, git pull --rebase origin main as the first Run, then the commits and the push",
               run: () => files.ahead(2),
             },
             {
+              label: "Checkout is off main",
+              hint: 'Open Files: the branch icon beside the panel\'s title is amber, and hovering it unfolds feat/receipt-step (its tooltip says "On feat/receipt-step"); "Checkout is up to date" puts it back on main',
+              run: () => files.branch("feat/receipt-step"),
+            },
+            {
               label: "A nested repository has news",
-              hint: 'Open Files with src/ shown: the src/api folder icon wears the attention dot (hovering it says "1 behind origin, package-lock.json changed"); closing src puts the dot on it; a press on the src/api row opens the card (its arrow folds it), and the dot stays until main moves',
+              hint: 'Open Files with src/ shown: src/api wears the git folder icon, and its branch icon at the end of the row wears the attention dot (hovering it unfolds "main" and says "1 behind origin, package-lock.json changed"); a press on the branch icon opens the card, a press on the rest of the row folds it; closing src puts the dot on src, and the dot stays until main moves',
               run: () => files.nest({ behind: true, landed: true }),
             },
             {
+              label: "A nested repository, nothing new",
+              hint: 'Open Files with src/ shown: src/api wears the git folder icon and a grey branch icon at the end of its row, with no dot; hovering the branch icon unfolds "main", and a press on the row folds it',
+              run: () => files.nest({}),
+            },
+            {
+              label: "A nested repository off main",
+              hint: "Open Files with src/ shown: src/api's branch icon is amber, and hovering it unfolds feat/payments-retry (its tooltip names it in full)",
+              run: () => files.nest({ checkout: "feat/payments-retry" }),
+            },
+            {
+              label: "A nested repository with a detached HEAD",
+              hint: 'Open Files with src/ shown: src/api\'s branch icon is amber, and hovering it unfolds its commit, 4c1d9e2 (its tooltip says "Detached at 4c1d9e2")',
+              run: () => files.nest({ checkout: null }),
+            },
+            {
+              label: "A nested repository from an older runner",
+              hint: "Open Files with src/ shown: src/api wears the git folder icon and a grey branch icon that unfolds nothing, as a runner before revision 29 names no branch",
+              run: () => files.nest({ checkout: false }),
+            },
+            {
               label: "Checkout is up to date",
-              hint: "Open Files: the row over the tree goes within a few seconds (the panel asks again every 20 s while shown, or when it is shown again)",
+              hint: "Open Files: the branch icon beside the panel's title goes grey, on main, with no dot within a few seconds (the panel asks again every 20 s while shown, or when it is shown again)",
               run: () => {
                 files.stand(undefined)
                 files.ahead(0)
+                files.branch("main")
                 files.nest(undefined)
               },
             },
             {
               label: "Main moves the checkout",
-              hint: "Open Files: the row over the tree (the lockfile changed) opens a card that lists the merges and the install, and the rail's Files toggle wears a dot while the panel is hidden. With src/checkout and src/components open, within a few seconds src/checkout/Receipt.tsx is added and src/components/Price.tsx removed, as when a fetch fast-forwarded the checkout",
+              hint: "Open Files: the branch icon beside the panel's title (the lockfile changed) opens a card that lists the merges and the install, and the rail's Files toggle wears a dot while the panel is hidden. With src/checkout and src/components open, within a few seconds src/checkout/Receipt.tsx is added and src/components/Price.tsx removed, as when a fetch fast-forwarded the checkout",
               run: () => files.moveCheckout(),
             },
             {

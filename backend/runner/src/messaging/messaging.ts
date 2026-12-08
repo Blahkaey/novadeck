@@ -18,6 +18,7 @@ import type { Held, Message } from "./messages.js"
 import type { About } from "./peers.js"
 import { memoryMessages, type MessageRecords } from "./records.js"
 import { Relays, type InboxOwner } from "./relays.js"
+import { RemoteSends } from "./remote-sends.js"
 import { RingNotes, startRing } from "./ring-notes.js"
 import {
   Sending,
@@ -112,6 +113,8 @@ export class Messaging {
   private readonly holds: Holds
   private readonly leading: Leading
   private readonly sending: Sending
+  /** Messaging's side of the links: see `RemoteSends`. */
+  readonly remote: RemoteSends
   private readonly relays: Relays
   private readonly waits: LongWaits
   private readonly wakes: Wakes
@@ -123,8 +126,9 @@ export class Messaging {
     const now = options.now ?? Date.now
     const loops = options.loops ?? new Loops(now)
     const step: Deliveries["step"] = (live, event) => this.deliveries.step(live, event)
+    const records = options.records ?? memoryMessages()
     // Built first, it reads the records; what it forgets, the other parts forget too.
-    const store = new MessageStore(options.records ?? memoryMessages(), now, {
+    const store = new MessageStore(records, now, {
       exists: options.exists ?? ((terminalId) => this.sessions.has(terminalId)),
       forgot: (messageId) => {
         this.leading.forgot(messageId)
@@ -152,6 +156,7 @@ export class Messaging {
       mode: options.mode,
       gated: options.gated,
       notes: this.ringNotes,
+      closedThere: (message: Message) => this.remote.closedThere(message),
     }
     this.leasing = new Leasing(options.leaseMs ?? 5_000, leasing)
     this.deliveries = new Deliveries({
@@ -177,6 +182,18 @@ export class Messaging {
       now,
       holds: this.holds,
       leading: this.leading,
+      projects: () => records.projects?.() ?? [],
+      remotes: () => this.remote.remotes,
+    })
+    this.remote = new RemoteSends({
+      sessions,
+      store,
+      holds: this.holds,
+      loops,
+      leading: this.leading,
+      sending: this.sending,
+      now,
+      projects: () => records.projects?.() ?? [],
     })
     this.relays = new Relays({ sessions, store, now })
     this.hookAnswers = new HookAnswers({
@@ -230,11 +247,15 @@ export class Messaging {
 
   pause(paused: boolean): void {
     this.store.pause(paused)
+    // What the pause kept in the links' queues goes once it ends.
+    if (!paused) this.remote.remotes?.resume()
   }
 
   /** Where the message is now; undefined once it is forgotten. */
   stateOf(messageId: string): MessageState | undefined {
-    return this.store.message(messageId)?.state
+    const message = this.store.message(messageId)
+    // One handed to a linked runner stands where that runner said, queued until it accepted it.
+    return message?.state === "remote" ? (message.handed?.state ?? "queued") : message?.state
   }
 
   /** Whether the message was sent by its recipient's running lead, so it is marked so. */
@@ -538,12 +559,15 @@ export class Messaging {
     return this.holds.heldFrom(terminalId)
   }
 
+  /** The person released a thread; one shared with a linked runner is released there too. */
   release(threadId: string): void {
     this.holds.release(threadId)
+    this.remote.passed(threadId, "release")
   }
 
+  /** The person stopped a thread; one shared with a linked runner is stopped there too. */
   stop(threadId: string): void {
-    this.holds.stop(threadId)
+    this.remote.passed(threadId, "stop")
   }
 
   // Leads: see `Leading`.
@@ -596,6 +620,14 @@ export class Messaging {
 
   peer(terminalId: string, to: string, about?: About): PeerAnswer {
     return this.sending.peer(terminalId, to, about)
+  }
+
+  reach(terminalId: string, to: string): PeerAnswer {
+    return this.sending.reach(terminalId, to)
+  }
+
+  beyond(terminalId: string, request: unknown): readonly string[] {
+    return this.sending.beyond(terminalId, request)
   }
 
   agents(terminalId: string, about?: About, request?: unknown): AgentsAnswer {

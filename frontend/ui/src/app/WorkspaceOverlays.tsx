@@ -2,8 +2,9 @@ import type { OfferedUninstall } from "@novadeck/core/desktop/uninstall"
 import type { ForgeConnection, ForgeName } from "@novadeck/core/forges"
 import type { AgentName } from "@novadeck/core/harnesses"
 import { isOnBar } from "@novadeck/core/items"
-import type { AgentMode, Backend, NovaFetchState } from "@novadeck/core/port"
+import type { AgentMode, Backend } from "@novadeck/core/port"
 import { orderedTiles, tileOf } from "@novadeck/core/roster"
+import type { TerminalShell, TerminalShells } from "@novadeck/core/shells"
 import { activeProject } from "@novadeck/core/state"
 import type { SchemePreference, Tile } from "@novadeck/core/types"
 import { TourConsentDialog } from "@novadeck/tour/TourConsent"
@@ -65,6 +66,7 @@ import {
   sameItems,
   shallowEqual,
 } from "./selectors"
+import { useShownView } from "./shown-view"
 import {
   chatViewOn,
   revealExperimental,
@@ -73,6 +75,7 @@ import {
 } from "./ui-store"
 import { useForgeRuns } from "./useForgeRuns"
 import { useInstalls } from "./useInstalls"
+import { useMachines, useMachinesToPlaceOn } from "./useMachines"
 
 // Rendered beside a deferred dialog, so it mounts only once the dialog's view has loaded.
 const Loaded = ({
@@ -111,14 +114,11 @@ const useTranscripts = (
 // The backend's idle-agent wait, for Preferences; undefined where it stops none.
 const useHibernation = (
   hibernation: Backend["hibernation"],
-):
-  | { readonly minutes: number | null; readonly onChange: (minutes: number | null) => void }
-  | undefined => {
-  const minutes = useSyncExternalStore(
-    hibernation?.after.subscribe ?? always,
-    () => hibernation?.after.getSnapshot() ?? null,
+): { readonly minutes: number; readonly onChange: (minutes: number) => void } | undefined => {
+  const minutes = useSyncExternalStore(hibernation?.after.subscribe ?? always, () =>
+    hibernation?.after.getSnapshot(),
   )
-  return hibernation && { minutes, onChange: hibernation.set }
+  return hibernation && minutes !== undefined ? { minutes, onChange: hibernation.set } : undefined
 }
 
 // How agents work with each other, for Preferences; undefined where the backend has no such setting.
@@ -130,17 +130,6 @@ const useAgentMode = (
     () => agentMode?.mode.getSnapshot() ?? "herd",
   )
   return agentMode && { mode, onChange: agentMode.set }
-}
-
-// Whether Solo and Swarm may be picked, for Preferences; undefined where the backend has none.
-const useAgentModes = (
-  agentModes: Backend["agentModes"],
-): { readonly enabled: boolean; readonly onChange: (enabled: boolean) => void } | undefined => {
-  const enabled = useSyncExternalStore(
-    agentModes?.enabled.subscribe ?? always,
-    () => agentModes?.enabled.getSnapshot() ?? false,
-  )
-  return agentModes && { enabled, onChange: agentModes.set }
 }
 
 // Whether Murmur shows and may run, for Preferences; undefined where the backend has no Murmur or
@@ -156,39 +145,20 @@ const useMurmurSwitch = (
   return backend.murmur && murmurSwitch && { enabled, onChange: murmurSwitch.set }
 }
 
-// Whether the shipping gate is on, for Preferences; undefined where the backend has none.
-const useShippingGate = (
-  shippingGate: Backend["shippingGate"],
+// Whether an Experimental switch the backend keeps (the shipping gate, the Help menu) is on, for
+// Preferences; undefined where the backend has none.
+const useSwitch = (
+  toggle: Backend["shippingGate"] | Backend["tourHelp"],
 ): { readonly enabled: boolean; readonly onChange: (enabled: boolean) => void } | undefined => {
   const enabled = useSyncExternalStore(
-    shippingGate?.enabled.subscribe ?? always,
-    () => shippingGate?.enabled.getSnapshot() ?? false,
+    toggle?.enabled.subscribe ?? always,
+    () => toggle?.enabled.getSnapshot() ?? false,
   )
-  return shippingGate && { enabled, onChange: shippingGate.set }
+  return toggle && { enabled, onChange: toggle.set }
 }
 
-// Whether Nova is on, and where its download stands, for Preferences; undefined
-// where the backend has none, as a runner from before it.
-const useNova = (
-  nova: Backend["nova"],
-):
-  | {
-      readonly enabled: boolean
-      readonly fetch: NovaFetchState
-      readonly onChange: (enabled: boolean) => void
-    }
-  | undefined => {
-  const enabled = useSyncExternalStore(
-    nova?.enabled.subscribe ?? always,
-    () => nova?.enabled.getSnapshot() ?? false,
-  )
-  const fetch = useSyncExternalStore(
-    nova?.fetch.subscribe ?? always,
-    () => nova?.fetch.getSnapshot() ?? offFetch,
-  )
-  return nova && { enabled, fetch, onChange: nova.set }
-}
-const offFetch: NovaFetchState = { state: "off" }
+// How long after the welcome dialog closes the tour is offered, in ms.
+const tourOfferDelayMs = 500
 
 // Whether main is kept current, for Preferences; undefined where the backend has no such switch.
 const useKeepMain = (
@@ -200,6 +170,29 @@ const useKeepMain = (
   )
   return keepMain && { enabled, onChange: keepMain.set }
 }
+
+// The shell new terminals start in and those offered, for Preferences; undefined where the
+// backend has no such setting.
+const useTerminalShell = (
+  terminalShell: Backend["terminalShell"],
+):
+  | {
+      readonly shell: TerminalShell
+      readonly shells: TerminalShells
+      readonly onChange: (shell: TerminalShell) => void
+    }
+  | undefined => {
+  const shell = useSyncExternalStore(
+    terminalShell?.shell.subscribe ?? always,
+    () => terminalShell?.shell.getSnapshot() ?? "system",
+  )
+  const shells = useSyncExternalStore(
+    terminalShell?.shells.subscribe ?? always,
+    () => terminalShell?.shells.getSnapshot() ?? noShells,
+  )
+  return terminalShell && { shell, shells, onChange: terminalShell.set }
+}
+const noShells: TerminalShells = { system: "", offered: [] }
 
 // Whether agents get worktrees, for Preferences; undefined where the backend has none.
 const useWorktrees = (
@@ -279,7 +272,7 @@ type ExperimentalSetting = {
 // Preferences' Experimental switch: whether the desktop app follows experimental builds, which is
 // the IS_EXPERIMENTAL flag, asked of it each time Preferences opens; undefined where the app
 // offers no choice. The switch and the flag change at once, as the app remembers the choice.
-// Turning it off turns agent modes, the shipping gate, Nova and Murmur's switch off
+// Turning it off turns the shipping gate, Nova and Murmur's switch off
 // with it; a Murmur already installed keeps working (`switchOffExperimental`).
 // The switch is hidden while off until the person taps the version ten times; once revealed, or
 // on at any time in this run, it stays until the next launch (`experimentalRevealed`).
@@ -445,15 +438,35 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
   } = useWorkspaceServices()
   const transcripts = useTranscripts(backend.transcripts)
   const hibernation = useHibernation(backend.hibernation)
-  const agentModes = useAgentModes(backend.agentModes)
   const agentMode = useAgentMode(backend.agentMode)
-  const shippingGate = useShippingGate(backend.shippingGate)
-  const nova = useNova(backend.nova)
+  const shippingGate = useSwitch(backend.shippingGate)
+  const tourHelp = useSwitch(backend.tourHelp)
   const murmurSwitch = useMurmurSwitch(backend)
   const worktrees = useWorktrees(backend.worktrees)
   const keepMain = useKeepMain(backend.keepMain)
+  const terminalShell = useTerminalShell(backend.terminalShell)
   const agents = useAgents(backend.agents, backend.projectWindows?.extra === true)
   const installs = useInstalls(backend.agents)
+  // The other machines followed, for Preferences > Agents to group the agents by machine: each
+  // one's harnesses, and whether a project there can take an install's terminal.
+  const placeOn = useMachinesToPlaceOn()
+  const machineList = useMachines()
+  const placing = backend.machines?.placing
+  const hereWord = machineList.find(({ id }) => id === backend.machines?.here)?.word
+  const projectIds = useWorkspaceState(
+    (state) => state.projects.map(({ id }) => id).join(" "),
+    Object.is,
+  )
+  const machinesWithProjects = useMemo(
+    () =>
+      new Set(
+        projectIds
+          .split(" ")
+          .map((id) => placing?.projectOf(id))
+          .filter((machine) => machine !== undefined),
+      ),
+    [projectIds, placing],
+  )
   const driver = useTourRun()
   // Whether the project the tour ran in is still there, for its closing card to offer removing.
   const tourProjectId = driver.closing?.projectId ?? null
@@ -501,11 +514,11 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
     (workspace) => (closingTerminal ? closeTeamTree(workspace, closingTerminal.id) : null),
     (a, b) => a === b || (a !== null && b !== null && sameCloseTeamTree(a, b)),
   )
-  const { projectName, context, view } = useWorkspaceState(
+  const view = useShownView()
+  const { projectName, context } = useWorkspaceState(
     (workspace) => ({
       projectName: activeProject(workspace)!.name,
       context: currentContext(workspace),
-      view: currentState(workspace).view,
     }),
     shallowEqual,
   )
@@ -555,14 +568,41 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
   }
   // An install asked for in Preferences, which starts once Preferences has closed: closing it
   // goes back in the history, which would undo the terminal's own step there were it taken first.
-  const queuedInstall = useRef<{ agent: AgentName; command: string }>(undefined)
+  const queuedInstall = useRef<{
+    agent: AgentName
+    command: string
+    on?: { readonly id: string; readonly word: string }
+  }>(undefined)
   const { install } = installs
   useEffect(() => {
     const queued = queuedInstall.current
     if (!queued || settings) return
     queuedInstall.current = undefined
-    install(queued.agent, queued.command)
+    install(queued.agent, queued.command, queued.on && { on: queued.on })
   }, [settings, install])
+  const elsewhere = useMemo(
+    () =>
+      placeOn.flatMap((machine) => {
+        const there = placing?.agents(machine.id)
+        if (!there) return []
+        return [
+          {
+            ...machine,
+            agents: there,
+            installing: installs.installingOn(machine.id),
+            failures: installs.failuresOn(machine.id),
+            ...(machinesWithProjects.has(machine.id) && {
+              onInstall: (agent: AgentName, command: string) => {
+                if (!settings) return install(agent, command, { on: machine })
+                queuedInstall.current = { agent, command, on: machine }
+                closeDialog()
+              },
+            }),
+          },
+        ]
+      }),
+    [placeOn, placing, installs, machinesWithProjects, settings, install, closeDialog],
+  )
   return (
     <>
       {backend.agents && (
@@ -606,6 +646,15 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
             if (chatViewOn(ui.getSnapshot())) commands.declineChatOffer()
             else commands.holdChatOffer()
             backend.agents?.finishWelcome()
+            // The tour, offered once to someone new, a beat after the dialog closes, so the
+            // workspace shows behind it: Not now ends it, and only the Help menu offers it again.
+            // Only where Nova needs no switch (`tourHelp`), as the tour then can always start, and
+            // while Nova's free model has money left: past it, no offer, rather than a tour that
+            // can't run.
+            if (tour && backend.tourHelp) {
+              const open = backend.tour?.available?.() ?? Promise.resolve(true)
+              setTimeout(() => void open.then((yes) => yes && tour.offer()), tourOfferDelayMs)
+            }
           }}
         />
       )}
@@ -624,6 +673,7 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
       {driver.closing && (
         <Suspense fallback={null}>
           <TourClosingCard
+            spent={driver.closing.spent === true}
             canRemove={tourProjectThere}
             keepError={driver.closing.keepError}
             onRetryKeep={driver.retryKeep}
@@ -768,13 +818,13 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
           onClose={closeDialog}
           {...(transcripts ? { transcripts } : {})}
           {...(hibernation ? { hibernation } : {})}
-          {...(agentModes ? { agentModes } : {})}
           {...(agentMode ? { agentMode } : {})}
           {...(shippingGate ? { shippingGate } : {})}
-          {...(nova ? { nova } : {})}
+          {...(tourHelp ? { tourHelp } : {})}
           {...(murmurSwitch ? { murmurSwitch } : {})}
           {...(worktrees ? { worktrees } : {})}
           {...(keepMain ? { keepMain } : {})}
+          {...(terminalShell ? { terminalShell } : {})}
           tour={tour !== undefined}
           notices={backend.notices !== undefined}
           screenReaderKnown={backend.screenReader !== undefined}
@@ -789,6 +839,8 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
           {...(version ? { version } : {})}
           {...(backend.openLogs ? { logs: backend.openLogs } : {})}
           {...(uninstall ? { uninstall } : {})}
+          {...(backend.machineLinks ? { machineLinks: backend.machineLinks } : {})}
+          {...(backend.machines ? { machines: backend.machines } : {})}
           {...(backend.forges
             ? {
                 forges: {
@@ -817,6 +869,7 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
                     closeDialog()
                   },
                   installing: installs.installing,
+                  ...(elsewhere.length > 0 && { here: hereWord, elsewhere }),
                 },
               }
             : {})}

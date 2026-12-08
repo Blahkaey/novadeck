@@ -1,5 +1,6 @@
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 
 import {
   engineDirectory as murmurDirectory,
@@ -10,6 +11,12 @@ import { engineDirectory, engineManifest } from "@novadeck/whisper"
 import type { ServerOptions } from "./server.js"
 
 const defaultCorsOrigins = ["http://127.0.0.1:5173"]
+
+/**
+ * Where the runner's own page is when `NOVADECK_WEB` names none: the web build
+ * `pnpm build:server` puts in the runner's `dist/web`, wherever it runs from (`src/` or `dist/`).
+ */
+export const defaultWeb = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "web")
 
 const readPort = (value: string | undefined): number => {
   const port = Number(value ?? "8787")
@@ -67,6 +74,22 @@ const readHost = (environment: NodeJS.ProcessEnv): string => {
   return host
 }
 
+const readPublicUrl = (value: string | undefined): string | undefined => {
+  const text = value?.trim()
+  if (!text) return undefined
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    throw new Error(`NOVADECK_PUBLIC_URL ${text} is not a URL, such as https://vps.example.com`)
+  }
+  if (!["https:", "http:", "wss:", "ws:"].includes(url.protocol))
+    throw new Error(
+      `NOVADECK_PUBLIC_URL ${text} must start with https://, http://, wss:// or ws://`,
+    )
+  return url.toString()
+}
+
 export const readConfig = (environment: NodeJS.ProcessEnv = process.env): ServerOptions => {
   const token = environment.NOVADECK_TOKEN?.trim()
   if (token !== undefined && (token.length < 32 || token.length > 512)) {
@@ -78,19 +101,31 @@ export const readConfig = (environment: NodeJS.ProcessEnv = process.env): Server
       join(homedir(), ".local", "share", "novadeck", "workspace.sqlite"),
   )
   const relay = environment.NOVADECK_RELAY?.trim()
+  // What the runner is called where its handshake names it: the machine's name unless set.
+  const name = environment.NOVADECK_RUNNER_NAME?.trim()
+  // Where other runners reach this one to link: an invite names it. None makes no invite.
+  const publicUrl = readPublicUrl(environment.NOVADECK_PUBLIC_URL)
   // The transcript key: a file beside the database unless another is named, as a systemd
   // credential or a Docker secret.
+  const keyFile = environment.NOVADECK_TRANSCRIPT_KEY_FILE?.trim()
   // The engine voice input downloads: the one built here unless another is named.
   const engine = environment.NOVADECK_VOICE_ENGINE?.trim()
   const source = environment.NOVADECK_VOICE_SOURCE?.trim()
   const murmurEngine = environment.NOVADECK_MURMUR_ENGINE?.trim()
   const murmurSource = environment.NOVADECK_MURMUR_SOURCE?.trim()
+  // The runner's own page: the web build in this folder, served while Machines is on.
+  const web = environment.NOVADECK_WEB?.trim()
+  // The build's version, as a packaged server names it; its runner.json says it.
+  const version = environment.NOVADECK_VERSION?.trim()
+  // The tour's seed project and its library, in `seed` and `three` here, as a packaged server
+  // ships them; from the repository otherwise.
+  const tour = environment.NOVADECK_TOUR?.trim()
   const maxTerminals = readMaxTerminals(environment.NOVADECK_MAX_TERMINALS)
-  const keyFile = environment.NOVADECK_TRANSCRIPT_KEY_FILE?.trim()
   return {
     hostname: readHost(environment),
     port: readPort(environment.PORT),
     origins: readOrigins(environment.CORS_ORIGINS),
+    web: web ? resolve(web) : defaultWeb,
     // The shell integration and pasted files live beside the metadata.
     ...(token !== undefined && {
       token,
@@ -118,10 +153,44 @@ export const readConfig = (environment: NodeJS.ProcessEnv = process.env): Server
           : murmurDirectory,
         directory: join(dirname(database), "murmur"),
       },
-      ...(!keyFile && { defaultTranscriptKey: true }),
     }),
     ...(maxTerminals !== undefined && { maxTerminals }),
     // Another build of the relay than `@novadeck/relay`'s, as a packaged one.
     ...(relay ? { relay: resolve(relay) } : {}),
+    ...(name ? { name } : {}),
+    ...(version ? { version } : {}),
+    ...(tour ? { tour: { seed: resolve(tour, "seed"), three: resolve(tour, "three") } } : {}),
+    ...(publicUrl !== undefined && { publicUrl }),
   }
+}
+
+/**
+ * The settings `readConfig` reads, but the token, which every runner keeps from its shells
+ * (`inherited`). A standalone runner reads them once and forgets them, so they don't reach the
+ * shells and agents it starts: a server's `PORT=8787` would send every dev server that honours
+ * `PORT` to the runner's own port.
+ */
+export const serverSettings = [
+  "HOST",
+  "PORT",
+  "CORS_ORIGINS",
+  "NOVADECK_ALLOW_REMOTE_HOST",
+  "NOVADECK_DATABASE",
+  "NOVADECK_RELAY",
+  "NOVADECK_RUNNER_NAME",
+  "NOVADECK_PUBLIC_URL",
+  "NOVADECK_TRANSCRIPT_KEY_FILE",
+  "NOVADECK_MAX_TERMINALS",
+  "NOVADECK_VOICE_ENGINE",
+  "NOVADECK_VOICE_SOURCE",
+  "NOVADECK_MURMUR_ENGINE",
+  "NOVADECK_MURMUR_SOURCE",
+  "NOVADECK_WEB",
+  "NOVADECK_TOUR",
+  "NOVADECK_VERSION",
+] as const
+
+/** Removes `serverSettings` from `environment` itself. */
+export const forgetSettings = (environment: NodeJS.ProcessEnv): void => {
+  for (const name of serverSettings) delete environment[name]
 }

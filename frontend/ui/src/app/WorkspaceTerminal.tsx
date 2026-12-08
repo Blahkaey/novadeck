@@ -47,6 +47,7 @@ import { shortcutBindings } from "../interaction/shortcuts"
 import { useDesktop } from "../shell/desktop"
 import { PanelCountSlot, PanelExtraSlot, PanelSlot } from "../shell/PanelSlot"
 import { PanelAwayNote } from "../sidebar/PanelElsewhere"
+import { MachineIcon } from "../terminals/MachineIcon"
 import { panelIcons } from "../terminals/panel-icons"
 import { presentedProgram, terminalProfile, windowProfile } from "../terminals/processes/profiles"
 import { renameView } from "../terminals/rename-state"
@@ -81,11 +82,14 @@ import {
   currentTarget,
   sameTarget,
   shallowEqual,
+  shownViews,
   windowedDestination,
 } from "./selectors"
+import { useShownView } from "./shown-view"
 import { useFoldTeam } from "./team-fold"
 import { useBarShells, useShellsHome, useTerminalBar } from "./terminal-bar"
 import { agentAvatarsOn, chatViewOn, type UiState } from "./ui-store"
+import { useMachineOf } from "./useMachines"
 import { useTerminalMarks } from "./useTerminalMarks"
 
 const noChatConversation = createStore(noConversation)
@@ -102,11 +106,11 @@ const useWindowFrame = (
   const { openWindowed, openFocus, close, startRename, openSwitcher } = commands
   const { resetTitle, changeRenameDraft, saveRename, cancelRename } = commands
   const id = tile.id
-  const { context, view, windowedView, active } = useWorkspaceState((workspace) => {
+  const view = useShownView()
+  const { context, windowedView, active } = useWorkspaceState((workspace) => {
     const state = currentState(workspace)
     return {
       context: currentContext(workspace),
-      view: state.view,
       windowedView: state.windowedView,
       active: state.selected === id,
     }
@@ -127,7 +131,8 @@ const useWindowFrame = (
     terminalId: id,
   })
   const compact = view !== "focus"
-  const destination = windowedDestination(windowedView, enabledViews)
+  const desktop = useDesktop()
+  const destination = windowedDestination(windowedView, shownViews(enabledViews, desktop))
   const windowedLabel = destination === "canvas" ? "Canvas" : "Grid"
   const dockIn = useDockTarget(tile)
   const askFeedback = useAskFeedback(tile)
@@ -319,13 +324,8 @@ export const WorkspaceTerminal = memo(
     const terminalId = terminal.id
     // Each terminal selects only what concerns it, so a rename keystroke or a keyboard
     // focus change re-renders just the terminals involved.
-    const { view, active } = useWorkspaceState((workspace) => {
-      const state = currentState(workspace)
-      return {
-        view: state.view,
-        active: state.selected === terminalId,
-      }
-    }, shallowEqual)
+    const view = useShownView()
+    const active = useWorkspaceState((workspace) => currentState(workspace).selected === terminalId)
     const { projectId, workspaceSessionId } = useWorkspaceState(currentTarget, sameTarget)
     const chatContext = `${projectId}/${workspaceSessionId}`
     const terminalName = useWorkspaceState(terminalOrigins, shallowEqual)
@@ -354,10 +354,12 @@ export const WorkspaceTerminal = memo(
     const avatar = useUiState(agentAvatarsOn) ? terminal.handle : undefined
     const processWindow = presentedProgram(terminal)
     const mic = useMicButton(terminal, terminalKey)
+    const machine = useMachineOf(terminal)
     const frame: Omit<WindowShellProps, "children"> = {
       ...useWindowFrame(terminal, controls),
       ...(lead ? { lead } : {}),
       ...(leads ? { leads } : {}),
+      ...(machine ? { machine } : {}),
       ...(mic ? { dictation: mic } : {}),
       ...(terminal.state === "running" && terminal.agent && plainTitle(terminal)
         ? { titleExtra: <NameChip terminalId={terminalId} context={chatContext} /> }
@@ -365,7 +367,7 @@ export const WorkspaceTerminal = memo(
       icon: avatar ? (
         <Avatar handle={avatar} live={critterLive(terminal)} size={24} />
       ) : (
-        <Icon size={14} strokeWidth={1.5} />
+        <MachineIcon icon={Icon} machine={machine} />
       ),
       ...(processWindow ? { processWindow } : {}),
     }

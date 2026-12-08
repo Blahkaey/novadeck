@@ -42,6 +42,7 @@ import { chatViewOn, dismissWhatsNew, keepAwakeOn } from "./ui-store"
 import { useBusyTerminals } from "./use-busy-terminals"
 import { useFailingOrigins } from "./use-failing-origins"
 import { useOfferNews } from "./use-offer-news"
+import { useMachines } from "./useMachines"
 
 // Every terminal of every session of every project, in their order: the same array while none
 // has changed, so a workspace change elsewhere costs nothing.
@@ -74,14 +75,20 @@ export const FooterSection = memo((): React.JSX.Element => {
   // The coffee cup shows while Keep awake is on, where the app takes a wish and says whether it holds.
   const awakeOn = useUiState(keepAwakeOn)
   const { keepAwakeFor, keepAwakeHolding } = backend
-  // The Help menu offers the onboarding tour, which runs on Nova, an experimental feature: it
-  // shows only while IS_EXPERIMENTAL and Nova's switch are on, and where the backend has a tour,
-  // which its one item offers.
+  // The Help menu offers the onboarding tour again, an experimental feature: it shows only while
+  // IS_EXPERIMENTAL and its switch (`tourHelp`) are on, and where the backend has a tour, which its
+  // one item offers. Where the backend has no such switch (a runner before revision 33), Nova's
+  // switch, which held the tour then, stands for it.
   const novaOn = useSyncExternalStore(
     backend.nova?.enabled.subscribe ?? always,
     () => backend.nova?.enabled.getSnapshot() ?? false,
   )
-  const tourOn = useUiState((state) => state.flags.IS_EXPERIMENTAL) && novaOn
+  const helpOn = useSyncExternalStore(
+    backend.tourHelp?.enabled.subscribe ?? always,
+    () => backend.tourHelp?.enabled.getSnapshot() ?? false,
+  )
+  const tourOn =
+    useUiState((state) => state.flags.IS_EXPERIMENTAL) && (backend.tourHelp ? helpOn : novaOn)
   const tour = useTourOffer()
   const helpItems = useMemo(
     () => (tour ? [{ value: "tour", label: "Take the tour", onSelect: () => tour.offer() }] : []),
@@ -229,7 +236,17 @@ export const FooterSection = memo((): React.JSX.Element => {
   // The time windows are measured against, moved on as the soonest one resets, so it
   // drops out then though no agent reports anything new.
   const [now, setNow] = useState(Date.now)
-  const accounts = useAccounts(backend.telemetry, seats, now, order)
+  // Where a harness runs on more than one machine, each one's account says "on <word>".
+  const machineList = useMachines()
+  const here = backend.machines?.here
+  const machineWords = useMemo(
+    () => ({
+      ...(here !== undefined && { here }),
+      words: Object.fromEntries(machineList.map(({ id, word }) => [id, word])),
+    }),
+    [machineList, here],
+  )
+  const accounts = useAccounts(backend.telemetry, seats, now, order, machineWords)
   const nextReset = nextAccountReset(accounts)
   useEffect(() => {
     if (nextReset === undefined) return undefined

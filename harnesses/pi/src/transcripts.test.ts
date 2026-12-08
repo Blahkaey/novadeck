@@ -91,6 +91,18 @@ describe("Novadeck's messages in a pi session", () => {
     ])
   })
 
+  it("reads the notices printed after a delivery as notices of their own", () => {
+    const notice = "Novadeck · Worktrees\n@newtz gave you its worktree on fix/x."
+    const record = JSON.parse(delivery) as { content: string }
+    const both = JSON.stringify({ ...record, content: `${record.content}\n\n${notice}` })
+    expect(transcripts.items(both).map(({ role, note, text }) => [role, note?.type, text])).toEqual(
+      [
+        ["user", undefined, `${record.content}\n\n${notice}`],
+        ["note", "notice", notice],
+      ],
+    )
+  })
+
   it("leaves another extension's messages out", () => {
     const theirs = JSON.parse(delivery) as Record<string, unknown>
     expect(transcripts.items(JSON.stringify({ ...theirs, customType: "reminder" }))).toEqual([])
@@ -175,6 +187,42 @@ describe("an image Novadeck pasted as its path", () => {
     expect(transcripts.items(prompt(`${bare} and ${quoted}`))[0]!.text).toBe(
       "[Image #1] and [Image #2]",
     )
+  })
+
+  it("is read whatever its extension's case", () => {
+    const files = ["a.PNG", "b.Jpg", "c.JPEG", "d.GIF", "e.WebP", "photo.jfif"].map(
+      (name) => `/home/person/.local/share/novadeck/uploads/${uuid}/${name}`,
+    )
+    expect(transcripts.images(prompt(files.join(" "))).map(({ mime }) => mime)).toEqual([
+      "image/png",
+      "image/jpeg",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "image/jpeg",
+    ])
+    expect(transcripts.items(prompt(files.join(" ")))[0]!.text).toBe(
+      "[Image #1] [Image #2] [Image #3] [Image #4] [Image #5] [Image #6]",
+    )
+  })
+
+  it("leaves the path of a dropped file that is no image as the person's words", () => {
+    const note = `/home/person/.local/share/novadeck/uploads/${uuid}/pi-note.txt`
+    const shot = `/home/person/.local/share/novadeck/uploads/${uuid}/shot.png`
+    const windows = `"C:\\Users\\my name\\Novadeck\\uploads\\${uuid}\\report.pdf"`
+    const line = prompt(`${note} is a file I just dropped, ${windows} too, and ${shot}`)
+    expect(transcripts.items(line)[0]).toMatchObject({
+      text: `${note} is a file I just dropped, ${windows} too, and [Image #1]`,
+      images: [{ index: 0, mime: "image/png" }],
+    })
+    expect(transcripts.images(line)).toEqual([{ mime: "image/png", file: shot }])
+    // A message with no image at all keeps its words whole and gives none.
+    const alone = prompt(`${note} is a file I just dropped`)
+    expect(transcripts.items(alone)[0]).toMatchObject({
+      text: `${note} is a file I just dropped`,
+    })
+    expect(transcripts.items(alone)[0]).not.toHaveProperty("images")
+    expect(transcripts.images(alone)).toEqual([])
   })
 
   it("leaves a path the person typed as their words", () => {

@@ -472,7 +472,35 @@ The token is the owner's. The owner can give each device a credential of its own
 revoked alone (`devices.revoke`), ending that device's sessions at once, without rotating the
 token. The runner keeps only a SHA-256 hash of each device's 256-bit secret, and compares it
 in constant time after looking the device up by its public id. Only the owner's connections
-(the token's, or the desktop app's port) may add a device; a device may revoke only itself.
+(the token's, or the desktop app's port) may mint a device directly; the owner or any device
+may revoke or rename any device, since a device can already do anything the owner can.
+
+A phone or browser signs in by a link instead (`devices.invite`, then `POST /sign-in` on the
+runner's listener): a one-use code of 80 random bits, good for ten minutes, kept in memory only
+as its SHA-256, and carried in the link's fragment so it reaches no server log. It is traded
+only from the runner's own page or a `CORS_ORIGINS` one, and only while the person's
+Experimental Machines switch is on. The device it mints is bound to the page's origin, and its
+credential is answered as a cookie, never to page script: `HttpOnly`, `SameSite=Strict`,
+`Path=/`, named per runner. An XSS in the page can drive its open session, but can't carry the
+credential away. The cookie is `Secure` on an `https:` page and on loopback; a page served over
+plain `http:` on a network address gets it without `Secure`, since a browser would never send a
+Secure cookie back there: serve a page over the network over `https:`. At the WebSocket upgrade
+the cookie (or a token) proves the device only from its own page (the upgrade's `Origin`): from
+any other page, or from no page, it is refused, and a runner's listener lets in only its
+configured origins, its own page and its devices' pages. `POST /sign-out` revokes the device and
+clears the cookie. On a linked machine a page holds no credential, only tickets its runner gets
+for it: each good for one handshake there within two minutes, from that page only, kept there
+in memory as a SHA-256. A cookie is the host's, not its port's: every HTTP service on the
+runner's hostname is sent it, and one there that isn't yours can read the credential and use it
+(it can send any `Origin`). Give a runner's page a hostname no untrusted service shares. An
+`Origin` binds browsers, not other clients, which can send any
+`Origin`: the binding keeps a credential to the page that holds it, it is no proof against
+someone who stole it.
+The runner serves its own sign-in page at `/`, from its web build, only while the switch is on: read
+only (GET and HEAD), never a file outside the build's folder or a hidden one, and each HTML file
+with its own policy as its `Content-Security-Policy` header (`connect-src 'self' wss:`, so the
+page reaches its own runner and other machines over TLS only); a page that says no policy isn't
+served.
 A revoked credential's next handshake is told it was revoked, and only a handshake that
 proves that credential: a wrong secret learns nothing more than a wrong token does. Logs
 name a device by its id, never by its credential. Any connection may list the devices
@@ -499,6 +527,21 @@ listener. Requests without an Origin header are permitted for native clients but
 still require authentication. CORS and origin checks do not replace the token.
 An allowed web UI is trusted with shell access: compromise of that UI can
 compromise the runner account.
+
+A desktop app's runner has no network listener until the person turns on "Let other devices
+reach this computer" (Preferences > Machines, behind Experimental Machines; off by default).
+It then listens on `127.0.0.1` alone, at the port the person gave, and only while that setting
+and Machines are on: turning either off closes it and ends the sessions that came in through it.
+It never binds another interface; another device reaches it only through what the person puts
+in front of that port, such as `tailscale serve` or a reverse proxy terminating TLS, at the
+address they gave (an `http:` address is taken only on this computer). It takes no owner's
+token: only devices (a page's cookie from its own origin, a ticket, a device's credential) on
+`/api/rpc`, linked runners and invites on the link path, and the sign-in routes, as a server's
+listener does. Only the app's own window, the owner through its port, can set or move it: a
+device can't point it, or the sign-in links and invites made at its address, somewhere else. A
+device is otherwise the person's own, as on a server: it can run commands, or turn Machines off,
+which stops the listener too. Anyone who can reach the port on this computer, such as another local account, meets
+the same checks as over the network, as with a server bound to loopback.
 
 The runner bounds connections, messages, terminal counts, replay history, and
 per-viewer pending output. Heartbeats release dead connections; a slow viewer is
@@ -528,10 +571,11 @@ saved, and the copy saved before stays. The masked text is then encrypted (AES-2
 bound to its terminal) with a key the desktop app keeps in the system keychain: the
 Keychain on macOS, DPAPI on Windows, the Secret Service on Linux (GNOME Keyring, or KWallet
 where it offers the Secret Service). A standalone runner keeps its key in `transcript.key` beside its database by default.
-`NOVADECK_TRANSCRIPT_KEY_FILE` selects an explicit file for it. It reads both existing
-32-byte binary keys and base64 keys. An explicitly named file must be private and valid, or
-the runner refuses to start. It never replaces an invalid key: losing or replacing that file leaves every transcript saved
-under it unreadable. That file sits on the same disk as the database, so it keeps transcripts
+`NOVADECK_TRANSCRIPT_KEY_FILE` selects an explicit file for it. It reads base64 keys, as it
+makes them, and the 32-byte binary keys earlier builds made. A file other users can read is
+used with a warning; one that can't be read or holds no key leaves transcripts unsaved, with
+the reason logged, and is never replaced: losing or replacing that file leaves every
+transcript saved under it unreadable. That file sits on the same disk as the database, so it keeps transcripts
 only from a copy of the database that leaves without it, such as a backup of the database
 alone; anyone who can read both reads the transcripts. Where nothing protects the key (no
 keyring on Linux, an unlock that is refused or fails, a standalone runner without a key file)

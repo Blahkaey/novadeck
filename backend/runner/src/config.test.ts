@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
 import {
@@ -6,7 +7,7 @@ import {
 } from "@novadeck/murmur"
 import { engineDirectory, engineManifest } from "@novadeck/whisper"
 
-import { readConfig } from "./config.js"
+import { defaultWeb, forgetSettings, readConfig, serverSettings } from "./config.js"
 import { describe, expect, it } from "./test.js"
 
 describe("server configuration", () => {
@@ -94,18 +95,33 @@ describe("server configuration", () => {
     expect(readConfig({})).not.toHaveProperty("relay")
   })
 
-  it("reads the transcript key file as an absolute path, only with a token", () => {
-    const token = "configuration-tests-only-not-a-real-credential"
-    expect(
-      readConfig({ NOVADECK_TOKEN: token, NOVADECK_TRANSCRIPT_KEY_FILE: "data/transcript-key" })
-        .transcriptKeyFile,
-    ).toBe(resolve("data/transcript-key"))
-    expect(
-      readConfig({ NOVADECK_TOKEN: token, NOVADECK_TRANSCRIPT_KEY_FILE: " " }).defaultTranscriptKey,
-    ).toBe(true)
-    expect(readConfig({ NOVADECK_TRANSCRIPT_KEY_FILE: "data/transcript-key" })).not.toHaveProperty(
-      "transcriptKeyFile",
+  it("takes the build's version from NOVADECK_VERSION, for its runner.json", () => {
+    expect(readConfig({ NOVADECK_VERSION: " 1.2.3 " }).version).toBe("1.2.3")
+    expect(readConfig({})).not.toHaveProperty("version")
+  })
+
+  it("takes the tour's seed and library from NOVADECK_TOUR, or leaves them to the repository", () => {
+    expect(readConfig({ NOVADECK_TOUR: " server/tour " }).tour).toEqual({
+      seed: resolve("server/tour/seed"),
+      three: resolve("server/tour/three"),
+    })
+    expect(readConfig({ NOVADECK_TOUR: " " })).not.toHaveProperty("tour")
+    expect(readConfig({})).not.toHaveProperty("tour")
+  })
+
+  it("names the runner as NOVADECK_RUNNER_NAME says, or leaves it to the machine's name", () => {
+    expect(readConfig({ NOVADECK_RUNNER_NAME: " vps " }).name).toBe("vps")
+    expect(readConfig({ NOVADECK_RUNNER_NAME: " " })).not.toHaveProperty("name")
+    expect(readConfig({})).not.toHaveProperty("name")
+  })
+
+  it("takes where other runners reach this one from NOVADECK_PUBLIC_URL, a URL or nothing", () => {
+    expect(readConfig({ NOVADECK_PUBLIC_URL: " https://vps.example:7300 " }).publicUrl).toBe(
+      "https://vps.example:7300/",
     )
+    expect(readConfig({ NOVADECK_PUBLIC_URL: "" })).not.toHaveProperty("publicUrl")
+    expect(() => readConfig({ NOVADECK_PUBLIC_URL: "vps" })).toThrow("NOVADECK_PUBLIC_URL")
+    expect(() => readConfig({ NOVADECK_PUBLIC_URL: "ftp://vps" })).toThrow("NOVADECK_PUBLIC_URL")
   })
 
   it("reads a cap on terminals, or none, and leaves the server's own unless one is set", () => {
@@ -143,6 +159,7 @@ describe("server configuration", () => {
       hostname: "0.0.0.0",
       port: 4321,
       origins: ["https://novadeck.example", "https://mzpkdev.github.io"],
+      web: defaultWeb,
     })
   })
 
@@ -164,7 +181,25 @@ describe("server configuration", () => {
       hostname: "127.0.0.1",
       port: 8787,
       origins: ["http://127.0.0.1:5173"],
+      web: defaultWeb,
     })
+  })
+
+  it("serves the page from NOVADECK_WEB, else from the runner's dist/web", () => {
+    expect(defaultWeb).toBe(resolve(import.meta.dirname, "..", "dist", "web"))
+    expect(readConfig({ NOVADECK_WEB: " site " }).web).toBe(resolve("site"))
+    expect(readConfig({ NOVADECK_WEB: "" }).web).toBe(defaultWeb)
+  })
+
+  it("forgets every setting it reads but the token, which shells never inherit", () => {
+    const source = readFileSync(join(import.meta.dirname, "config.ts"), "utf8")
+    const read = new Set(source.match(/(?<=environment\.)[A-Z_]+/g))
+    read.delete("NOVADECK_TOKEN")
+    expect(new Set(serverSettings)).toEqual(read)
+
+    const environment = { PORT: "8787", NOVADECK_WEB: "web", NOVADECK_TOKEN: "kept", PATH: "/bin" }
+    forgetSettings(environment)
+    expect(environment).toEqual({ NOVADECK_TOKEN: "kept", PATH: "/bin" })
   })
 
   it("rejects invalid port values", () => {

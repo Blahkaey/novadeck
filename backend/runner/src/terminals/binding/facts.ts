@@ -2,7 +2,12 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import type { ActivityEvent, HarnessEvent, SessionObserved } from "@novadeck/harness-core/events"
 import type { Install } from "@novadeck/harness-core/harness"
-import type { AgentName, TerminalSummary } from "@novadeck/protocol"
+import {
+  defaultAgentMode,
+  type AgentMode,
+  type AgentName,
+  type TerminalSummary,
+} from "@novadeck/protocol"
 
 import {
   type Activity,
@@ -23,7 +28,7 @@ import { limitOf, observeTelemetry, telemetrySummary } from "../../harnesses/tel
 import type { Messaging } from "../../messaging/messaging.js"
 import { standingDone } from "../../messaging/peers.js"
 import type { Companion } from "../companion.js"
-import { contextCheck, contextNotice } from "../context-notice.js"
+import { contextCheck, contextNotice, nothingCarried, type Carried } from "../context-notice.js"
 import { conversationOf } from "../conversation.js"
 import { afterTyped } from "../exits.js"
 import { failed } from "../failures.js"
@@ -78,6 +83,10 @@ export type BindingsHost = {
   readonly rebound: (record: Record) => void
   /** Where finished turns are stored: the Inbox's entries and the redactor that masks their text. */
   readonly turns: () => TurnsHost
+  /** How the person has agents work together, as the context notice words it; Herd without. */
+  readonly agentMode?: () => AgentMode
+  /** What a terminal's agent carries, as the context notice says it; nothing without. */
+  readonly carried?: (terminalId: string) => Carried
   /** The terminal's agent state moved (see `Hibernation.look`). */
   readonly looked: (record: Record) => void
   /** Whether process `pid` still runs. */
@@ -505,17 +514,19 @@ export class Bindings {
    * the words recorded alone as the response, just as a reply that won is recorded, and
    * Antigravity drew its interruption under them every time (probed 2026-10-11, 1.2.14,
    * the call streamed 1.5 s after the words); a step's time is no help, as the cut-off
-   * one came 56 to 94 ms after the key, where a reply that just won lands too. Only on
-   * Windows, the one place a reply that won the race was seen to fire no Stop (Antigravity
-   * 1.2.14): elsewhere its Stop tells.
+   * one came 56 to 94 ms after the key, where a reply that just won lands too. A reply
+   * that won fired no Stop on Windows (Antigravity 1.2.14) and on macOS (1.5.20, CI
+   * 2026-11-30), so where the harness draws its word (Antigravity's, pi's) the read runs
+   * on every platform; one that draws none has only its transcript, which can't tell a
+   * reply that won from words the Escape cut off, and keeps the read to Windows as before.
    */
   unstoppedReply(record: Record, agent: AgentName): Promise<string | undefined> | undefined {
-    if (process.platform !== "win32") return undefined
+    const { interrupted } = harnesses[agent].box
+    if (!interrupted && process.platform !== "win32") return undefined
     const escaped = record.bound?.activity.lastTurn?.escaped
     const items = harnesses[agent].transcripts?.items
     if (harnesses[agent].records || !escaped || escaped.held || escaped.settled) return undefined
     if (!record.transcript || !items) return undefined
-    const { interrupted } = harnesses[agent].box
     return lastReply(record.transcript, items)
       .then(async (reply) => {
         if (reply === undefined || !interrupted) return reply
@@ -702,9 +713,9 @@ export class Bindings {
   }
 
   /**
-   * An agent whose context fills past 70% is told once how full it is (`contextNotice`), and
-   * again only once the context fell below 50%. Nothing is told where the harness doesn't say
-   * the context's capacity.
+   * An agent whose context fills past 70% is told once how full it is and what it carries
+   * (`contextNotice`), with, in a swarm, the two ways on; and again only once the context fell
+   * below 50%. Nothing is told where the harness doesn't say the context's capacity.
    */
   private watchContext(record: Record): void {
     const context = record.bound?.telemetry?.context ?? null
@@ -714,9 +725,15 @@ export class Bindings {
     if (fire && context?.capacity)
       this.host
         .messaging()
-        .notice(record.summary.id, contextNotice({ ...context, capacity: context.capacity }), {
-          always: true,
-        })
+        .notice(
+          record.summary.id,
+          contextNotice(
+            { ...context, capacity: context.capacity },
+            this.host.carried?.(record.summary.id) ?? nothingCarried,
+            this.host.agentMode?.() ?? defaultAgentMode,
+          ),
+          { always: true },
+        )
   }
 
   unwatch(record: Record): void {

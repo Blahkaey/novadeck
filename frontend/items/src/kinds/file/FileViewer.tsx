@@ -232,7 +232,7 @@ const PreviewedFile = ({
 // The files beside the one shown, as its backend reads them (`part` by `file`): never the ones
 // that may hold secrets, whatever the person revealed. Where the shown file is read for is kept
 // as it is when a read asks.
-const useBeside = (
+export const useBeside = (
   id: Item["id"],
   part: ArtifactBodyProps<"file">["itemStore"]["part"],
   target: ArtifactBodyProps<"file">["target"],

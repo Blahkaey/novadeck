@@ -1,4 +1,4 @@
-import { cleanLog, readLog } from "../flakes/match.ts"
+import { cleanLog, outOfTimeIn, readLog } from "../flakes/match.ts"
 import { ask, type Answer, type Client, type Question } from "../openrouter/ask.ts"
 import { Skip } from "../openrouter/skip.ts"
 
@@ -74,8 +74,15 @@ export const versionsOf = (log: string): string[] => [
 /** What the model reads: each job by name, its versions, and its failed tests' first reports. */
 export const userMessage = (workflow: string, logs: readonly JobLog[]): string => {
   const blocks = logs.map(({ job, log }) => {
-    const { failures, unreadable } = readLog(log)
+    const { failures, outside, unreadable } = readLog(log)
+    // Errors outside any test with their first lines, then what failed that names no test.
+    const told = [
+      ...outside.map((error) => `An error outside any test: ${error.slice(0, reportChars)}`),
+      ...unreadable,
+    ]
     const versions = versionsOf(log)
+    // As the report reads it (judgeJob): only where nothing in the log says a test failed.
+    const outOfTime = told.length ? undefined : outOfTimeIn(cleanLog(log).join("\n"))
     const tests = failures
       .slice(0, testsPerJob)
       .map(({ test, reports }) => `- ${test}\n${(reports[0] ?? "").slice(0, reportChars)}`)
@@ -84,7 +91,7 @@ export const userMessage = (workflow: string, logs: readonly JobLog[]): string =
       versions.length ? `Installed: ${versions.join(", ")}` : "",
       tests.length
         ? tests.join("\n")
-        : `No failed test in its log.${unreadable.length ? ` ${unreadable.slice(0, 3).join("; ")}` : ""}`,
+        : `No failed test in its log.${outOfTime ? ` The job failed because ${outOfTime}.` : ""}${told.length ? ` ${told.slice(0, 3).join("; ")}` : ""}`,
       failures.length > testsPerJob
         ? `…and ${failures.length - testsPerJob} more failed tests.`
         : "",

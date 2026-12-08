@@ -4,8 +4,8 @@ import { RPCHandler } from "@orpc/server/message-port"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
 
 import type { Channel, MessagePortLike } from "./channel.js"
-import { connect, type ConnectOptions } from "./connection.js"
-import { wireErrors } from "./errors.js"
+import { connect, keep, type ConnectOptions } from "./connection.js"
+import { WireError, wireErrors } from "./errors.js"
 import { wireContract } from "./handshake.js"
 import { fakeChannel, memoryPorts } from "./testing.js"
 import { messagePort } from "./transport.js"
@@ -30,6 +30,8 @@ type Server = {
   answer?: () => void
   // The revision it answers with.
   protocolVersion: number
+  // Who it says it is, if it says.
+  server?: { id: string; name: string }
   seen: { clientId?: string | undefined; token?: string | undefined; protocolVersion: number }[]
   ports: MessagePortLike[]
   // How many of its ports have closed.
@@ -52,7 +54,11 @@ const serve = (): Server & { transport: ConnectOptions<typeof contract>["transpo
     wire: {
       handshake: api.wire.handshake.handler(({ input }) => {
         server.seen.push(input)
-        const answer = { epoch: server.epoch, protocolVersion: server.protocolVersion }
+        const answer = {
+          epoch: server.epoch,
+          protocolVersion: server.protocolVersion,
+          ...(server.server !== undefined && { server: server.server }),
+        }
         if (server.silent)
           return new Promise<typeof answer>((resolve) => {
             server.answer = () => resolve(answer)
@@ -284,6 +290,24 @@ describe("connect", () => {
     }
   })
 
+  it("knows who the server is, as each handshake says, and nothing where it doesn't say", async () => {
+    const server = serve()
+    server.server = { id: "6f1c2b9e-3d4a-4b5c-8d6e-7f8091a2b3c4", name: "workbox" }
+    const wire = await open(server)
+    expect(wire.session().server).toEqual(server.server)
+    // Another server in its place, as a port reused, is told apart where an epoch alone can't.
+    server.server = { id: "0b7d4e1a-9c2f-4e3b-a5d6-c7e8f9012345", name: "laptop" }
+    drop(server)
+    await until(wire, "reconnecting")
+    await until(wire, "connected")
+    expect(wire.session().server).toEqual(server.server)
+    delete server.server
+    drop(server)
+    await until(wire, "reconnecting")
+    await until(wire, "connected")
+    expect(wire.session()).not.toHaveProperty("server")
+  })
+
   it("refuses at once a call the server is too old to have, without asking it", async () => {
     const old = serve()
     const wire = await open(old)
@@ -299,6 +323,40 @@ describe("connect", () => {
     await expect(open(server, { timeoutMs: 20 })).rejects.toMatchObject({ code: "DISCONNECTED" })
     // The channel it gave up on is closed, not left open.
     expect(server.closed).toBe(1)
+  })
+
+  it("starts the handshake's time once the transport is ready, sending what it readied", async () => {
+    const server = serve()
+    let token: string | undefined
+    const prepare = vi.fn<() => Promise<void>>(async () => {
+      // Longer than the handshake may take: a ticket asked of a slow runner.
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      token = `ticket ${prepare.mock.calls.length}`
+    })
+    const transport = {
+      get token() {
+        return token
+      },
+      prepare,
+      connect: server.transport.connect,
+    }
+    const wire = await open(server, { transport, timeoutMs: 30 })
+    expect(server.seen[0]).toMatchObject({ token: "ticket 1" })
+    // Each connection readies its own.
+    drop(server)
+    await until(wire, "reconnecting")
+    await until(wire, "connected")
+    expect(server.seen[1]).toMatchObject({ token: "ticket 2" })
+  })
+
+  it("fails an attempt the transport couldn't ready, opening no channel", async () => {
+    const server = serve()
+    const transport = {
+      prepare: () => Promise.reject(new WireError("DISCONNECTED", "No ticket came in time.")),
+      connect: server.transport.connect,
+    }
+    await expect(open(server, { transport })).rejects.toMatchObject({ code: "DISCONNECTED" })
+    expect(server.ports).toHaveLength(0)
   })
 
   it("stops the first connection when its signal aborts", async () => {
@@ -374,5 +432,126 @@ describe("connect", () => {
     expect(first!.open).toBe(false)
     await until(wire, "reconnecting")
     await vi.waitFor(() => expect(connections).toBe(2))
+  })
+
+  it("tells a transport of each handshake the server answered, and lets it refuse the session", async () => {
+    const server = serve()
+    server.server = { id: "0b6e6c55-3c55-4f0e-8d0b-6c1a6d3e5a02", name: "vps" }
+    const answers: unknown[] = []
+    let refusing = false
+    const transport = {
+      connect: (signal: AbortSignal) => server.transport.connect(signal),
+      opened: (_channel: Channel, answer: unknown) => {
+        answers.push(answer)
+        if (refusing) throw new WireError("UNAUTHORIZED", "Another server answered.")
+      },
+    }
+    const wire = await open(server, { transport })
+    expect(answers).toEqual([{ epoch: "e1", revision, server: server.server }])
+    refusing = true
+    drop(server)
+    await until(wire, "closed")
+    expect(wire.status.value).toMatchObject({ error: { code: "UNAUTHORIZED" } })
+    // The refused session's channel is closed, as a refused handshake's is.
+    expect(server.closed).toBe(2)
+  })
+})
+
+describe("keep", () => {
+  const kept = (
+    server: ReturnType<typeof serve>,
+    options: Partial<ConnectOptions<typeof contract>> = {},
+  ) => {
+    const wire = keep({
+      contract,
+      transport: server.transport,
+      revision,
+      oldestServer,
+      retryDelay: () => 0,
+      ...options,
+    })
+    onTestFinished(() => wire.close())
+    return wire
+  }
+
+  it("returns at once, reconnecting until its first handshake, which it tries at once", async () => {
+    const server = serve()
+    server.silent = true
+    const delays: number[] = []
+    const wire = kept(server, { retryDelay: (attempt) => (delays.push(attempt), 0) })
+    expect(wire.status.value).toMatchObject({
+      state: "reconnecting",
+      error: { code: "DISCONNECTED" },
+    })
+    expect(() => wire.session()).toThrow(expect.objectContaining({ code: "DISCONNECTED" }))
+    await vi.waitFor(() => expect(server.answer).toBeDefined())
+    server.answer!()
+    expect((await wire.ready())?.epoch).toBe("e1")
+    expect(delays).toEqual([])
+  })
+
+  it("keeps trying while the server can't be reached at first, as one that starts later", async () => {
+    const server = serve()
+    let reachable = false
+    const wire = kept(server, {
+      transport: {
+        connect: (signal) =>
+          reachable
+            ? server.transport.connect(signal)
+            : Promise.reject(new WireError("DISCONNECTED", "Could not reach the server.")),
+      },
+      retryDelay: () => 5,
+    })
+    await until(wire, "reconnecting")
+    reachable = true
+    expect((await wire.ready())?.epoch).toBe("e1")
+  })
+
+  it("backs off on the wire's own fatal codes, telling its delay each refusal, and links once let", async () => {
+    const server = serve()
+    server.refusals.push(refusal("UNAUTHORIZED"), refusal("INCOMPATIBLE_PROTOCOL"), () => {
+      throw new ORPCError("CLOSED")
+    })
+    const told: string[] = []
+    const wire = kept(server, {
+      retryDelay: (attempt, error) => {
+        told.push(`${attempt} ${error.code}`)
+        return 0
+      },
+    })
+    expect((await wire.ready())?.epoch).toBe("e1")
+    expect(told).toEqual(["0 UNAUTHORIZED", "1 INCOMPATIBLE_PROTOCOL", "2 CLOSED"])
+    // A later refusal backs off as well, rather than ending the connection.
+    server.refusals.push(refusal("UNAUTHORIZED"))
+    drop(server)
+    await until(wire, "reconnecting")
+    await until(wire, "connected")
+    expect(told.slice(3)).toEqual(["3 DISCONNECTED", "4 UNAUTHORIZED"])
+  })
+
+  it("shows the refusal that ended its last attempt while it backs off", async () => {
+    const server = serve()
+    server.refusals.push(...Array.from({ length: 50 }, () => refusal("UNAUTHORIZED")))
+    const wire = kept(server, { retryDelay: () => 60_000 })
+    await vi.waitFor(() =>
+      expect(wire.status.value).toMatchObject({
+        state: "reconnecting",
+        error: { code: "UNAUTHORIZED" },
+      }),
+    )
+    expect(server.seen).toHaveLength(1)
+  })
+
+  it("closes for good only on a code the app names fatal, or when closed", async () => {
+    const server = serve()
+    server.refusals.push(refusal("WORKSPACE_TOO_NEW"))
+    const wire = kept(server, { fatal: (code) => code === "WORKSPACE_TOO_NEW" })
+    await until(wire, "closed")
+    expect(wire.status.value).toMatchObject({ error: { code: "WORKSPACE_TOO_NEW" } })
+    const other = kept(serve())
+    await other.ready()
+    other.close()
+    expect(other.status.value).toEqual({ state: "closed" })
+    await expect(other.ready()).resolves.toBeUndefined()
   })
 })

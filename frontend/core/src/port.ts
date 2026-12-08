@@ -15,9 +15,12 @@ import type { AgentName } from "./harnesses"
 import type { History } from "./history"
 import type { Inbox } from "./inbox"
 import type { Companions } from "./items"
+import type { MachineLinks } from "./machine-links"
+import type { Machines } from "./machines"
 import type { Messages } from "./messages"
 import type { Notes } from "./notes"
 import type { ProjectSeed, WorkspaceSeed } from "./seed"
+import type { TerminalShell, TerminalShells } from "./shells"
 import type { NoticeSound } from "./sounds"
 import type { WorkspaceAction } from "./state"
 import type { Store } from "./store"
@@ -191,6 +194,8 @@ export type BackendAction = Extract<
       | "project/renamed"
       // A project another client made, read from the runner.
       | "project/sync"
+      // A machine that can't be reached, and its projects from the own runner's kept roster.
+      | "machine/away"
   }
 >
 
@@ -298,10 +303,17 @@ export type TourRun = {
 }
 
 export type Tour = {
-  // Where Nova, the tour's agent, stands: its download is off (Nova switched off), under way,
-  // in place, or failed, which `prepare` waits on. The backend's `nova` switches it on, and on
-  // again tries a failed download again.
+  // Where Nova, the tour's agent, stands: its download not asked for yet (or, before Nova left
+  // Experimental, Nova switched off), under way, in place, or failed, which `prepare` waits on.
   readonly agent: Store<NovaFetchState>
+  // Optional. Starts Nova's download where it isn't in place, as the tour is offered, and tries a
+  // failed one again. Absent where Nova still has a switch (a runner before revision 33): there
+  // the backend's `nova` switched on downloads it, and on again tries again.
+  readonly download?: () => void
+  // Optional. Whether the tour is worth offering now: Nova's free model has money left and can be
+  // reached. False keeps a new person from being offered a tour that can't run. Absent, or where
+  // it can't say (a runner before revision 34), the tour is offered as before.
+  readonly available?: () => Promise<boolean>
   // Readies a run, on Nova and a model of Novadeck's alone; rejects, with a sentence
   // to show, where it can't start (Nova off or its download failed, no free ticket to give, a folder of the
   // person's own in the way).
@@ -342,6 +354,9 @@ export type BackendFields = {
     // `directory` is the row's, for the terminal to show until the backend says more; it
     // goes with no `title` or `launch`.
     closed?: string
+    // The machine to run it on, by its runner's id, one `machines` lists; here where left out
+    // or this machine's own id.
+    machine?: string
   }) => TerminalMetadata
   // Called inside every workspace store commit, before listeners, and once with []
   // for the initial workspace. That initial call runs during a render (a useState
@@ -393,17 +408,11 @@ export type BackendFields = {
   }
   // Optional. How long an idle agent runs before the backend stops it: its session rests,
   // and the next message to it, or a look at it, starts it again where it left off. Absent
-  // where the backend stops none.
+  // where the backend stops none. Stopping can't be turned off, only its wait changed.
   readonly hibernation?: {
-    // The idle minutes before an agent is stopped; null for never.
-    readonly after: Store<number | null>
-    readonly set: (minutes: number | null) => void
-  }
-  // Optional. Whether Solo and Swarm may be picked, an Experimental switch the runner keeps:
-  // while off, agents work as a Herd whatever the pick. Absent where the backend has none.
-  readonly agentModes?: {
-    readonly enabled: Store<boolean>
-    readonly set: (enabled: boolean) => void
+    // The idle minutes before an agent is stopped.
+    readonly after: Store<number>
+    readonly set: (minutes: number) => void
   }
   // Optional. Whether the shipping gate is on, an Experimental switch the runner keeps: while
   // on, Claude Code's and Codex's commands that ship work need a permit. Absent where the
@@ -420,6 +429,14 @@ export type BackendFields = {
     readonly enabled: Store<boolean>
     readonly fetch: Store<NovaFetchState>
     // On again after a failed download tries it again.
+    readonly set: (enabled: boolean) => void
+  }
+  // Optional. Whether the footer shows the Help menu, whose Take the tour offers the tour again:
+  // an Experimental switch the runner keeps. Where it is, Nova has no switch: it is on for
+  // everyone, and the tour is offered once right after the welcome dialog. Absent where the
+  // backend has none, as a runner from before it (revision 33).
+  readonly tourHelp?: {
+    readonly enabled: Store<boolean>
     readonly set: (enabled: boolean) => void
   }
   // Optional. How agents work with each other, which decides the version of Novadeck's tool
@@ -444,6 +461,21 @@ export type BackendFields = {
     readonly enabled: Store<boolean>
     readonly set: (enabled: boolean) => void
   }
+  // Optional. The shell new terminals start in: the system's until the person picks another of
+  // those the backend says are installed (`shells`, see shells.ts). Open terminals keep theirs.
+  // Absent where the backend has no such setting, as a runner before revision 44.
+  readonly terminalShell?: {
+    readonly shell: Store<TerminalShell>
+    readonly shells: Store<TerminalShells>
+    readonly set: (shell: TerminalShell) => void
+  }
+  // Optional. The machines a terminal can run on, this one among them, by runner id and state
+  // (machines.ts). No runner offers them yet: absent there, and only the demo lists any.
+  readonly machines?: Machines
+  // Optional. The runners this one is linked to, which Preferences > Machines manages while its
+  // Experimental switch is on (machine-links.ts). Absent where the backend links none, as a
+  // runner before revision 35.
+  readonly machineLinks?: MachineLinks
   // Optional. The forges whose pull requests the Worktrees panel shows on works, every one on
   // (a runner from before them reports each as it was switched). Absent where the backend has none.
   readonly forges?: Forges
@@ -464,8 +496,9 @@ export type BackendFields = {
     readonly finishWelcome: () => void
   }
   // Optional. Novadeck's tour: a live run of Nova, on a model Novadeck pays for, in
-  // a folder of the backend's own, which the UI opens as a project of its own. It runs on Nova,
-  // so the UI offers it only while `nova` is switched on. Absent where the backend has none.
+  // a folder of the backend's own, which the UI opens as a project of its own. It runs on Nova:
+  // where Nova has a switch (no `tourHelp`), the UI offers it only while `nova` is on. Absent
+  // where the backend has none.
   readonly tour?: Tour
   // Optional. Where the content of what agents put in front of the person comes from: the
   // plans they write and what they show, which the backend reports as items through the

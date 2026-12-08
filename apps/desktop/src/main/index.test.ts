@@ -67,6 +67,10 @@ describe("the compiled desktop app", () => {
       expect(main).toMatch(
         /if \(remote\) runner = linkRemote\(remote\);?\n\s*else\s*runner = startRunner\(/u,
       )
+      // The owner's connection (`host.*`), and with it the transcript key and `host.close` as
+      // the app quits, is made only by `startRunner`; other machines are followed only through
+      // the app's own runner.
+      expect(main).toMatch(/if \(!remote\)\s*machines = followMachines\(/u)
       // Its connections are dropped as the system wakes, and each pings the runner.
       expect(main).toMatch(/powerMonitor\.on\("resume", \(\) => linked\.reconnect\(\)\)/u)
       expect(main).toContain("handshakeTimeout")
@@ -152,7 +156,7 @@ describe("the compiled desktop app", () => {
       expect(main).toContain("begin: updates.quitBegins")
       expect(main).toContain("persist: () => runner?.persist()")
       expect(main).toContain("closeRunner: () => runner?.close(),")
-      expect(main).toContain("closeServer: () => server?.close()")
+      expect(main).toContain("Promise.all([server?.close(), machines?.close()])")
       expect(main).toContain("updates.installMacUpdateOnQuit()")
       expect(main).toContain("connectionRestart ? Promise.resolve()")
       expect(main).toContain("app.relaunch()")
@@ -162,7 +166,7 @@ describe("the compiled desktop app", () => {
       // The runner's end reaches the quit, and an abandoned runner's quit turns off both of
       // the installs; what that does is covered in ./updates/updater.test.ts.
       expect(main).toMatch(
-        /const shutDown = \(\) => shutDownInOrder\(\{[^;]*closeServer: \(\) => server\?\.close\(\)\s*\}\);/u,
+        /const shutDown = \(\) => shutDownInOrder\(\{[^;]*closeServer: \(\) => Promise\.all\(\[server\?\.close\(\), machines\?\.close\(\)\]\)\.then\(\(\) => void 0\)\s*\}\);/u,
       )
       expect(main).toMatch(
         /keepUpdateOnQuit: \(\) => \{\s*runnerKept = true;\s*keepUpdateOnQuit\(\[updater, macQuitInstall\], \{\s*swapped: appImageSwapped,\s*log: \(\w+\) => log\w*\.warn\(\w+\)/u,

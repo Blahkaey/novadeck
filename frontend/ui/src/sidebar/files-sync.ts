@@ -10,7 +10,7 @@ import { createStore, type Store } from "@novadeck/core/store"
 import { hiddenUnder, type Hides } from "./files-exclude"
 
 // What the Files panel tells of each git repository's sync with its origin (see `RepoSync`): the
-// feed that follows the backend's word, and the words the marks, the cards and the line say it in.
+// feed that follows the backend's word, and the words the marks and the cards say it in.
 
 // How often the backend is asked again how the repositories stand while anything follows them: a
 // fetch that moved main, or the person's own pull or commit (the commit it is at changes), shows
@@ -196,6 +196,25 @@ export const lookWords = (repo: RepoSync): string =>
 export const shownRepos = (repos: readonly RepoSync[], hides: Hides): readonly RepoSync[] =>
   repos.filter((repo) => !hiddenUnder(hides, repo.path))
 
+// The branch a repository's checkout is on, as its row's mark says it, or its commit where its HEAD
+// is detached; undefined from an older runner, which doesn't say.
+export const checkoutOf = (repo: RepoSync): string | undefined => {
+  if (repo.checkout === undefined) return undefined
+  if (repo.checkout !== null) return repo.checkout
+  return repo.head === null ? undefined : shortSha(repo.head)
+}
+
+// Whether the checkout is off main: on another branch, or detached.
+export const offMain = (repo: RepoSync): boolean =>
+  repo.checkout !== undefined && repo.checkout !== repo.branch
+
+// Where the checkout is, in words: "on main", "detached at a1b2c3d".
+export const checkoutWords = (repo: RepoSync): string | undefined => {
+  if (repo.checkout === undefined) return undefined
+  if (repo.checkout !== null) return `on ${repo.checkout}`
+  return repo.head === null ? "detached" : `detached at ${shortSha(repo.head)}`
+}
+
 // Whether a closed folder hides a repository whose dot shows.
 export const hidesLook = (folder: string, repos: readonly RepoSync[]): boolean =>
   repos.some((repo) => repo.path.startsWith(`${folder}/`) && asksLook(repo))
@@ -326,7 +345,7 @@ export const lockPathIn = (repo: RepoSync, file: string): string =>
 // The last part of a path.
 export const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1)
 
-// Whether the repository the project's own folder is in has news: the line above the tree.
+// The repository the project's own folder is, whose mark sits in the panel's header.
 export const rootRepo = (repos: readonly RepoSync[]): RepoSync | undefined =>
   repos.find((repo) => repo.path === "")
 

@@ -494,7 +494,7 @@
   border-top-color: var(--window-phase-ended-border-color, var(--color-strong));
 }
 /* An agent whose done report stands: a solid line in the success colour, or the danger
-   colour where its turn ended on an error (until they look), and its name bold
+   colour where its turn ended on an error (while its agent rests on it), and its name bold
    (WindowShell.tsx). The line alone marks it, as it does an agent
    waiting on them; its description says it in words. */
 .terminal-window[data-terminal-phase="done"] .terminal-heading::after {
@@ -616,12 +616,12 @@
     padding: 28px 32px;
   }
 }
-@media (max-width: 700px) {
-  .terminal-content,
-  .terminal-compact .terminal-content {
-    padding: 18px 14px;
-    font-size: calc(var(--terminal-font-size, 13px) - 1px);
-  }
+/* On a phone (shell/desktop.ts, `data-layout="phone"` on the page's root): narrow, or a phone's
+   touch screen. `:where`, so the mark adds nothing to what the rules weigh. */
+:where([data-layout="phone"]) .terminal-content,
+:where([data-layout="phone"]) .terminal-compact .terminal-content {
+  padding: 18px 14px;
+  font-size: calc(var(--terminal-font-size, 13px) - 1px);
 }
 /* A window just created flashes its outline once. */
 .terminal-window[data-new="true"] {

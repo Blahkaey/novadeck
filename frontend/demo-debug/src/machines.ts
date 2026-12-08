@@ -1,0 +1,299 @@
+import type { Machine } from "@novadeck/core/machines"
+import type { Backend } from "@novadeck/core/port"
+import {
+  demoBrowsers,
+  demoDoors,
+  demoGpuBox,
+  demoLaptop,
+  demoVps,
+  demoVpsMachine,
+  isDemoMachineLinks,
+  isDemoMachines,
+} from "@novadeck/demo/machines"
+
+import { sessionTarget } from "./terminals"
+import type { DemoActionContext, DemoActionGroup } from "./types"
+
+const vps = demoVpsMachine
+const gpuBox = demoGpuBox
+// Machines are Experimental: what the group shows needs Experimental and its Machines switch on.
+const shown = "With Experimental and Machines on, "
+
+// The panel's groups for other machines: those a terminal can run on, and the linked runners.
+export const machinesGroups = (
+  backend: Partial<Pick<Backend, "machines" | "machineLinks">>,
+): readonly DemoActionGroup[] => [...otherMachinesGroups(backend), ...linkedMachinesGroups(backend)]
+
+// The panel's Linked machines group: the runners this one is linked to, as Preferences >
+// Machines lists them once Experimental and its Machines switch are on.
+const linkedMachinesGroups = (
+  backend: Partial<Pick<Backend, "machines" | "machineLinks">>,
+): readonly DemoActionGroup[] => {
+  const links = isDemoMachineLinks(backend.machineLinks) ? backend.machineLinks : undefined
+  const machines = isDemoMachines(backend.machines) ? backend.machines : undefined
+  if (!links) return []
+  // Whether the browsers' actions fail, and new codes run out at once: each action flips its own.
+  let failing = false
+  let spent = false
+  return [
+    {
+      section: "App",
+      title: "Linked machines",
+      actions: [
+        {
+          label: "vps linked",
+          hint: 'Preferences > Machines (Experimental, Machines on) lists vps: "Connected · Dialled at wss://vps.example/api/link"',
+          run: () => links.set([demoVps]),
+        },
+        {
+          label: "vps can't be reached, 3 messages waiting",
+          hint: "vps's row says \"Can't be reached · 3 messages waiting · Dialled at …\": messages this runner's agents sent its agents, kept until it accepts them",
+          run: () => links.set([{ ...demoVps, state: "unreachable", waiting: 3 }]),
+        },
+        {
+          label: "No linked machines",
+          hint: 'Preferences > Machines says "No machine is linked yet."',
+          run: () => links.set([]),
+        },
+        {
+          label: "This computer: reachable",
+          hint: 'Preferences > Machines > This computer is on: "On. Others open https://laptop.tailnet.ts.net/", and Sign in a browser can go through laptop',
+          run: () => {
+            links.setListenFailure(null)
+            links.setListener({
+              settable: true,
+              settings: { url: "https://laptop.tailnet.ts.net/", port: 8787 },
+              state: "on",
+            })
+          },
+        },
+        {
+          label: "This computer: port taken",
+          hint: 'This computer\'s switch stays on with "Port 8787 is taken by something else here. Pick another port." under it',
+          run: () =>
+            links.setListener({
+              settable: true,
+              settings: { url: "https://laptop.tailnet.ts.net/", port: 8787 },
+              state: "failed",
+              failure: "Port 8787 is taken by something else here. Pick another port.",
+            }),
+        },
+        {
+          label: "This computer: next turn-on fails",
+          hint: "Turning This computer on, or saving it, ends in the port-taken failure until you pick Reachable or Off",
+          run: () =>
+            links.setListenFailure("Port 8787 is taken by something else here. Pick another port."),
+        },
+        {
+          label: "This computer: off",
+          hint: "This computer's switch is off and nothing listens; Sign in a browser can't go through laptop",
+          run: () => {
+            links.setListenFailure(null)
+            links.setListener({ settable: true, settings: null, state: "off" })
+          },
+        },
+        ...(machines
+          ? [
+              {
+                label: "vps signed this app out",
+                hint: 'vps\'s row adds "It signed this app out" and a Sign in again button, which signs in and says "This app is connected to it"',
+                run: () => {
+                  links.set([demoVps])
+                  machines.set([demoLaptop, { ...demoVpsMachine, state: "signed-out" }])
+                },
+              },
+              {
+                label: "Machines on after this window opened",
+                hint: 'Reopen Preferences > Machines: "This window" offers "Reload to see your machines", as in a window that opened with Machines off (its Reload starts the demo afresh); press again to follow them',
+                run: (context: DemoActionContext) => {
+                  const following = machines.follow === undefined
+                  machines.setFollowing(following)
+                  context.note(
+                    following
+                      ? "This window follows the machines again."
+                      : "This window opened before Machines came on.",
+                  )
+                },
+              },
+              {
+                label: "Browsers: two, one this one",
+                hint: 'Preferences > Machines shows "This browser" (Firefox on Android, its own Rename and Sign out) over Browsers, which lists it lit as "· This browser" and "Chrome on Windows", last seen, both through vps',
+                run: () =>
+                  machines.setBrowsers([{ ...demoBrowsers[0]!, thisOne: true }, demoBrowsers[1]!]),
+              },
+              {
+                label: "Browsers: one never seen",
+                hint: 'Browsers lists "Safari on iPhone", "Not seen yet", unlit, beside the two',
+                run: () =>
+                  machines.setBrowsers([
+                    ...demoBrowsers,
+                    {
+                      id: "s".repeat(22),
+                      name: "Safari on iPhone",
+                      through: demoVpsMachine.id,
+                      lastSeenAt: null,
+                      connected: false,
+                      thisOne: false,
+                    },
+                  ]),
+              },
+              {
+                label: "Browsers: still asking",
+                hint: 'Browsers says "Asking which browsers are signed in." until a machine answers',
+                run: () => machines.setBrowsers(null),
+              },
+              {
+                label: "Browsers: actions fail",
+                hint: "Rename, Sign out and Sign in a browser fail as an unreachable runner's do, each saying so under its row (This browser stays signed in); press again to make them work",
+                run: (context: DemoActionContext) => {
+                  failing = !failing
+                  machines.setFailing(failing)
+                  context.note(
+                    failing ? "Browsers' actions fail now." : "Browsers' actions work again.",
+                  )
+                },
+              },
+              {
+                label: "Sign-in codes: run out at once",
+                hint: 'The next code Sign in a browser makes says "This code ran out at …"; press again for codes that last',
+                run: (context: DemoActionContext) => {
+                  spent = !spent
+                  machines.setSpent(spent)
+                  context.note(spent ? "New codes run out at once." : "New codes last ten minutes.")
+                },
+              },
+              {
+                label: "Browsers: none",
+                hint: 'Browsers says "No browser is signed in yet." under Sign in a browser',
+                run: () => machines.setBrowsers([]),
+              },
+              {
+                label: "Doors: through vps",
+                hint: "Sign in a browser makes its link through vps, the one machine a browser can open (this computer is a desktop app)",
+                run: () => machines.setDoors(demoDoors),
+              },
+              {
+                label: "Doors: two",
+                hint: 'Sign in a browser offers vps or gpu-box in a "through" picker',
+                run: () =>
+                  machines.setDoors({
+                    ...demoDoors,
+                    [demoGpuBox.id]: { url: "https://gpu-box.example/" },
+                  }),
+              },
+              {
+                label: "Doors: still asking",
+                hint: 'Sign in a browser is greyed, saying "Checking which servers can let a browser in."',
+                run: () => machines.setDoors({}),
+              },
+              {
+                label: "Doors: none open",
+                hint: 'Sign in a browser is greyed, saying "vps has no public address. Set NOVADECK_PUBLIC_URL there."',
+                run: () =>
+                  machines.setDoors({
+                    [demoLaptop.id]: { reason: "desktop" },
+                    [demoVpsMachine.id]: { reason: "no-address" },
+                  }),
+              },
+            ]
+          : []),
+      ],
+    },
+  ]
+}
+
+// The panel's Machines group: the machines this frontend follows, which no runner offers yet, by
+// their runners' ids. Listing more than this one gives "+ Terminal" its menu of them; a terminal
+// opened from it, or one the panel moves there, carries a server in its icon's corner and says so
+// in its header; a machine's kept projects list greyed in the switcher while it can't be reached.
+const otherMachinesGroups = (
+  backend: Partial<Pick<Backend, "machines">>,
+): readonly DemoActionGroup[] => {
+  const machines = isDemoMachines(backend.machines) ? backend.machines : undefined
+  if (!machines) return []
+  const list = (...others: readonly Machine[]) => machines.set([demoLaptop, ...others])
+  // The selected terminal as running on `machine`, a display-only fixture: the demo runs it here.
+  const runOn = (machine: Machine) => (context: DemoActionContext) => {
+    const key = context.selected()
+    if (!key) return context.note("Select a terminal first.")
+    const listed = machines.list.getSnapshot()
+    if (!listed.some((each) => each.id === machine.id))
+      machines.set([...(listed.length ? listed : [demoLaptop]), machine])
+    context.dispatch?.([
+      {
+        type: "terminal/update",
+        target: sessionTarget(key),
+        terminalId: key.terminalId,
+        machine: machine.id,
+      },
+    ])
+  }
+  return [
+    {
+      section: "App",
+      title: "Machines",
+      actions: [
+        {
+          label: "One other machine",
+          hint: `${shown}"+ Terminal" gets a ⌄ beside it: New terminal on laptop (this computer) or vps; vps opens one whose icon has a server in its corner and whose header says "on vps"`,
+          run: () => list(vps),
+        },
+        {
+          label: "Two other machines",
+          hint: `${shown}the ⌄ menu lists laptop, vps and gpu-box; Ctrl Shift T's keys sit on the row it opens on: the selected terminal's machine`,
+          run: () => list(vps, gpuBox),
+        },
+        {
+          label: "gpu-box can't be reached",
+          hint: `${shown}gpu-box's row in the ⌄ menu is greyed out with "can't reach"; its terminals' icons dim, their server and "on gpu-box" turn the warning ink`,
+          run: () => list(vps, { ...gpuBox, state: "unreachable" }),
+        },
+        {
+          label: "vps needs an update",
+          hint: `${shown}vps's row in the ⌄ menu is greyed out with "needs an update"; its terminals' headers say to update Novadeck on vps`,
+          run: () => list({ ...vps, state: "incompatible", update: "there" }, gpuBox),
+        },
+        {
+          label: "No other machines",
+          hint: '"+ Terminal" alone, as on every runner yet; terminals the panel moved keep their server, dimmed',
+          run: () => machines.set([]),
+        },
+        {
+          label: "Selected runs on vps",
+          hint: `${shown}the selected tab's icon gets a server in its corner, its header says "on vps", and a new terminal opens beside it on vps`,
+          run: runOn(vps),
+        },
+        {
+          label: "Selected runs on gpu-box",
+          hint: 'As on vps, for gpu-box; with gpu-box unreachable its icon dims and "on gpu-box" turns the warning ink',
+          run: runOn(gpuBox),
+        },
+        {
+          label: "vps away, with its projects",
+          hint: `${shown}vps can't be reached, and the project switcher lists its projects api and web greyed, "on vps · can't be reached"`,
+          run: (context: DemoActionContext) => {
+            list({ ...vps, state: "unreachable" })
+            context.dispatch?.([
+              {
+                type: "machine/away",
+                machine: vps.id,
+                projects: [
+                  { id: "demo-away-api", name: "api" },
+                  { id: "demo-away-web", name: "web" },
+                ],
+              },
+            ])
+          },
+        },
+        {
+          label: "vps back",
+          hint: `${shown}vps is connected again and its greyed projects leave the switcher`,
+          run: (context: DemoActionContext) => {
+            list(vps)
+            context.dispatch?.([{ type: "machine/away", machine: vps.id, projects: [] }])
+          },
+        },
+      ],
+    },
+  ]
+}

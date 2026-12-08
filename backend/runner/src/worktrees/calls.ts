@@ -135,19 +135,19 @@ export const worktreeNotice = {
     }),
   declined: (path: string): string =>
     noticeText("Worktrees", {
-      facts: "The user did not let you take the worktree: it stays with its owner.",
+      facts: "The user did not let you take the worktree. The worktree stays with its owner.",
       details: [path],
     }),
   off: (path: string): string =>
     noticeText("Worktrees", {
       facts:
-        "Nothing changed: agent worktrees were turned off before the user answered the ask to take this worktree.",
+        "Nothing changed. Agent worktrees were turned off before the user answered the ask to take this worktree.",
       details: [path],
     }),
   gone: (path: string): string =>
     noticeText("Worktrees", {
       facts:
-        "Nothing changed: Novadeck's window went away before the user answered the ask to take " +
+        "Nothing changed. Novadeck's window went away before the user answered the ask to take " +
         "the worktree.",
       details: [path],
       actions: ["Ask again if it still should."],
@@ -155,12 +155,12 @@ export const worktreeNotice = {
   vanished: (path: string): string =>
     noticeText("Worktrees", {
       facts:
-        "You or the worktree's owner closed before the user answered, so it didn't change hands.",
+        "You or the worktree's owner closed before the user answered. The worktree did not change hands.",
       details: [path],
     }),
   moved: (path: string): string =>
     noticeText("Worktrees", {
-      facts: "The user approved, but nothing changed: the worktree changed owner meanwhile.",
+      facts: "The user approved, but nothing changed. The worktree changed owner meanwhile.",
       details: [path],
     }),
   // Where agents decide for themselves (Swarm), nobody approved it: its owner hears of it so.
@@ -175,7 +175,7 @@ export const worktreeNotice = {
       facts:
         `${mention(giver)} gave you its worktree on branch ${branch}` +
         (home === undefined ? "" : `, home ${home}`) +
-        ". It's yours now.",
+        ". The worktree is yours now.",
       details: [path],
       actions: ["Work there with absolute paths and git -C."],
     }),
@@ -426,10 +426,8 @@ export class WorktreeCalls {
     const waiting = this.host.approvals().refusal(ownerId)
     if (waiting)
       return refused(
-        waiting === "nobody"
-          ? "Novadeck isn't open to ask the user, so nothing changed."
-          : "A question about that worktree's owner is still waiting for the user's answer, so " +
-              "nothing changed. Try again once it is answered.",
+        "A question about that worktree's owner is still waiting for the user's answer, so " +
+          "nothing changed. Try again once it is answered.",
       )
     const owner = this.ownerOf(ownerId)
     const tell = (id: string, text: string) =>

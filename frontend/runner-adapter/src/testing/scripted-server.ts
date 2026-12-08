@@ -3,6 +3,8 @@ import type { CanvasLayout } from "@novadeck/core/types"
 import {
   contract,
   compatibility,
+  type AgentName,
+  type Machine,
   type TerminalChange,
   type TerminalEvent,
   type TerminalSummary,
@@ -12,7 +14,7 @@ import { memoryPorts } from "@novadeck/wire/testing"
 import { implement, ORPCError } from "@orpc/server"
 import { RPCHandler } from "@orpc/server/message-port"
 
-import { connectRunnerBackend } from "../index"
+import { connectRunnerBackend, type MachinesOptions } from "../index"
 import { encodeSession } from "../sessions/state"
 import { channel } from "./channel"
 import { id, keptSummary, savedSession } from "./scripted"
@@ -59,14 +61,30 @@ const encoder = new TextEncoder()
 export const scriptedRunner = ({
   terminals: count,
   canvas,
+  server,
+  ids = 0,
+  project = "Agents",
+  agents,
+  machines,
 }: {
   readonly terminals: number
   // Opens the session in Canvas, laid out so.
   readonly canvas?: CanvasLayout
+  // Who the runner says it is in its handshake; none says nothing, as before revision 30.
+  readonly server?: { readonly id: string; readonly name: string }
+  // Where its ids start, so two runners' projects, sessions and terminals differ.
+  readonly ids?: number
+  // Its project's name.
+  readonly project?: string
+  // The agent in each terminal, by its place; Claude Code in each where absent.
+  readonly agents?: readonly AgentName[]
+  // The machines it links to, as `machines.watch` tells them, and grants each a credential.
+  readonly machines?: readonly Machine[]
 }) => {
-  const projectId = id(98)
-  const sessionId = id(100)
-  const terminalIds = Array.from({ length: count }, (_, index) => id(index + 1))
+  const projectId = id(ids + 98)
+  const sessionId = id(ids + 100)
+  const terminalIds = Array.from({ length: count }, (_, index) => id(ids + index + 1))
+  const agentAt = (index: number): AgentName => agents?.[index] ?? "claude"
   const summaries = new Map(
     terminalIds.map((terminalId, index) => [
       terminalId,
@@ -78,8 +96,8 @@ export const scriptedRunner = ({
         agentRan: true,
         restorable: false,
         busy: false,
-        process: { name: "claude", argv: null },
-        agent: "claude",
+        process: { name: agentAt(index), argv: null },
+        agent: agentAt(index),
         activity: {
           state: "working",
           background: null,
@@ -112,11 +130,11 @@ export const scriptedRunner = ({
   const session = {
     id: sessionId,
     projectId,
-    name: "Agents",
+    name: project,
     visitedAt: 5,
     state: encodeSession(
       savedSession(
-        terminalIds.map((terminalId) => ({ id: terminalId, lastProcess: "claude" })),
+        terminalIds.map((terminalId, index) => ({ id: terminalId, lastProcess: agentAt(index) })),
         5,
         sessionId,
         canvas,
@@ -151,13 +169,14 @@ export const scriptedRunner = ({
   const router = api.router({
     wire: {
       handshake: api.wire.handshake.handler(() => ({
-        epoch: id(99),
+        epoch: id(ids + 99),
         protocolVersion: compatibility.revision,
+        ...(server && { server }),
       })),
     },
     projects: {
       list: api.projects.list.handler(() => [
-        { id: projectId, name: "Agents", cwd: "/tmp", pinned: false },
+        { id: projectId, name: project, cwd: "/tmp", pinned: false },
       ]),
       create: api.projects.create.handler(unplayed("projects.create")),
       rename: api.projects.rename.handler(unplayed("projects.rename")),
@@ -297,9 +316,13 @@ export const scriptedRunner = ({
       restart: api.terminals.restart.handler(unplayed("terminals.restart")),
     },
     agents: {
-      list: api.agents.list.handler(() => [
-        { agent: "claude" as const, available: true, connected: true },
-      ]),
+      list: api.agents.list.handler(() =>
+        [...new Set(terminalIds.map((_, index) => agentAt(index)))].map((agent) => ({
+          agent,
+          available: true,
+          connected: true,
+        })),
+      ),
       watch: api.agents.watch.handler(idle),
       detail: api.agents.detail.handler(idle),
       slice: api.agents.slice.handler(idle),
@@ -413,14 +436,65 @@ export const scriptedRunner = ({
       mint: api.devices.mint.handler(unplayed("devices.mint")),
       list: api.devices.list.handler(() => []),
       revoke: api.devices.revoke.handler(unplayed("devices.revoke")),
+      invite: api.devices.invite.handler(unplayed("devices.invite")),
+      rename: api.devices.rename.handler(unplayed("devices.rename")),
+      me: api.devices.me.handler(unplayed("devices.me")),
+      door: api.devices.door.handler(unplayed("devices.door")),
+      signIns: api.devices.signIns.handler(unplayed("devices.signIns")),
+      readSignIns: api.devices.readSignIns.handler(unplayed("devices.readSignIns")),
+    },
+    tunnel: {
+      get: api.tunnel.get.handler(unplayed("tunnel.get")),
+      set: api.tunnel.set.handler(unplayed("tunnel.set")),
+      invite: api.tunnel.invite.handler(unplayed("tunnel.invite")),
+      forget: api.tunnel.forget.handler(unplayed("tunnel.forget")),
+      status: api.tunnel.status.handler(unplayed("tunnel.status")),
+    },
+    listener: {
+      // As a server's: set where it runs, so no app offers to.
+      get: api.listener.get.handler(() => ({ settable: false, settings: null, state: "off" })),
+      set: api.listener.set.handler(unplayed("listener.set")),
+    },
+    machines: {
+      list: api.machines.list.handler(() => [...(machines ?? [])]),
+      watch: api.machines.watch.handler(async function* ({ signal }) {
+        yield [...(machines ?? [])]
+        await nextOrAbort(new Promise<never>(() => {}), signal)
+      }),
+      credential: api.machines.credential.handler(({ input }) => ({
+        credential: `ndd_${input.id.slice(0, 8)}_scripted`,
+      })),
+      invite: api.machines.invite.handler(unplayed("machines.invite")),
+      join: api.machines.join.handler(unplayed("machines.join")),
+      remove: api.machines.remove.handler(unplayed("machines.remove")),
+      rename: api.machines.rename.handler(unplayed("machines.rename")),
+    },
+    link: {
+      pair: api.link.pair.handler(unplayed("link.pair")),
+      hello: api.link.hello.handler(unplayed("link.hello")),
+      roster: api.link.roster.handler(unplayed("link.roster")),
+      post: api.link.post.handler(unplayed("link.post")),
+      follow: api.link.follow.handler(unplayed("link.follow")),
+      release: api.link.release.handler(unplayed("link.release")),
+      stop: api.link.stop.handler(unplayed("link.stop")),
+      device: api.link.device.handler(unplayed("link.device")),
+      drop: api.link.drop.handler(unplayed("link.drop")),
+      names: api.link.names.handler(unplayed("link.names")),
     },
     tour: {
       prepare: api.tour.prepare.handler(unplayed("tour.prepare")),
       fetch: api.tour.fetch.handler(unplayed("tour.fetch")),
+      available: api.tour.available.handler(() => true),
       brief: api.tour.brief.handler(unplayed("tour.brief")),
       nudge: api.tour.nudge.handler(unplayed("tour.nudge")),
       artist: api.tour.artist.handler(unplayed("tour.artist")),
       keep: api.tour.keep.handler(unplayed("tour.keep")),
+    },
+    host: {
+      transcriptKey: api.host.transcriptKey.handler(unplayed("host.transcriptKey")),
+      close: api.host.close.handler(unplayed("host.close")),
+      working: api.host.working.handler(unplayed("host.working")),
+      launch: api.host.launch.handler(unplayed("host.launch")),
     },
     settings: {
       get: api.settings.get.handler(() => ({
@@ -431,7 +505,7 @@ export const scriptedRunner = ({
         inboxSnoozed: [],
         inboxHistory: [],
         hibernateAfterMinutes: 60,
-        agentModes: false,
+        agentModes: true,
         agentMode: "herd",
         shippingGate: false,
         // Off, unlike a runner's default: the counter run measures busy terminals, and its
@@ -452,20 +526,30 @@ export const scriptedRunner = ({
   // The files the app saved on the runner, in order, and where.
   const uploads: { terminalId: string; path: string }[] = []
   let connections = 0
-  const connect = (signal: AbortSignal, theme: ThemeSource) => {
-    const [server, client] = memoryPorts()
+  // A fresh port to the runner, served at once.
+  const port = () => {
+    const [served, client] = memoryPorts()
     connections += 1
-    server.addEventListener("close", () => (connections -= 1))
-    new RPCHandler(router).upgrade(server, { context: {} })
+    served.addEventListener("close", () => (connections -= 1))
+    new RPCHandler(router).upgrade(served, { context: {} })
+    return client
+  }
+  const connect = (signal: AbortSignal, theme: ThemeSource, following?: MachinesOptions) => {
+    const client = port()
     return connectRunnerBackend(signal, () => {}, {
       transport: () => messagePort(client),
       theme,
+      ...(following && { machines: following }),
     })
   }
   return {
     terminalIds,
-    // Connects the app to the runner, as the desktop app does to its own.
+    // Connects the app to the runner, as the desktop app does to its own; with `following`, it
+    // follows the machines this runner links to.
     connect,
+    // Reaches the runner afresh on each connection, as another machine is reached.
+    transport: () => messagePort(async () => port()),
+    projectId,
     // Changes a terminal as the runner reports it, as a status-line tick does.
     report: (
       terminalId: string,

@@ -23,6 +23,7 @@ const context = (opened: RailPanel[], refused: string[] = []): DemoActionContext
   note: () => undefined,
   crash: () => undefined,
   failViewLoads: () => undefined,
+  missViewerFrame: () => undefined,
 })
 
 describe("panel windows", () => {

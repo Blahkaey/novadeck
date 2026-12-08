@@ -7,10 +7,12 @@ import { createStore } from "@novadeck/core/store"
 import { panelLabels, railPanelOf, type RailPanel } from "@novadeck/core/types"
 import type { WorksMade } from "@novadeck/core/works"
 import { failViewLoads } from "@novadeck/items/lazy-view"
+import { missViewerFrame } from "@novadeck/items/viewer-frame"
 import { guardFileDrops } from "@novadeck/toolkit/file-drops"
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,7 +26,7 @@ import { sidebarToggle } from "../interaction/dom"
 import { dictationKeys } from "../interaction/shortcuts"
 import { cancelTerminalTransition } from "../layouts/transition"
 import { elsewhereSessionsText } from "../projects/session-marks"
-import { useDesktop } from "../shell/desktop"
+import { markLayout, useDesktop } from "../shell/desktop"
 import { HistoryDropNotice } from "../shell/HistoryDot"
 import { refuseNextOwnWindow } from "../shell/own-windows"
 import { createPanelNodes, PanelNodesContext } from "../shell/panel-nodes"
@@ -49,12 +51,21 @@ import { HeaderSection } from "./HeaderSection"
 import { dropWords } from "./history-drops"
 import { InboxHost } from "./InboxHost"
 import { MainSyncNotices } from "./MainSyncNotices"
+import { MessageFlowSection } from "./MessageFlowSection"
 import { MoveSessionsProvider } from "./move-to"
 import { OwnWindows } from "./OwnWindows"
 import { PanelInstances } from "./PanelInstances"
 import { usePanelPlace, usePanelsAway, usePanelShowing } from "./panels-shown"
 import { historyShown, filesShown, notesShown, panelShownOn } from "./routing"
-import { currentContext, currentState, currentTarget, sameItems, shallowEqual } from "./selectors"
+import {
+  currentContext,
+  currentState,
+  currentTarget,
+  sameItems,
+  shallowEqual,
+  shownViews,
+} from "./selectors"
+import { useShownView } from "./shown-view"
 import { SidebarSection } from "./SidebarSection"
 import { previewTeamFold, toggleTeamFold, useFoldedLeads } from "./team-fold"
 import { TourRoot } from "./TourRoot"
@@ -92,6 +103,9 @@ export type WorkspacePanel = ComponentType<{
   ) => void
   // Has the next window of a panel's own refused, as a browser's popup blocker would.
   readonly refuseNextWindow: () => void
+  // Has the viewers' frame missing, as on a relay too old to serve this release's: each viewer
+  // opened next says the relay needs an update, with its file to download.
+  readonly missViewerFrame: () => void
 }>
 
 export type AppProps = (
@@ -179,6 +193,7 @@ const PanelSection = ({ panel }: Pick<AppProps, "panel">): React.JSX.Element | n
         panels.filter(panelShownOn(backend)).forEach((each) => commands.detachPanel(each, options))
       }
       refuseNextWindow={refuseNextOwnWindow}
+      missViewerFrame={() => missViewerFrame()}
     />
   )
 }
@@ -368,6 +383,8 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
   const { commands, canvas } = services
   const { hideSidebar, toggleSidebar, toggleRail, exitZen, changeView, add } = commands
   const desktop = useDesktop()
+  // Before the page paints, so the phone's drawer and padding come with its layout.
+  useLayoutEffect(() => markLayout(document.documentElement, desktop), [desktop])
   const shell = useUiState((state) => {
     const { zen, sidebar, sidebarCollapsed } = state.shell
     return {
@@ -383,7 +400,7 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
     }
   }, shallowEqual)
   const { zen, sidebar, sidebarCollapsed, sidebarPanel, fontSize, fontFamily, enabledViews } = shell
-  const view = useWorkspaceState((workspace) => currentState(workspace).view)
+  const view = useShownView()
   // Whether the sidebar's panel is in it, not in a window.
   const sidebarDocked = usePanelPlace(railPanelOf(sidebarPanel)) === "sidebar"
   // The Terminals list on screen, which the team wire draws beside.
@@ -441,7 +458,7 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
       <TourRoot>
         <InboxHost active={inboxShowing}>
           <main
-            className="workspace flex h-dvh min-h-100 flex-col overflow-hidden"
+            className="workspace flex h-[var(--visible-height,100dvh)] flex-col overflow-hidden"
             data-zen={zen}
             onPointerDownCapture={cancelTerminalTransition}
             onKeyDownCapture={cancelTerminalTransition}
@@ -477,6 +494,17 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
                           shell.sidebarVisible &&
                           sidebarPanel === "terminals" &&
                           sidebarDocked
+                        }
+                        tabList={tabList}
+                      />
+                      <MessageFlowSection
+                        // On the rail's border too, so only while the sidebar holds the list.
+                        panel={
+                          zen || sidebarCollapsed || !shell.sidebarVisible || !sidebarDocked
+                            ? undefined
+                            : sidebarPanel === "terminals" || sidebarPanel === "sessions"
+                              ? sidebarPanel
+                              : undefined
                         }
                         tabList={tabList}
                       />
@@ -524,7 +552,7 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
                       {zen && (
                         <ZenDockWithBadge
                           view={view}
-                          enabledViews={enabledViews}
+                          enabledViews={shownViews(enabledViews, desktop)}
                           onCreate={() => add()}
                           onViewChange={(next) => {
                             if (next !== view) changeView(next)

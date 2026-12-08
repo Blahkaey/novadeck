@@ -493,9 +493,19 @@ export type DemoFiles = ProjectFiles & {
   readonly moveCheckout: () => void
   // Has the storefront's main have `count` commits origin lacks (0: none).
   readonly ahead: (count: number) => void
-  // Has a repository nested at `src/api` have news (`behind`, `landed`), or none.
+  // Has the storefront's checkout on `branch` (main by default; null: its HEAD detached).
+  readonly branch: (branch: string | null) => void
+  // Has a repository nested at `src/api`, with news (`behind`, `landed`) or none, its checkout on
+  // `checkout` (main when left out; null: its HEAD detached; false: the runner, an older one, says
+  // nothing of it), or no repository there (undefined).
   readonly nest: (
-    news: { readonly behind?: boolean; readonly landed?: boolean } | undefined,
+    news:
+      | {
+          readonly behind?: boolean
+          readonly landed?: boolean
+          readonly checkout?: string | null | false
+        }
+      | undefined,
   ) => void
   // Has the next reads of `folder` go as `fault` says, or normally for none. The panel reads
   // a folder again when it is shown again or an agent's turn ends.
@@ -608,7 +618,17 @@ export const createDemoFiles = (
   }
   let landed = false
   let aheadBy = 0
-  let nested: { readonly behind?: boolean; readonly landed?: boolean } | undefined
+  let onBranch: string | null = "main"
+  const branch = (to: string | null): void => {
+    onBranch = to
+  }
+  let nested:
+    | {
+        readonly behind?: boolean
+        readonly landed?: boolean
+        readonly checkout?: string | null | false
+      }
+    | undefined
   let nestedLanded = false
   // Main moves the checkout's files on disk (`movedFiles`), once: a later move brings nothing new.
   const moveOnDisk = (): void => {
@@ -700,6 +720,7 @@ export const createDemoFiles = (
         head: `demo-${checkoutMoves}`,
         home: "/projects/storefront",
         pullUrl: "https://github.com/novadeck/storefront/pull/{number}",
+        checkout: onBranch,
       },
     ]
     if (nested)
@@ -713,7 +734,10 @@ export const createDemoFiles = (
         ahead: 0,
         landing: nestedLanded ? landingOf("demo-api", ["src/api/index.ts"]) : null,
         moved: 0,
-        head: "demo-api",
+        head: "4c1d9e2f0a7b",
+        ...(nested.checkout !== false && {
+          checkout: nested.checkout === undefined ? "main" : nested.checkout,
+        }),
       })
     return { repos }
   }
@@ -1028,6 +1052,7 @@ export const createDemoFiles = (
     stand,
     moveCheckout,
     ahead,
+    branch,
     nest,
     write,
     mark,

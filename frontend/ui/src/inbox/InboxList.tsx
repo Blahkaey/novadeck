@@ -19,12 +19,12 @@ import {
   sidebarRowSelectClasses,
 } from "@novadeck/toolkit/SidebarItem"
 import { Tooltip } from "@novadeck/toolkit/Tooltip"
-import { Bell, BellOff, ListX, LoaderCircle, X } from "lucide-react"
+import { Bell, BellOff, CheckCheck, ListX, LoaderCircle, X } from "lucide-react"
 import { useCallback, useMemo, useState, memo, type CSSProperties } from "react"
 
 import { focusPanelClose, focusSheet, focusSheetSoon, nextRowButton, rowOf } from "./inbox-dom"
 import { iconKey, icons, tintOf, typeWords } from "./inbox-icons"
-import { asks as asking, needing } from "./inbox-state"
+import { asks as asking, needing, readable } from "./inbox-state"
 import { endedWords, readLabel, resumesLabel, subjectOf, waitLabel } from "./inbox-text"
 import { started, useInboxClearNow, useInboxContext } from "./InboxProvider"
 import { useSight } from "./read-on-leaving"
@@ -410,6 +410,38 @@ export const InboxClear = ({ clear }: { readonly clear: () => void }): React.JSX
   )
 }
 
+// The header's button that reads every update at once, where the person would rather not open
+// or look over each. What asks stays as it is. It keeps its place with nothing unread, faint and
+// doing nothing (aria-disabled keeps the focus and the tooltip), so it's always where they left
+// it. Its name says how many, the tooltip too, so the words seen are the words a voice control
+// hears.
+const MarkAllReadView = (): React.JSX.Element => {
+  const { state, readAll } = useInboxContext()
+  const count = state.items.filter((entry) => readable(entry, state, true)).length
+  const label =
+    count === 0
+      ? "Nothing unread"
+      : count === 1
+        ? "Mark 1 update read"
+        : `Mark ${count} updates read`
+  return (
+    <Tooltip content={label}>
+      <button
+        className="icon-button dim quiet size-7"
+        type="button"
+        aria-label={label}
+        aria-disabled={count === 0 || undefined}
+        data-inbox-read-all
+        onClick={() => {
+          if (count > 0) readAll()
+        }}
+      >
+        <CheckCheck size={14} strokeWidth={1.6} />
+      </button>
+    </Tooltip>
+  )
+}
+
 // The keyboard goes back to a row once it is in its new place, in `page`, the Inbox's document.
 const focusRow = (id: string, page: Document): void => {
   ;(page.defaultView ?? window).requestAnimationFrame(() =>
@@ -574,4 +606,5 @@ const InboxListView = ({
 // Each reads the Inbox itself and takes no props, so the sidebar drawing again draws none of them.
 export const InboxCount = memo(InboxCountView)
 export const HeldPill = memo(HeldPillView)
+export const MarkAllRead = memo(MarkAllReadView)
 export const InboxList = memo(InboxListView)

@@ -8,6 +8,7 @@ import type { AgentName, Project, TourPrepared } from "@novadeck/protocol"
 
 import {
   briefFiles,
+  taskFiles,
   keptLine,
   nudgeLine,
   projectNote,
@@ -44,6 +45,7 @@ import {
   releaseSandbox,
   requireGit,
   type Git,
+  type Settle,
 } from "./repo.js"
 import { seedFiles, type TourAssets } from "./seed.js"
 import { findServing, freePort, versionOf, type FindProgram } from "./serving.js"
@@ -68,6 +70,11 @@ export type OpenPolicy = {
 export type TourHost = {
   /** Git, run as the runner runs it for a checkout (its environment, deadline and cap). */
   readonly git: Git
+  /**
+   * How long the team's files must be left alone before keeping brings them home, and how long
+   * it waits for that at most (`bringHome`); at once where omitted.
+   */
+  readonly settle?: Settle
   /** The program of that name on the PATH of `env`, by its absolute path, as terminals find it. */
   readonly findProgram: FindProgram
   readonly home?: string
@@ -141,6 +148,9 @@ export class Tour {
   // The facts of the run last readied, which its brief is composed of when it is rung.
   private facts: BriefFacts | undefined
   private run: Run | undefined
+  // The keeping under way, which a new run waits for: until it is done, the folder being kept
+  // still holds the marker, and would be chosen again and emptied under it.
+  private keeping: Promise<void> | undefined
 
   // Each folder's run and its lead, which outlive the run in memory (see `leads`).
   private readonly records: TourRecords
@@ -178,6 +188,9 @@ export class Tour {
   }
 
   private async ready(): Promise<TourPrepared> {
+    // A run just ended may still be being kept (its work waited for and brought home): its
+    // folder stops being the tour's only then. Whether it was kept or not changes nothing here.
+    await this.keeping?.catch(() => undefined)
     const { nova } = this.host
     if (!nova) throw new TourError(noNova)
     try {
@@ -216,7 +229,7 @@ export class Tour {
     const { "CLAUDE.md": claude = "", ...rules } = briefFiles(tourAgent)
     await resetTourFolder(directory, { ...seed, "AGENTS.md": projectNote, "CLAUDE.md": claude })
     await commitSandbox(this.host.git, directory)
-    await laySandbox(this.host.git, directory, rules)
+    await laySandbox(this.host.git, directory, { ...rules, ...taskFiles(serving?.url) })
     // Before any agent starts: a process that began without the folder can't write in it.
     this.host.worktreesFolder()
     this.facts = { mate, serving }
@@ -276,23 +289,40 @@ export class Tour {
    * is forgotten, so a later run starts in another folder and nothing of the tour's rules holds
    * here. With no run in memory (the runner started since) it keeps every folder of the tour's
    * that holds the marker and is open as a project; with none, it does nothing. A folder already
-   * kept is no one's to keep again, so a repeat is harmless.
+   * kept is no one's to keep again, so a repeat is harmless. The client asks it once the story
+   * ends, or once the person ends a tour whose model service ran out. Keepings run one after
+   * another; a run readied next waits for them, and one readied meanwhile is left as it is.
    */
-  async keep(): Promise<void> {
+  keep(): Promise<void> {
+    // After any keeping still under way, so a new run waits for every one of them.
+    const keeping = (this.keeping ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => this.kept())
+      .finally(() => {
+        if (this.keeping === keeping) this.keeping = undefined
+      })
+    this.keeping = keeping
+    return keeping
+  }
+
+  private async kept(): Promise<void> {
     const { run } = this
     const folders = run ? [run.directory] : this.openFolders()
     for (const folder of folders) {
       if (!hasMarker(folder)) continue
       // While the tour's files are still kept out of git, so the commit takes none of them.
       // eslint-disable-next-line no-await-in-loop -- One folder at a time, as one is ever open.
-      await bringHome(this.host.git, folder)
+      await bringHome(this.host.git, folder, this.host.settle)
       // eslint-disable-next-line no-await-in-loop -- As above.
       await releaseSandbox(this.host.git, folder, projectNote)
       // eslint-disable-next-line no-await-in-loop -- As above.
       await keepTourFolder(folder)
     }
-    this.run = undefined
-    this.facts = undefined
+    // Only the run it kept: one readied meanwhile is left as it is.
+    if (this.run === run) {
+      this.run = undefined
+      this.facts = undefined
+    }
     if (run?.lead !== undefined) {
       try {
         this.host.notice(run.lead, keptLine)
@@ -377,6 +407,18 @@ export class Tour {
     } catch {
       return false
     }
+  }
+
+  /**
+   * Whether `path` is in a folder named as the tour's (`tour`, `tour-2`, ... in `~/.novadeck`),
+   * with its marker or not: one the person kept (`keepTourFolder`) holds the tour's own runs
+   * too, which Novadeck's agents made, not the person's.
+   */
+  inToursPlace(path: string): boolean {
+    return (
+      folderOf(path, this.host.home ?? homedir(), this.host.platform ?? process.platform) !==
+      undefined
+    )
   }
 
   // Whether `path` is in the tour's folder: one of its names, with its marker still there.

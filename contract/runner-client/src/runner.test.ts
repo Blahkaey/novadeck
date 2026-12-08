@@ -1,4 +1,4 @@
-import { maxVoicePartLength } from "@novadeck/protocol"
+import { maxUploadPartLength, maxVoicePartLength, uploadPartsAtSince } from "@novadeck/protocol"
 import { WireError } from "@novadeck/wire"
 import { ORPCError } from "@orpc/server"
 import { describe as context, describe, expect, it, onTestFinished, vi } from "vitest"
@@ -719,9 +719,125 @@ describe("the person's Send or Stop over a question", () => {
   })
 })
 
+describe("the person's preferences", () => {
+  it("sends when the person made a change, or that it is carried, only where given", async () => {
+    const seen: unknown[] = []
+    const { runner } = await fakeRunner({
+      preferences: {
+        set: api.preferences.set.handler(({ input }) => {
+          seen.push(input)
+          return { revision: seen.length }
+        }),
+      },
+    })
+    await runner.preferences.set("appearance", '"dusk"', "w", { at: 20, carried: true })
+    await runner.preferences.set("appearance", '"noon"', "w")
+    expect(seen).toEqual([
+      { key: "appearance", value: '"dusk"', writer: "w", at: 20, carried: true },
+      { key: "appearance", value: '"noon"', writer: "w" },
+    ])
+  })
+})
+
 describe("supports", () => {
   it("answers for a procedure by its path", async () => {
     const { runner } = await fakeRunner({})
     expect(runner.supports("projects.list")).toBe(true)
+  })
+})
+
+describe("identity", () => {
+  it("is who the runner last reached said it is, and undefined from one that doesn't say", async () => {
+    const vps = { id: "6f1c2b9e-3d4a-4b5c-8d6e-7f8091a2b3c4", name: "vps" }
+    const laptop = { id: "0b7d4e1a-9c2f-4e3b-a5d6-c7e8f9012345", name: "laptop" }
+    let server: typeof vps | undefined = vps
+    const { runner, drop } = await fakeRunner({}, { server: () => server })
+    expect(runner.identity).toEqual(vps)
+    // Cuts the link, then waits for the client to be connected again, past the drop.
+    const reconnected = async () => {
+      drop()
+      let dropped = false
+      for await (const status of runner.watch()) {
+        if (status.state === "reconnecting") dropped = true
+        else if (dropped && status.state === "connected") break
+      }
+    }
+    // Another runner in its place, as one on a port another took over.
+    server = laptop
+    await reconnected()
+    expect(runner.identity).toEqual(laptop)
+    // One from before revision 30.
+    server = undefined
+    await reconnected()
+    expect(runner.identity).toBeUndefined()
+  })
+})
+
+describe("uploads", () => {
+  // A runner that keeps each part's place and how many were on their way at once, answering
+  // each a moment after it came.
+  const receiver = async (revision?: number) => {
+    const parts: { at: number | undefined; bytes: number }[] = []
+    let open = 0
+    let most = 0
+    const { runner } = await fakeRunner(
+      {
+        terminals: {
+          upload: api.terminals.upload.handler(async ({ input }) => {
+            open += 1
+            most = Math.max(most, open)
+            await new Promise((resolve) => setTimeout(resolve, 5))
+            open -= 1
+            if (input.path === undefined) return { path: "/uploads/a/file.bin" }
+            parts.push({ at: input.at, bytes: atob(input.data).length })
+            return { path: input.path }
+          }),
+        },
+      },
+      revision === undefined ? {} : { revision },
+    )
+    return { runner, parts, most: () => most }
+  }
+  const terminalId = "4f6b2a3e-9c1d-4e8f-a2b5-6c7d8e9f0a1b"
+  const partBytes = (maxUploadPartLength / 4) * 3
+  const file = new Uint8Array(partBytes * 9 + 10)
+
+  it("sends later parts several at once, each saying where it goes", async () => {
+    const { runner, parts, most } = await receiver()
+    await expect(
+      runner.terminals.upload(terminalId, { name: "file.bin", data: file }),
+    ).resolves.toBe("/uploads/a/file.bin")
+    expect(most()).toBe(4)
+    expect(parts.map((part) => part.at).toSorted((a, b) => a! - b!)).toEqual(
+      Array.from({ length: 9 }, (_, index) => (index + 1) * partBytes),
+    )
+    expect(parts.reduce((sum, part) => sum + part.bytes, 0)).toBe(file.length - partBytes)
+  })
+
+  it("sends them one at a time, in order, to a runner that adds parts as they come", async () => {
+    const { runner, parts, most } = await receiver(uploadPartsAtSince - 1)
+    await runner.terminals.upload(terminalId, { name: "file.bin", data: file })
+    expect(most()).toBe(1)
+    expect(parts.map((part) => part.at)).toEqual(Array.from({ length: 9 }, () => undefined))
+  })
+
+  it("stops sending once a part is refused", async () => {
+    let calls = 0
+    const { runner } = await fakeRunner({
+      terminals: {
+        upload: api.terminals.upload.handler(async ({ input }) => {
+          calls += 1
+          if (input.path === undefined) return { path: "/uploads/a/file.bin" }
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          throw new ORPCError("NOT_FOUND", { message: "Gone." })
+        }),
+      },
+    })
+    await expect(
+      runner.terminals.upload(terminalId, { name: "file.bin", data: file }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    // The first part, then the four on their way when the first refusal came.
+    expect(calls).toBe(5)
   })
 })

@@ -11,9 +11,11 @@ import {
   type MessageParty,
   type MessageRecipient,
   type MessageState,
+  type newer,
 } from "@novadeck/protocol"
 import { tourBriefs, type Brief } from "@novadeck/tour-runner/notices"
 
+import type { Waits } from "./delivery.js"
 import { noticeText } from "./notice-format.js"
 
 /**
@@ -33,6 +35,13 @@ type Sender =
       readonly handle: string
       readonly agent: AgentName | null
       readonly sessionId: string | null
+      /**
+       * Its project's word, as an address names it (`moth@api`), where its recipient is in
+       * another project; absent where both are in one.
+       */
+      readonly project?: string
+      /** The linked runner its terminal runs on, by id; absent for this runner's own. */
+      readonly runner?: string
     }
   | { readonly kind: "person" }
   | { readonly kind: "novadeck" }
@@ -51,7 +60,13 @@ export const senderTerminal = (from: Sender): string | undefined =>
  */
 export const senderParty = (from: Sender): MessageParty =>
   from.kind === "agent"
-    ? { kind: "agent", terminalId: from.terminalId, handle: from.handle, agent: from.agent }
+    ? {
+        kind: "agent",
+        terminalId: from.terminalId,
+        handle: from.handle,
+        agent: from.agent,
+        ...(from.project !== undefined && { project: from.project }),
+      }
     : { kind: "person" }
 
 /** A message's recipient as the wire names it. */
@@ -60,7 +75,15 @@ export const addresseeParty = (to: Addressee): MessageRecipient => ({
   terminalId: to.terminalId,
   handle: to.handle,
   agent: to.agent,
+  ...(to.project !== undefined && { project: to.project }),
 })
+
+/**
+ * A terminal as an agent in another project writes it, `moth@api`, given its project's word;
+ * its bare handle within one project.
+ */
+export const address = (handle: string, project: string | undefined): string =>
+  project === undefined ? handle : `${handle}@${project}`
 
 /** Whether a message is one of Novadeck's own automatic notices (`Messaging.notice`), no peer's. */
 export const isNotice = (message: Pick<Message, "from">): boolean =>
@@ -84,9 +107,47 @@ export const briefOf = (message: Pick<Message, "from" | "text">): Brief | undefi
 type Addressee = {
   readonly terminalId: string
   readonly handle: string
-  readonly agent: AgentName
+  /**
+   * The agent it is for. Only one on a linked runner may be a harness this build doesn't know,
+   * `newer`, as that runner's roster said: nothing here delivers it.
+   */
+  readonly agent: AgentName | typeof newer
   readonly sessionId: string | null
+  /** Its project's word, as its sender addressed it, where that is another project. */
+  readonly project?: string
+  /** The linked runner its terminal runs on, by id; absent for this runner's own. */
+  readonly runner?: string
 }
+
+/**
+ * Where a message stands: as the contract says (`MessageState`), or `remote`, a message for a
+ * terminal on a linked runner, all its life, which that runner delivers (see `Handed`).
+ */
+export type StoredState = MessageState | "remote"
+
+/**
+ * A message handed to a linked runner (state `remote`): when that runner accepted it, by this
+ * runner's clock, null until it has; where it stands there, as it said, and why it won't arrive
+ * once gone.
+ */
+export type Handed = {
+  readonly acceptedAt: number | null
+  readonly state: MessageState | null
+  readonly gone: string | null
+  /** Why it is held there, as that runner last said, while this runner runs; not kept. */
+  readonly held?: "paused" | "release"
+  /**
+   * Why its idle recipient there can't be rung, and since when by this runner's clock, as that
+   * runner last said, while this runner runs; not kept.
+   */
+  readonly waits?: { readonly why: Waits | "other"; readonly since: number }
+}
+
+/** Whether a message is one for a terminal on a linked runner, which that runner delivers. */
+export const isHanded = (
+  message: Pick<Message, "state" | "handed">,
+): message is Message & { readonly handed: Handed } =>
+  message.state === "remote" && message.handed !== undefined
 
 /**
  * A message between two terminals' agents. `notified` once its sender was told it is
@@ -94,6 +155,7 @@ type Addressee = {
  */
 export type Message = {
   readonly id: string
+  /** Its sender's project: an agent's, or, for the person's and Novadeck's, its recipient's. */
   readonly projectId: string
   readonly thread: string
   /** Its place in its thread, from 1. */
@@ -104,7 +166,9 @@ export type Message = {
   readonly text: string
   /** When it was sent, in epoch milliseconds. */
   readonly sentAt: number
-  readonly state: MessageState
+  readonly state: StoredState
+  /** Where it stands on the linked runner it was handed to, for one in state `remote`. */
+  readonly handed?: Handed
   readonly deliveredAt: number | null
   readonly notified: boolean
   /** Whether the person stopped its thread before it was delivered, which made it gone. */
@@ -153,9 +217,10 @@ export type Message = {
  */
 export type Thread = {
   readonly id: string
-  readonly projectId: string
   /** Its two terminals, in the order its first message went. */
   readonly between: readonly [string, string]
+  /** Their projects, in the same order: one project twice, or two. */
+  readonly projects: readonly [string, string]
   readonly hops: number
   readonly heldFrom: number | null
   readonly heldFor: "loop" | null
@@ -167,6 +232,21 @@ export type Thread = {
    * of this and `lastAt`.
    */
   readonly stoppedAt: number | null
+  /** Where its other terminal is on a linked runner; absent for a thread within this one. */
+  readonly link?: ThreadLink
+}
+
+/**
+ * A thread with a terminal on a linked runner: the id both runners know it by, that runner, the
+ * far end's project and its word as that runner said, and the person's release and stop of it
+ * here yet to reach that runner, in order. Its `projects` are then both this runner's own.
+ */
+export type ThreadLink = {
+  readonly thread: string
+  readonly runner: string
+  readonly project: string
+  readonly word: string
+  readonly pending: readonly ("release" | "stop")[]
 }
 
 /** The most a message's text may hold, in UTF-8 bytes. */
@@ -350,6 +430,9 @@ export const agentLabelOf = (agent: AgentName, nova?: boolean): string =>
 /** Text as it goes inside the delivery wrapper: never able to close or forge an element. */
 export const escapeText = (text: string): string =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+
+/** A value as it goes inside one of the wrapper's attributes: never able to end it. */
+const escapeAttribute = (value: string): string => escapeText(value).replaceAll('"', "&quot;")
 
 /**
  * The messages one delivery carries, oldest first: as many as `fits` takes together, and
@@ -735,8 +818,13 @@ export const wrap = (
       const attribute = leads[index] ? ` lead="${mark}"` : ""
       const closed = fromClosed(messages[index]!) ? ` closed="${closedSender}"` : ""
       // The person and Novadeck are named as agents see them.
-      const name = from.kind === "agent" ? from.handle : from.kind === "person" ? "you" : "novadeck"
-      return `<message id="${id}" from="${name}"${agent}${attribute}${closed} thread="${thread}" sent="${clock(sentAt)}">${escapeText(text)}</message>`
+      const name =
+        from.kind === "agent"
+          ? address(from.handle, from.project)
+          : from.kind === "person"
+            ? "you"
+            : "novadeck"
+      return `<message id="${id}" from="${escapeAttribute(name)}"${agent}${attribute}${closed} thread="${thread}" sent="${clock(sentAt)}">${escapeText(text)}</message>`
     }),
     "</novadeck-messages>",
   ].join("\n")

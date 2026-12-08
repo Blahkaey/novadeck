@@ -27,6 +27,11 @@ export type RequestFacts = {
    */
   readonly cwd: string | null
   /**
+   * The home folder of the environment the terminal's programs start from, where known, so an
+   * adapter can resolve a path its harness draws under it with `~` (opencode's `~/notes.txt`).
+   */
+  readonly home?: string
+  /**
    * The parts of a request asked in parts that are answered already, by index, as Codex's
    * async questions are one by one: what remains is what its dialog still asks.
    */
@@ -107,7 +112,7 @@ export type DialogRead = {
 }
 
 /** A request the screen alone tells, as a prompt that fires no hook. */
-export type ScreenRequest = Omit<RequestFacts, "cwd"> & {
+export type ScreenRequest = Omit<RequestFacts, "cwd" | "home"> & {
   /** What it asks about, shortly, as the request's `subject`. */
   readonly subject: string | null
 }
@@ -137,8 +142,10 @@ export type DialogAdapter = {
    * (Claude Code's fullscreen view scrolled up, which leaves only a pill; Codex's `/diff`
    * pager, which says nothing, closed with `q`); undefined when the screen holds none out of
    * view. A screen that may hold one is judged strictly, for the keys are typed into the
-   * person's composer anywhere else. The runner presses them only for a terminal no client
-   * has in sight, so a person reading it is never moved. Absent for Antigravity, which draws
+   * person's composer anywhere else. The runner presses them by itself only for a terminal no
+   * client has in sight, so a person reading it is never moved, and for an answer given from
+   * outside the terminal to a dialog such a view came over after it read, before the tracker
+   * showed it raw. Absent for Antigravity, which draws
    * its dialogs over its own views (`/help`, `/skills`). `cursor` is where the terminal's
    * cursor is, which tells which pane has the focus where a TUI shows two (Codex's `/side`
    * sidebar, whose focus holds the root's dialog out of view).
@@ -153,6 +160,13 @@ export type DialogAdapter = {
    * request.
    */
   readonly revealToggles?: readonly string[]
+  /**
+   * `rows` with what the harness keeps animating while a dialog waits blanked, for telling a
+   * screen that holds still: a spinner that turns on the tool's row above the dialog
+   * (opencode's), which would otherwise never let it read as still. Absent where nothing
+   * turns while a dialog waits.
+   */
+  readonly steady?: (rows: readonly string[]) => readonly string[]
 }
 
 /**

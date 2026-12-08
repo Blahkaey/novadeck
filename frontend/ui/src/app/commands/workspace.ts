@@ -3,6 +3,7 @@ import { descendantsOf } from "@novadeck/core/derivations"
 import type { ProjectWindowTarget } from "@novadeck/core/desktop/project-windows"
 import type { AgentName } from "@novadeck/core/harnesses"
 import type { ClosedTerminal } from "@novadeck/core/history"
+import { defaultMachine } from "@novadeck/core/machines"
 import type { RemovedElsewhere, TerminalRequest } from "@novadeck/core/port"
 import { hasTile, isPanel, isWindow, tileOf } from "@novadeck/core/roster"
 import { activeProject, activeSession, type WorkspaceAction } from "@novadeck/core/state"
@@ -33,11 +34,14 @@ import {
   sameTarget,
   stateAt,
   windowedDestination,
+  shownView,
+  shownViews,
 } from "../selectors"
 import {
   answerChatOffer,
   chatViewOn,
   holdChatOffer,
+  machinesShownIn,
   notePortableCardShown,
   withFeatureFlag,
   type UiState,
@@ -62,13 +66,20 @@ import { createShellCommands, shellEdits, type ShellCommands } from "./shell"
 // `title` and `command` open the terminal named so, running the command at its first prompt,
 // as an installer is (see `preferences/installs.ts`). `directory` opens it there instead of in the
 // project's folder, and `quiet` adds it to the session without selecting it or moving the view,
-// for a terminal something else follows (the Files card's dependency install).
+// for a terminal something else follows (the Files card's dependency install). `machine` opens it on
+// another machine the backend lists, or here (null), which a project living on another machine
+// refuses: it has no folder here. Left out, a plain shell, as "+ Terminal" and
+// its shortcut open, goes beside the selected terminal, on its machine while that can be reached
+// (machines.ts); one opened to run a command or in a folder opens in its project's runner: here
+// for a project on this computer, as an installer's or a sign-in's is, and on the project's machine,
+// where its folder is, for the Files card's in a project on another.
 type AddTerminalOptions = {
   fromKeyboard?: boolean
   title?: string
   command?: string
   directory?: string
   quiet?: boolean
+  machine?: string | null
 }
 
 // Workspace operations shared by the pointer UI and keyboard shortcuts. Each reads the
@@ -100,8 +111,13 @@ export type WorkspaceCommands = ShellCommands &
     // Goes where another window sent this one: the project, and its terminal when it names one,
     // as they are now, with no hand-off back, which only the person's own action makes.
     readonly showProjectHere: (target: ProjectWindowTarget) => Promise<void>
-    // Asks the backend for a folder and opens it as a new project; no-op without one.
-    readonly openFolder: () => Promise<void>
+    // Asks the backend for a folder and opens it as a new project; no-op without one. With
+    // `on`, opens the folder the person typed on another machine followed, as a project there;
+    // rejects where that machine can't be reached now.
+    readonly openFolder: (on?: {
+      readonly machine: string
+      readonly directory: string
+    }) => Promise<void>
     // Removes a project and closes its terminals; the last project stays.
     readonly removeProject: (id: string) => void
     // Opens a folder as a new project by that name, on screen, in place of the projects of
@@ -218,6 +234,7 @@ const sessionsOf = (project: WorkspaceProject): WorkspaceTarget[] =>
 
 export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands => {
   const { workspace, ui, chat, navigation, newTerminal, pickDirectory, crashLoop, effects } = ctx
+  const { machines } = ctx
   const { history } = ctx
   const { murmur } = ctx
   const { go, navigateWorkspace } = navigation
@@ -251,6 +268,9 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
     if (before && !after) resetAnswering(chat)
   }
 
+  // The view the session on screen shows: a phone's layout shows Focus alone.
+  const viewShown = (snapshot: Workspace): ViewMode =>
+    shownView(currentState(snapshot).view, effects.desktop())
   const setSelected = (terminal: string): void => go({ terminal })
   const select = (id: string, fit = false): void => {
     setSelected(id)
@@ -283,7 +303,8 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
 
   const closeNow = (terminalId: string): void => {
     const snapshot = workspace.getSnapshot()
-    const { view, selected } = currentState(snapshot)
+    const { selected } = currentState(snapshot)
+    const view = viewShown(snapshot)
     const active = rename.activeRename()
     if (active?.id === terminalId) rename.finishRename(active, false)
     // Closing a window closes what it shows; a terminal takes what its bar holds with it.
@@ -544,11 +565,15 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
           : [session?.name, activeSession(after)]
       // The last one stays: nothing moved.
       if (!now || now.id === (shown.type === "project/gone" ? project?.id : session?.id)) return
+      const on = shown.type === "project/gone" ? shown.on : undefined
       ui.update((state) => ({
         ...state,
         told: {
           id: effects.newId(),
-          said: `“${gone}” was removed elsewhere.`,
+          said:
+            on === undefined
+              ? `“${gone}” was removed elsewhere.`
+              : `“${gone}” is on ${on}, which this app doesn't reach now.`,
           subject: `Showing “${now.name}”.`,
         },
       }))
@@ -579,19 +604,34 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
     },
     switchProject,
     showProjectHere,
-    openFolder: async () => {
+    openFolder: async (on) => {
       // A picker that fails leaves the workspace as it was; it has nothing to show.
-      const directory = await pickDirectory?.().catch((error: unknown) => {
-        console.error("Could not open the folder picker", error)
-        return null
-      })
+      const directory =
+        on?.directory ??
+        (await pickDirectory?.().catch((error: unknown) => {
+          console.error("Could not open the folder picker", error)
+          return null
+        }))
       if (!directory) return
-      // A folder already open as a project opens that project again.
+      const placing = machines?.placing
+      // A folder already open as a project, on the same machine, opens that project again.
       const existing = workspace
         .getSnapshot()
-        .projects.find((project) => project.directory === directory)
+        .projects.find(
+          (project) =>
+            project.directory === directory && placing?.projectOf(project.id) === on?.machine,
+        )
       if (existing) return switchProject(existing)
       const project = folderProject(directory, effects.newId())
+      if (on) {
+        // Made on that machine first: a folder it doesn't have is refused before it is listed.
+        if (!placing)
+          throw new Error("Novadeck can't reach that machine now. Try again once it can.")
+        await placing.place(project, on.machine)
+        // Its runner may have told of it already.
+        const told = workspace.getSnapshot().projects.find(({ id }) => id === project.id)
+        if (told) return switchProject(told)
+      }
       const initialSession = newWorkspaceSession(currentState(workspace.getSnapshot()), {
         id: effects.newId(),
         now: effects.now(),
@@ -681,7 +721,8 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
     },
     changeView: (next) => {
       const { enabledViews } = preferences()
-      if (!enabledViews.includes(next)) return
+      // A phone's layout shows Focus alone, and leaves the chosen view for when there's room.
+      if (!effects.desktop() || !enabledViews.includes(next)) return
       navigateWorkspace([
         {
           type: "view/change",
@@ -698,7 +739,7 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
       const snapshot = workspace.getSnapshot()
       const destination = windowedDestination(
         currentState(snapshot).windowedView,
-        preferences().enabledViews,
+        shownViews(preferences().enabledViews, effects.desktop()),
       )
       if (!destination) return
       const target = currentTarget(snapshot)
@@ -711,7 +752,7 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
         set("sidebar", false)
       }),
     openSearchResult: (id) => {
-      const { view } = currentState(workspace.getSnapshot())
+      const view = viewShown(workspace.getSnapshot())
       go({ terminal: id, dialog: null })
       pulse(view === "canvas" ? "fit" : "center")
       set("sidebar", false)
@@ -721,21 +762,40 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
       if (!hasTile(currentState(workspace.getSnapshot()).roster, id)) return
       const mode = recent.visibleSwitcher()?.mode
       recent.setSwitcher(null)
-      if (mode === "click")
-        shell.setKeyboardFocus({ id, view: currentState(workspace.getSnapshot()).view })
+      if (mode === "click") shell.setKeyboardFocus({ id, view: viewShown(workspace.getSnapshot()) })
       select(id)
     },
-    add: ({ fromKeyboard = false, title, command, directory, quiet = false } = {}) => {
+    add: ({ fromKeyboard = false, title, command, directory, quiet = false, machine } = {}) => {
       recent.setSwitcher(null)
       const snapshot = workspace.getSnapshot()
       const project = activeProject(snapshot)!
-      const { view } = currentState(snapshot)
+      const { roster, selected } = currentState(snapshot)
+      const view = viewShown(snapshot)
       const target = currentTarget(snapshot)
+      const plain = title === undefined && command === undefined && directory === undefined
+      // Here, picked, is never the project's machine in its stead: a terminal that names none
+      // opens in its project's runner, which for a project on another machine is that machine's.
+      // Such a project has no folder here, so none opens.
+      // This computer's own id, named, is here too.
+      const here = machine === null || (machine !== undefined && machine === machines?.here)
+      if (here && machines?.placing?.projectOf(project.id) !== undefined)
+        throw new Error(`${project.name} has no folder on this computer`)
+      // Where the person sees no machines, a terminal opens here unless one is named.
+      const on =
+        machine === undefined && machines && plain && machinesShownIn(ui.getSnapshot())
+          ? defaultMachine(
+              machines.list.getSnapshot(),
+              roster.terminals.find((each) => each.id === selected)?.machine,
+            )
+          : here
+            ? undefined
+            : machine
       const terminal = newTerminal({
         target,
         directory: directory ?? project.directory,
         ...(title !== undefined && { title }),
         ...(command !== undefined && { launch: { command } }),
+        ...(on !== undefined && { machine: on }),
       })
       if (quiet) {
         workspace.transact([{ type: "terminal/add", target, terminal, select: false }])
@@ -770,6 +830,9 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
       const opener = roster.terminals.some((each) => each.id === request.from)
         ? request.from
         : undefined
+      // On the asking terminal's machine, where its directory is, whether or not the person sees
+      // machines: anywhere else its directory may not exist.
+      const machine = roster.terminals.find((each) => each.id === request.from)?.machine
       // Opened by the asking terminal, as its backend will say, so it lists under it at once,
       // after any it opened just before.
       const terminal = {
@@ -777,6 +840,7 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
           target,
           directory: request.directory,
           launch: request.command === undefined ? {} : { command: request.command },
+          ...(machine !== undefined && { machine }),
         }),
         ...(opener !== undefined && { openedBy: opener }),
       }
@@ -824,7 +888,7 @@ export const createWorkspaceCommands = (ctx: CommandContext): WorkspaceCommands 
       if (restoring.has(row.id)) return
       recent.setSwitcher(null)
       const snapshot = workspace.getSnapshot()
-      const { view } = currentState(snapshot)
+      const view = viewShown(snapshot)
       const target = currentTarget(snapshot)
       // The backend names and starts it from the row; until it says more the terminal shows
       // the row's folder. No `title`: that would make the row's name the person's own.

@@ -1,3 +1,5 @@
+import type { AgentConnection } from "@novadeck/core/port"
+import { createStore } from "@novadeck/core/store"
 import { nextFrame, render, type Rendered } from "@novadeck/test-kit/render"
 import { act, createElement, type ComponentProps } from "react"
 import { afterEach, vi } from "vitest"
@@ -121,11 +123,11 @@ describe("the Agents tab", () => {
     })
 
     expect(panel()?.querySelectorAll('ul[aria-label="Agents"] [role=switch]')).toHaveLength(3)
-    expect(panel()?.textContent).toContain("Stop idle agents after")
+    expect(panel()?.textContent).toContain("Stop idle agents")
     const notifications = document.querySelector(
       '[role="tabpanel"][aria-labelledby$="notifications"]',
     )
-    expect(notifications?.textContent).not.toContain("Stop idle agents after")
+    expect(notifications?.textContent).not.toContain("Stop idle agents")
     expect(notifications?.querySelector('ul[aria-label="Agents"]')).toBeNull()
   })
 
@@ -137,34 +139,21 @@ describe("the Agents tab", () => {
   })
 
   it("is there for the idle wait alone", async () => {
-    await show({ tab: "agents", hibernation: { minutes: null, onChange: () => {} } })
+    await show({ tab: "agents", hibernation: { minutes: 60, onChange: () => {} } })
 
     expect(selected()).toBe("Agents")
     expect(panel()?.textContent).toContain("Stop idle agents")
   })
 
-  it("stops idle agents with a switch, its wait beside it only while on", async () => {
-    const changes: (number | null)[] = []
-    const idleSwitch = (): HTMLElement | null =>
-      document.querySelector('[role="switch"][aria-labelledby="idle-agents-label"]')
-    await show({
-      tab: "agents",
-      hibernation: { minutes: 30, onChange: (minutes) => changes.push(minutes) },
-    })
-    expect(idleSwitch()?.getAttribute("aria-checked")).toBe("true")
-    expect(panel()?.querySelector('[role="combobox"]')).not.toBeNull()
-    idleSwitch()?.click()
-    mounted.splice(0).forEach((page) => page.unmount())
-
-    await show({
-      tab: "agents",
-      hibernation: { minutes: null, onChange: (minutes) => changes.push(minutes) },
-    })
-    expect(idleSwitch()?.getAttribute("aria-checked")).toBe("false")
-    expect(panel()?.querySelector('[role="combobox"]')).toBeNull()
-    idleSwitch()?.click()
-    // Off, then on again with an hour, the wait it starts with.
-    expect(changes).toEqual([null, 60])
+  it("always stops idle agents, with only their wait to choose", async () => {
+    await show({ tab: "agents", hibernation: { minutes: 30, onChange: () => {} } })
+    expect(panel()?.querySelector('[role="switch"]')).toBeNull()
+    const wait = panel()?.querySelector('[role="combobox"]')
+    expect(wait?.textContent).toContain("30 minutes")
+    // The row's words are what the choice is described by.
+    expect(document.getElementById(wait?.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "An agent with nothing to do stops after this long. A message wakes it.",
+    )
   })
 
   const worktreesSwitch = (): HTMLElement | null =>
@@ -210,7 +199,7 @@ describe("the Agents tab", () => {
   it("says the Files card has the command to run, not an Update button", async () => {
     await show({ tab: "agents", keepMain: { enabled: true, onChange: () => {} } })
     const text = keepMainSwitch()?.closest("[role=tabpanel]")?.textContent ?? ""
-    expect(text).toContain("with the command to run it")
+    expect(text).toContain("with the command that moves it")
     expect(text).not.toContain("Update button")
   })
 
@@ -261,8 +250,6 @@ describe("the Agents work as choice", () => {
   it("offers Solo, Herd and Swarm on the Agents tab, with Herd chosen", async () => {
     await show({
       tab: "agents",
-      experimental: experimental(true),
-      agentModes: { enabled: true, onChange: () => {} },
       agentMode: { mode: "herd", onChange: () => {} },
     })
 
@@ -273,6 +260,8 @@ describe("the Agents work as choice", () => {
       "Herd",
       "Swarm",
     ])
+    // No Experimental mark: every mode is offered on stable.
+    expect(panel()?.querySelector(".settings-badge")).toBeNull()
     expect(radio("Herd")?.checked).toBe(true)
     expect(radio("Solo")?.checked).toBe(false)
     expect(radio("Swarm")?.checked).toBe(false)
@@ -281,36 +270,34 @@ describe("the Agents work as choice", () => {
   it("says only what the picked mode does, beside its map", async () => {
     await show({
       tab: "agents",
-      experimental: experimental(true),
-      agentModes: { enabled: true, onChange: () => {} },
       agentMode: { mode: "herd", onChange: () => {} },
     })
 
     expect(panel()?.textContent).toContain("Best when you run several agents side by side.")
     expect(panel()?.textContent).not.toContain("steer each yourself")
-    expect(panel()?.textContent).not.toContain("more of your usage")
+    expect(panel()?.textContent).not.toContain("closes itself")
     expect(map()?.getAttribute("data-mode")).toBe("herd")
     expect(map()?.getAttribute("aria-label")).toContain("@owl tells @fern it holds port 5173")
   })
 
-  it("says Swarm's cost with Swarm", async () => {
+  it("says what agents do in Swarm with Swarm", async () => {
     await show({
       tab: "agents",
-      experimental: experimental(true),
-      agentModes: { enabled: true, onChange: () => {} },
       agentMode: { mode: "swarm", onChange: () => {} },
     })
 
-    expect(panel()?.textContent).toContain("Agents open, lead and close agents without asking.")
-    expect(panel()?.textContent).toContain("More agents running, and more of your usage.")
+    expect(panel()?.textContent).toContain(
+      "Agents open agents for parts of a task on their own, and lead, release and close them without asking.",
+    )
+    expect(panel()?.textContent).toContain(
+      "An agent opened by another agent closes itself when it's done.",
+    )
     expect(map()?.getAttribute("data-mode")).toBe("swarm")
   })
 
   it("says Solo keeps overlaps with you", async () => {
     await show({
       tab: "agents",
-      experimental: experimental(true),
-      agentModes: { enabled: true, onChange: () => {} },
       agentMode: { mode: "solo", onChange: () => {} },
     })
 
@@ -323,8 +310,6 @@ describe("the Agents work as choice", () => {
     const changes: string[] = []
     await show({
       tab: "agents",
-      experimental: experimental(true),
-      agentModes: { enabled: true, onChange: () => {} },
       agentMode: { mode: "herd", onChange: (mode) => changes.push(mode) },
     })
 
@@ -334,116 +319,52 @@ describe("the Agents work as choice", () => {
     act(() => segment("Swarm")!.click())
     await eventually(() => expect(changes).toEqual(["solo", "swarm"]))
   })
-
-  it("hides the choice while the Agent modes switch is off, or the Experimental tab is not there", async () => {
-    await show({
-      tab: "agents",
-      experimental: experimental(true),
-      agentModes: { enabled: false, onChange: () => {} },
-      agentMode: { mode: "solo", onChange: () => {} },
-    })
-    expect(radio("Solo")).toBeNull()
-    expect(document.body.textContent).not.toContain("Agents work as")
-    mounted.splice(0).forEach((page) => page.unmount())
-
-    await show({
-      tab: "agents",
-      agentModes: { enabled: true, onChange: () => {} },
-      agentMode: { mode: "solo", onChange: () => {} },
-    })
-    expect(radio("Solo")).toBeNull()
-  })
-
-  const modesSwitch = (): HTMLElement | null =>
-    document.querySelector('[role="switch"][aria-labelledby="agent-modes-label"]')
-
-  it("holds the Agent modes switch in the Experimental tab, which writes the backend's setting", async () => {
-    const changes: boolean[] = []
-    await show({
-      tab: "experimental",
-      experimental: experimental(true),
-      agentModes: { enabled: false, onChange: (enabled) => changes.push(enabled) },
-    })
-    expect(modesSwitch()?.getAttribute("aria-checked")).toBe("false")
-    modesSwitch()?.click()
-    expect(changes).toEqual([true])
-    expect(document.getElementById("agent-modes-description")?.textContent).toContain("Solo")
-  })
-
-  it("says the Agent modes are not available where the backend has none", async () => {
-    await show({ tab: "experimental", experimental: experimental(true) })
-    expect(modesSwitch()?.getAttribute("aria-checked")).toBe("false")
-    expect(document.getElementById("agent-modes-description")?.textContent).toBe(
-      "Not available here.",
-    )
-  })
 })
 
-describe("the Nova row", () => {
-  const novaSwitch = (): HTMLElement | null =>
-    document.querySelector('[role="switch"][aria-labelledby="nova-label"]')
-  const note = (): HTMLElement | null => document.querySelector('[data-experimental-note="nova"]')
+describe("the Help menu row", () => {
+  const helpSwitch = (): HTMLElement | null =>
+    document.querySelector('[role="switch"][aria-labelledby="tour-help-label"]')
 
-  it("isn't there where the runner has no such switch, as one from before revision 16", async () => {
-    await show({ tab: "experimental", experimental: experimental(true) })
-    expect(document.getElementById("nova-label")).toBeNull()
+  it("isn't there where the runner has no such switch, as one from before revision 33", async () => {
+    await show({ tab: "experimental", experimental: experimental(true), tour: true })
+    expect(document.getElementById("tour-help-label")).toBeNull()
   })
 
-  it("writes the backend's setting, and says what it costs", async () => {
+  it("isn't there where the backend has no tour to offer", async () => {
+    await show({
+      tab: "experimental",
+      experimental: experimental(true),
+      tourHelp: { enabled: false, onChange: () => {} },
+    })
+    expect(document.getElementById("tour-help-label")).toBeNull()
+  })
+
+  it("writes the backend's setting, and says what the menu offers", async () => {
     const changes: boolean[] = []
     await show({
       tab: "experimental",
       experimental: experimental(true),
-      nova: {
-        enabled: false,
-        fetch: { state: "off" },
-        onChange: (enabled) => changes.push(enabled),
-      },
+      tour: true,
+      tourHelp: { enabled: false, onChange: (enabled) => changes.push(enabled) },
     })
-    expect(document.getElementById("nova-label")?.textContent).toBe("Nova")
-    expect(document.getElementById("nova-description")?.textContent).toContain("50–60 MB")
-    expect(note()).toBeNull()
-    novaSwitch()?.click()
+    expect(document.getElementById("tour-help-label")?.textContent).toBe("Help menu")
+    expect(document.getElementById("tour-help-description")?.textContent).toContain(
+      "where you can take the tour any time",
+    )
+    expect(helpSwitch()?.getAttribute("aria-checked")).toBe("false")
+    helpSwitch()?.click()
     expect(changes).toEqual([true])
   })
 
-  it("says nothing of the tour where the backend has none", async () => {
-    const nova = { enabled: false, fetch: { state: "off" } as const, onChange: () => {} }
-    await show({ tab: "experimental", experimental: experimental(true), nova })
-    expect(document.getElementById("nova-description")?.textContent).not.toContain("tour")
-  })
-
-  it("offers the tour too, where the backend has one", async () => {
-    const nova = { enabled: false, fetch: { state: "off" } as const, onChange: () => {} }
-    await show({ tab: "experimental", experimental: experimental(true), nova, tour: true })
-    expect(document.getElementById("nova-description")?.textContent).toContain(
-      "It also adds a Help menu to the footer, with a short tour",
-    )
-    expect(document.getElementById("nova-description")?.textContent).toContain(
-      "nova doesn't start, nor the tour.",
-    )
-  })
-
-  it("says where the download stands, and offers to try a failed one again", async () => {
-    const changes: boolean[] = []
+  it("stands on About's Help section too, while Experimental is on", async () => {
     await show({
-      tab: "experimental",
+      tab: "about",
+      version: "1.0.0",
       experimental: experimental(true),
-      nova: {
-        enabled: true,
-        fetch: { state: "failed", error: "Couldn't reach github.com. Check your connection." },
-        onChange: (enabled) => changes.push(enabled),
-      },
+      tour: true,
+      tourHelp: { enabled: true, onChange: () => {} },
     })
-    expect(note()?.getAttribute("role")).toBe("alert")
-    expect(note()?.textContent).toContain("Couldn't reach github.com.")
-    // The switch is described by its note too.
-    expect(novaSwitch()?.getAttribute("aria-describedby")).toBe("nova-description nova-note")
-    const retry = [...(note()?.querySelectorAll("button") ?? [])].find(
-      (button) => button.textContent === "Try again",
-    )
-    retry?.click()
-    expect(changes).toEqual([true])
+    expect(helpSwitch()?.getAttribute("aria-checked")).toBe("true")
   })
 })
 
@@ -806,6 +727,58 @@ describe("the Terminal page", () => {
     expect(panel()?.textContent).not.toContain("View modes")
   })
 
+  const sections = (): (string | null | undefined)[] =>
+    [...(panel()?.querySelectorAll("section > header") ?? [])].map((header) =>
+      header.textContent?.trim(),
+    )
+  const shellSection = (): Element | null | undefined =>
+    panel()?.querySelector('section[aria-labelledby="preferences-shell"]')
+
+  it("holds the shell for new terminals and the transcripts under Shell, between Text and Accessibility", async () => {
+    await show({
+      tab: "terminal",
+      terminalShell: {
+        shell: "system",
+        shells: { system: "bash", offered: ["bash"] },
+        onChange: () => {},
+      },
+      transcripts: { enabled: true, available: true, onChange: () => {} },
+    })
+
+    expect(sections()).toEqual(["Text", "Shell", "Accessibility"])
+    const text = shellSection()?.textContent ?? ""
+    expect(text.indexOf("Shell for new terminals")).toBeGreaterThanOrEqual(0)
+    expect(text.indexOf("Keep recent output")).toBeGreaterThan(
+      text.indexOf("Shell for new terminals"),
+    )
+  })
+
+  it("shows Shell with either row alone, and leaves it out with neither", async () => {
+    await show({
+      tab: "terminal",
+      transcripts: { enabled: true, available: true, onChange: () => {} },
+    })
+    expect(sections()).toEqual(["Text", "Shell", "Accessibility"])
+    expect(shellSection()?.textContent).toContain("Keep recent output")
+    expect(shellSection()?.textContent).not.toContain("Shell for new terminals")
+    mounted.splice(0).forEach((page) => page.unmount())
+
+    await show({
+      tab: "terminal",
+      terminalShell: {
+        shell: "system",
+        shells: { system: "bash", offered: [] },
+        onChange: () => {},
+      },
+    })
+    expect(shellSection()?.textContent).toContain("Shell for new terminals")
+    expect(shellSection()?.textContent).not.toContain("Keep recent output")
+    mounted.splice(0).forEach((page) => page.unmount())
+
+    await show({ tab: "terminal" })
+    expect(sections()).toEqual(["Text", "Accessibility"])
+  })
+
   it("offers screen reader support as three choices where the app can tell, else a switch", async () => {
     await show({ tab: "terminal", screenReaderKnown: true })
     const choices = [...(panel()?.querySelectorAll('[role="radiogroup"] input') ?? [])]
@@ -863,7 +836,7 @@ describe("the Notifications page", () => {
 
     expect(panel()?.textContent).toContain("Ring the bell")
     expect(panel()?.textContent).toContain("Theme's bell (Felt)")
-    expect(panel()?.textContent).toContain("Hear it")
+    expect(panel()?.querySelector('[role="radiogroup"][aria-label="Volume"]')).not.toBeNull()
   })
 
   it("names the sound of the theme in effect", async () => {
@@ -961,7 +934,23 @@ describe("an agent that is not installed, in Preferences", () => {
   const install = (): HTMLButtonElement | null =>
     document.querySelector<HTMLButtonElement>("button[data-agent-install]")
 
+  const button = (name: string): HTMLButtonElement | undefined =>
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => candidate.textContent?.trim() === name,
+    )
+
   it("offers Install with its command in place of its switch", async () => {
+    await show({
+      tab: "agents",
+      agents: { list: [missing], onChange: () => {}, onInstall: () => {} },
+    })
+
+    expect(install()?.getAttribute("aria-label")).toBe("Install Claude Code")
+    expect(document.getElementById("agent-claude-note")?.textContent).toContain(command)
+    expect(document.querySelector('ul[aria-label="Agents"] [role=switch]')).toBeNull()
+  })
+
+  it("shows the command on Install, and runs it only on Run in terminal", async () => {
     const asked: [string, string][] = []
     await show({
       tab: "agents",
@@ -972,11 +961,45 @@ describe("an agent that is not installed, in Preferences", () => {
       },
     })
 
-    expect(install()?.getAttribute("aria-label")).toBe("Install Claude Code")
-    expect(document.getElementById("agent-claude-note")?.textContent).toContain(command)
-    expect(document.querySelector('ul[aria-label="Agents"] [role=switch]')).toBeNull()
-    install()?.click()
+    await act(async () => install()?.click())
+    expect(asked).toEqual([])
+    expect(document.querySelector(".settings-row-install code")?.textContent).toBe(command)
+    await act(async () => button("Run in terminal")?.click())
     expect(asked).toEqual([["claude", command]])
+  })
+
+  it("takes the command back on Cancel, running nothing", async () => {
+    let asked = 0
+    await show({
+      tab: "agents",
+      agents: { list: [missing], onChange: () => {}, onInstall: () => asked++ },
+    })
+
+    await act(async () => install()?.click())
+    await act(async () => button("Cancel")?.click())
+    expect(document.querySelector(".settings-row-install")).toBeNull()
+    expect(install()).not.toBeNull()
+    expect(asked).toBe(0)
+  })
+
+  it("lists the agents that are installed before the ones that are not", async () => {
+    await show({
+      tab: "agents",
+      agents: {
+        list: [
+          missing,
+          { agent: "codex", available: true, connected: true, busy: false },
+          { agent: "agy", available: true, connected: false, busy: false },
+        ],
+        onChange: () => {},
+        onInstall: () => {},
+      },
+    })
+
+    const names = [...document.querySelectorAll('ul[aria-label="Agents"] .settings-label')].map(
+      (label) => label.textContent,
+    )
+    expect(names).toEqual(["Codex", "Antigravity", "Claude Code"])
   })
 
   it("reads as installing, and takes no clicks, while its installer runs", async () => {
@@ -1156,7 +1179,7 @@ describe("searching Preferences", () => {
     expect(document.activeElement?.closest(".settings-row")?.textContent).toContain("Ring the bell")
   })
 
-  it("focuses a card's switch over the choice beside it", async () => {
+  it("focuses a card's choice where it has no switch, as Stop idle agents' wait", async () => {
     const props = (tab: ComponentProps<typeof Preferences>["tab"]) => ({
       open: true,
       tab,
@@ -1174,7 +1197,28 @@ describe("searching Preferences", () => {
     await act(async () => (document.querySelector(".preferences-result") as HTMLElement).click())
     await nextFrame()
 
-    expect(document.activeElement?.getAttribute("aria-labelledby")).toBe("idle-agents-label")
+    expect(document.activeElement?.getAttribute("role")).toBe("combobox")
+    expect(document.activeElement?.textContent).toContain("30 minutes")
+  })
+
+  it("focuses the text size itself, not the buttons around it", async () => {
+    const props = (tab: ComponentProps<typeof Preferences>["tab"]) => ({
+      open: true,
+      tab,
+      value: { ...readPreferences(), fontSize: 16 },
+      onChange: () => {},
+      onClose: () => {},
+      onTabChange: (next: ComponentProps<typeof Preferences>["tab"]) =>
+        page.rerender(createElement(Preferences, props(next))),
+    })
+    const page = render(createElement(Preferences, props("appearance")))
+    mounted.push(page)
+    await nextFrame()
+    await type("text size")
+    await act(async () => (document.querySelector(".preferences-result") as HTMLElement).click())
+    await nextFrame()
+
+    expect(document.activeElement?.getAttribute("role")).toBe("spinbutton")
   })
 
   it("focuses the chosen option of a set it opens, not the first", async () => {
@@ -1235,12 +1279,12 @@ describe("searching Preferences", () => {
     await eventually(() => expect(results()).toEqual([]))
   })
 
-  it("is focused by / from a slider, as from any control that doesn't type", async () => {
+  it("is focused by / from the text size, as from any control that doesn't type", async () => {
     await show({ tab: "terminal" })
-    const slider = document.querySelector<HTMLInputElement>('input[type="range"]')!
-    slider.focus()
+    const size = document.querySelector<HTMLElement>('[role="spinbutton"]')!
+    size.focus()
     await act(async () => {
-      slider.dispatchEvent(
+      size.dispatchEvent(
         new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }),
       )
     })
@@ -1343,5 +1387,154 @@ describe("an Experimental feature, while Experimental is on", () => {
     })
 
     expect(document.querySelector('[aria-labelledby$="shipping-gate-label"]')).toBeNull()
+  })
+})
+
+describe("the terminal text size's stepper", () => {
+  const sizeOf = (value: ReturnType<typeof readPreferences>[]) => value.map((each) => each.fontSize)
+  const spin = (): HTMLElement => document.querySelector<HTMLElement>('[role="spinbutton"]')!
+  const named = (name: string): HTMLButtonElement =>
+    document.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!
+
+  it("steps once for a click with no pointer behind it, as a screen reader's", async () => {
+    const saved: ReturnType<typeof readPreferences>[] = []
+    await show({ tab: "terminal", onChange: (next) => saved.push(next) })
+    await act(async () => {
+      named("Larger text").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }))
+    })
+    expect(sizeOf(saved)).toEqual([14])
+  })
+
+  it("hands focus to the size as Reset brings back 13px and goes", async () => {
+    const saved: ReturnType<typeof readPreferences>[] = []
+    const props = (fontSize: number) => ({
+      open: true,
+      tab: "terminal" as const,
+      value: { ...readPreferences(), fontSize },
+      onTabChange: () => {},
+      onClose: () => {},
+      onChange: (next: ReturnType<typeof readPreferences>) => {
+        saved.push(next)
+        page.rerender(createElement(Preferences, props(next.fontSize)))
+      },
+    })
+    const page = render(createElement(Preferences, props(18)))
+    mounted.push(page)
+    await nextFrame()
+    const reset = named("Reset text size to 13px")
+    reset.focus()
+    await act(async () => reset.click())
+
+    expect(sizeOf(saved)).toEqual([13])
+    expect(document.activeElement).toBe(spin())
+  })
+})
+
+describe("the bell's volume levels", () => {
+  const level = (name: string): HTMLElement =>
+    [...document.querySelectorAll<HTMLElement>(".segment")].find(
+      (each) => each.textContent === name,
+    )!
+
+  it("plays the chosen level again, taking its volume where one saved before stood near it", async () => {
+    const saved: number[] = []
+    const heard: number[] = []
+    await show({
+      tab: "notifications",
+      notices: true,
+      value: { ...readPreferences(), sound: true, soundVolume: 0.45 },
+      onChange: (next) => saved.push(next.soundVolume),
+      hearSound: (volume) => heard.push(volume),
+    })
+    expect(level("Normal").querySelector<HTMLInputElement>("input")?.checked).toBe(true)
+    await act(async () => level("Normal").click())
+
+    expect(saved).toEqual([0.6])
+    expect(heard).toEqual([0.6])
+  })
+})
+
+describe("the Agents tab on several machines", () => {
+  const command = "curl -fsSL https://claude.ai/install.sh | bash"
+  const vpsId = "6f0d8a1e-0c1b-4c55-9a3e-0d5f2f1f3b7a"
+  // vps's harnesses: Codex there and connected, Claude Code not installed.
+  const vpsAgents = () => {
+    const state = createStore<AgentConnection[]>([
+      { agent: "codex", available: true, connected: true, busy: false },
+      { agent: "claude", available: false, connected: false, busy: false, installer: command },
+    ])
+    const set = vi.fn<(agent: string, connected: boolean) => void>()
+    const refresh = vi.fn<() => Promise<void>>(() => Promise.resolve())
+    return {
+      state,
+      set,
+      refresh,
+      welcome: createStore(false),
+      finishWelcome: () => {},
+    }
+  }
+  const here = [{ agent: "claude" as const, available: true, connected: true, busy: false }]
+  const list = (name: string): Element | null => document.querySelector(`ul[aria-label="${name}"]`)
+
+  it("groups the agents by machine, each machine's switches its own", async () => {
+    const agents = vpsAgents()
+    await show({
+      tab: "agents",
+      agents: {
+        list: here,
+        onChange: () => {},
+        here: "laptop",
+        elsewhere: [{ id: vpsId, word: "vps", agents, installing: new Set() }],
+      },
+    })
+    expect(document.body.textContent).toContain("Agents on laptop")
+    expect(document.body.textContent).toContain("Agents on vps")
+    expect(list("Agents")?.querySelectorAll("[role=switch]")).toHaveLength(1)
+    const there = list("Agents on vps")!
+    expect(there.querySelectorAll("[role=switch]")).toHaveLength(2)
+    expect(agents.refresh).toHaveBeenCalled()
+    // No project there takes an installer's terminal, so it says how to get one.
+    expect(there.querySelector("button[data-agent-install]")).toBeNull()
+    expect(document.body.textContent).toContain("open a folder on vps first")
+    await act(async () => there.querySelector<HTMLElement>(`[role=switch]`)?.click())
+    expect(agents.set).toHaveBeenCalledWith("codex", false)
+  })
+
+  it("installs on that machine, from its own group", async () => {
+    const asked: [string, string][] = []
+    await show({
+      tab: "agents",
+      agents: {
+        list: here,
+        onChange: () => {},
+        here: "laptop",
+        elsewhere: [
+          {
+            id: vpsId,
+            word: "vps",
+            agents: vpsAgents(),
+            installing: new Set(),
+            onInstall: (agent, given) => asked.push([agent, given]),
+            failures: new Map([["codex", "The installer ended, but Codex isn't on vps."]]),
+          },
+        ],
+      },
+    })
+    expect(document.body.textContent).toContain("The installer ended, but Codex isn't on vps.")
+    const there = list("Agents on vps")!
+    await act(async () =>
+      there.querySelector<HTMLButtonElement>("button[data-agent-install]")?.click(),
+    )
+    const run = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (each) => each.textContent?.trim() === "Run in terminal",
+    )
+    await act(async () => run?.click())
+    expect(asked).toEqual([["claude", command]])
+  })
+
+  it("keeps one group, as ever, where no other machine is followed", async () => {
+    await show({ tab: "agents", agents: { list: here, onChange: () => {} } })
+    expect(document.body.textContent).toContain("Connected agents")
+    expect(document.body.textContent).not.toContain("Agents on")
   })
 })

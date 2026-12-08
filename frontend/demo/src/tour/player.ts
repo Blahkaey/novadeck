@@ -57,6 +57,10 @@ export const leftToShell = (key: TerminalKey): BackendAction[] => [
   },
 ]
 
+// What pi says of a call Nova's model service refused as the ticket's calls are used.
+export const spentError =
+  '402 {"error":{"message":"Your free Nova ticket has run out for this call.","type":"insufficient_quota"}}'
+
 // The lead's process ended, as one that exits reports.
 export const exited = (key: TerminalKey): BackendAction => ({
   type: "terminal/status",
@@ -79,10 +83,11 @@ type Player = {
 
 // Plays the tour's agent in its terminal: an optional startup screen, held until answered;
 // bound at the doorbell's ring where the harness waits for one (Antigravity), else at once;
-// working; describing itself (once nudged, where quiet); then, with the story on, asking the
-// person what game to make, running the game's server, opening its three teammates and showing
-// its page, and showing it again as their work lands (see `story.ts`); and a finished turn. Answers a function
-// that stops it.
+// working; describing itself (once nudged, where quiet); then, with the story on, running the
+// game's server and showing its page, opening its two builders, asking the person which of their
+// pitches to build, opening a playtester once their first versions are in, and showing the page
+// again as their work lands (see `story.ts`); and a finished turn. Answers a function that stops
+// it.
 export const playTourAgent = ({ key, harness, tour, turns, dispatch, terminal, stage }: Player) => {
   const plan = tour.take()
   const verbs = turns.as(harness)
@@ -225,5 +230,13 @@ export const playTourAgent = ({ key, harness, tour, turns, dispatch, terminal, s
   }
   stops.add(tour.shelled(leave))
   if (plan.shell) later(tourPhaseMs.bind * 2, leave)
+  // Its turn fails as Nova's model service refuses it, its ticket's calls used, as
+  // `&tourAgent=spent` asks: it is still there, but nothing more is played.
+  const spend = () => {
+    if (over) return
+    stop()
+    verbs.finish(key, terminal(), "failed", { error: spentError, after: 1 })
+  }
+  if (plan.spent) later(tourPhaseMs.bind * 2, spend)
   return stop
 }

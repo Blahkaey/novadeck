@@ -1,13 +1,20 @@
 import { MURMUR_NAME } from "@novadeck/core/addons/murmur"
 import type { ForgeName } from "@novadeck/core/forges"
 import type { AgentName } from "@novadeck/core/harnesses"
-import type { AgentMode, NovaFetchState } from "@novadeck/core/port"
+import type { MachineLinks, MachineListener } from "@novadeck/core/machine-links"
+import type { Machines } from "@novadeck/core/machines"
+import type { AgentMode } from "@novadeck/core/port"
+import {
+  shellChoices,
+  shellDescription,
+  type TerminalShell,
+  type TerminalShells,
+} from "@novadeck/core/shells"
 import type { NoticeSound } from "@novadeck/core/sounds"
 import { viewModes } from "@novadeck/core/state"
 import { appScales, screenReaderPreferences, type PreferencesValue } from "@novadeck/core/types"
 import { Checkbox } from "@novadeck/toolkit/Checkbox"
 import { Dialog } from "@novadeck/toolkit/Dialog"
-import { NovaIcon } from "@novadeck/toolkit/icons/NovaIcon"
 import { SegmentGroup } from "@novadeck/toolkit/SegmentGroup"
 import { Select } from "@novadeck/toolkit/Select"
 import { Switch } from "@novadeck/toolkit/Switch"
@@ -18,18 +25,19 @@ import {
   ALargeSmall,
   BellRing,
   CircleCheck,
+  CircleHelp,
   Coffee,
   FlaskConical,
+  Network,
   GitBranch,
   GitMerge,
   History,
   Info,
   Ligature,
-  Mic,
   MessagesSquare,
+  Mic,
   Monitor,
   Moon,
-  Network,
   Palette,
   PawPrint,
   Scaling,
@@ -62,25 +70,30 @@ import { themes, type ThemeEntry, type ThemeId } from "../theme/themes"
 import { agentsExplanation, type AgentSwitch } from "./agent-switches"
 import { AgentModePicker } from "./AgentModePicker"
 import { AgentSwitches } from "./AgentSwitches"
+import { BrowsersList, ThisBrowser, useThisBrowser } from "./Browsers"
 import { builtInFont, fontChoices, isBundled } from "./font-choices"
 import { forgesExplanation, type ForgeRow } from "./forge-rows"
 import { ForgeRows } from "./ForgeRows"
+import { MachineAgentSwitches, machineAgentsNote, type MachineAgents } from "./MachineAgents"
+import { LinkedMachines, MachineLinking, ReloadToFollow } from "./MachinesPage"
 import { murmurDescription } from "./murmur-addon"
 import { MurmurAddon, type MurmurAddonValue } from "./MurmurAddon"
-import { novaDescription, novaLabel, novaNote, type NovaNote } from "./nova"
 import { matchRows, rowsOf, type PreferenceRow } from "./preferences-search"
 import {
   fallbackTab,
-  fontSizeRange,
   preferencesTabs,
   settingRowClasses,
   settingsCardClasses,
   settingsStackClasses,
   versionText,
+  volumeLevelOf,
+  volumeLevels,
   type PreferencesTab,
 } from "./settings"
 import { TerminalSample } from "./SettingsSamples"
+import { SizeStepper } from "./SizeStepper"
 import { useThemeMonoFamily } from "./theme-font"
+import { ThisComputer, useListener } from "./ThisComputer"
 import { UninstallApp, type UninstallValue } from "./UninstallApp"
 import { useInstalledFonts } from "./useInstalledFonts"
 import { VoiceInput, type VoiceAddon } from "./VoiceInput"
@@ -92,7 +105,7 @@ const schemeItems = [
   { label: "Light", value: "light", icon: <Sun size={13} aria-hidden="true" /> },
   { label: "Dark", value: "dark", icon: <Moon size={13} aria-hidden="true" /> },
 ] as const
-// How long an idle agent runs before it is stopped, in minutes, while stopping is on.
+// How long an idle agent runs before it is stopped, in minutes.
 const idleChoices = [
   { label: "15 minutes", value: "15" },
   { label: "30 minutes", value: "30" },
@@ -134,12 +147,14 @@ const pageLabel = (id: string): string | undefined =>
 
 // A setting search found: its row, on its page.
 type Found = PreferenceRow<{ readonly page: string; readonly row: HTMLElement }>
-// What takes focus in a row search jumps to: its control, its switch first, as a card that shows
-// a choice beside its switch (Stop idle agents' wait) turns on and off by the switch; in a set of
-// options, the chosen one, where the arrow keys move on from it.
+// What takes focus in a row search jumps to: its control, its switch first, as a card that would
+// show a choice beside its switch turns on and off by the switch; in a set of
+// options, the chosen one, where the arrow keys move on from it; a number, its spin button, not
+// the buttons around it.
 const rowControls = '[role="switch"], [role="combobox"], [role="radio"], input, button'
 const rowControl = (row: HTMLElement): HTMLElement | null =>
   row.querySelector<HTMLElement>('[role="switch"]') ??
+  row.querySelector<HTMLElement>('[role="spinbutton"]') ??
   row.querySelector<HTMLElement>(
     'input[type="radio"]:checked, [role="radio"][aria-checked="true"]',
   ) ??
@@ -164,8 +179,6 @@ type ExperimentalToggle = {
   readonly onToggle: (on: boolean) => void
   readonly disabled: boolean
   readonly hidden?: boolean
-  readonly note?: NovaNote | undefined
-  readonly retry?: () => void
 }
 
 // The window width at which the menu turns from a column into a row above the page (the
@@ -224,19 +237,7 @@ const ExperimentalRows = ({
 }): React.JSX.Element | null => {
   if (toggles.length === 0) return null
   const rows = toggles.map(
-    ({
-      id: name,
-      icon,
-      page,
-      onPage,
-      label,
-      description,
-      checked,
-      onToggle,
-      disabled,
-      note,
-      retry,
-    }) => {
+    ({ id: name, icon, page, onPage, label, description, checked, onToggle, disabled }) => {
       // Only a switch that stands on two pages needs its ids kept apart.
       const id = onGoTo && !onPage ? name : `${scope}${name}`
       const twice = onGoTo !== undefined && onPage && shows(page)
@@ -261,26 +262,6 @@ const ExperimentalRows = ({
               >
                 {description}
               </span>
-              {note && (
-                <span
-                  className="settings-note flex flex-wrap items-center gap-x-2 gap-y-1 text-control leading-5"
-                  data-experimental-note={name}
-                  // A failure is said at once; progress as the person pauses.
-                  {...(note.error ? { "data-tone": "danger", role: "alert" } : { role: "status" })}
-                >
-                  <span id={`${id}-note`}>{note.text}</span>
-                  {note.error && (
-                    <button
-                      type="button"
-                      className="button min-h-7 px-2.5 text-control"
-                      aria-label={`Try again: ${label}`}
-                      onClick={retry}
-                    >
-                      Try again
-                    </button>
-                  )}
-                </span>
-              )}
               {onGoTo && shows(page) && (
                 <button
                   type="button"
@@ -296,7 +277,7 @@ const ExperimentalRows = ({
             checked={checked}
             onChange={onToggle}
             labelledBy={`${id}-label`}
-            describedBy={note ? `${id}-description ${id}-note` : `${id}-description`}
+            describedBy={`${id}-description`}
             disabled={disabled}
           />
         </div>
@@ -396,6 +377,54 @@ const Section = ({
     </section>
   )
 }
+
+// Preferences > Machines' first section, on a desktop app: letting other devices reach this
+// computer. Absent until read, and wherever the app can't set it (a browser, a server's page).
+const ThisComputerSection = ({
+  listener,
+}: {
+  readonly listener: MachineListener
+}): React.JSX.Element | null => {
+  const view = useListener(listener)
+  if (!view?.settable) return null
+  return (
+    <Section
+      title="This computer"
+      description="Reach your Novadeck here from a phone, a browser or another computer."
+    >
+      {/* The fields start from what is kept, again whenever it changes (in another window too). */}
+      <ThisComputer
+        key={`${view.state} ${view.settings?.url ?? ""} ${view.settings?.port ?? ""}`}
+        listener={listener}
+        view={view}
+      />
+    </Section>
+  )
+}
+
+// Preferences > Machines' browsers: the browser it is open in, where it is one, then signing in a
+// browser and every browser signed in.
+const BrowserSections = ({ machines }: { readonly machines: Machines }): React.JSX.Element => {
+  const own = useThisBrowser(machines)
+  return (
+    <>
+      {own && (
+        <Section title="This browser">
+          <ThisBrowser browser={own.browser} word={own.word} />
+        </Section>
+      )}
+      <Section
+        title="Browsers"
+        description="Use your Novadeck from a browser on any computer. It comes in through this computer or one of your servers, and shows every machine linked to it."
+      >
+        <BrowsersList machines={machines} />
+      </Section>
+    </>
+  )
+}
+
+// Starts this window again (Preferences' `reload`).
+const reloadWindow = (): void => window.location.reload()
 
 // A setting's description, under its name.
 const descriptionClasses = "settings-description text-control leading-5"
@@ -513,9 +542,6 @@ const idleChoice = (minutes: number): string => {
   return idleChoices.some((choice) => choice.value === value) ? value : ""
 }
 
-// The wait Stop idle agents turns on with: the last one set while open, else an hour.
-const defaultWait = 60
-
 export const Preferences = ({
   open,
   value,
@@ -531,14 +557,14 @@ export const Preferences = ({
   renderFilesExclude,
   transcripts,
   hibernation,
-  agentModes,
   agentMode,
   shippingGate,
-  nova,
   murmurSwitch,
+  tourHelp,
   tour = false,
   worktrees,
   keepMain,
+  terminalShell,
   forges,
   agents,
   voice,
@@ -554,6 +580,9 @@ export const Preferences = ({
   systemSounds = false,
   hearSound,
   chat = false,
+  machineLinks,
+  machines,
+  reload = reloadWindow,
 }: {
   open: boolean
   // The page to show; null for none named, which opens Agents where the backend has it, else
@@ -584,17 +613,11 @@ export const Preferences = ({
     readonly available: boolean
     readonly onChange: (enabled: boolean) => void
   }
-  // After how many idle minutes an agent is stopped, null for never; absent where the
-  // backend stops none.
+  // After how many idle minutes an agent is stopped; absent where the backend stops none.
+  // Stopping can't be turned off, only its wait changed.
   hibernation?: {
-    readonly minutes: number | null
-    readonly onChange: (minutes: number | null) => void
-  }
-  // Whether Solo and Swarm may be picked, an Experimental feature the backend keeps; absent
-  // where it has none. The picker below shows only while it is on.
-  agentModes?: {
-    readonly enabled: boolean
-    readonly onChange: (enabled: boolean) => void
+    readonly minutes: number
+    readonly onChange: (minutes: number) => void
   }
   // How agents work with each other; absent where the backend has no such setting.
   agentMode?: {
@@ -607,20 +630,19 @@ export const Preferences = ({
     readonly enabled: boolean
     readonly onChange: (enabled: boolean) => void
   }
-  // Whether Nova is on, an Experimental feature the backend keeps, and where its
-  // download stands; absent where it has none, as a runner from before it.
-  nova?: {
-    readonly enabled: boolean
-    readonly fetch: NovaFetchState
-    readonly onChange: (enabled: boolean) => void
-  }
   // Whether Murmur shows and may run, an Experimental feature the backend keeps; absent where it
   // has no Murmur or no switch for it, as a runner from before it.
   murmurSwitch?: {
     readonly enabled: boolean
     readonly onChange: (enabled: boolean) => void
   }
-  // Whether the backend has a tour, which Nova's switch offers from the footer too.
+  // Whether the footer's Help menu shows, an Experimental feature the backend keeps; absent where
+  // it has none, as a runner from before it (revision 33).
+  tourHelp?: {
+    readonly enabled: boolean
+    readonly onChange: (enabled: boolean) => void
+  }
+  // Whether the backend has a tour, which the Help menu offers from the footer.
   tour?: boolean
   // Whether agents get git worktrees, on unless the person turns it off; absent where the
   // backend has none.
@@ -633,6 +655,13 @@ export const Preferences = ({
   keepMain?: {
     readonly enabled: boolean
     readonly onChange: (enabled: boolean) => void
+  }
+  // The shell new terminals start in, and the shells the backend can start them in; absent where
+  // the backend has no such setting, as a runner before revision 44.
+  terminalShell?: {
+    readonly shell: TerminalShell
+    readonly shells: TerminalShells
+    readonly onChange: (shell: TerminalShell) => void
   }
   // The forges whose pull requests the Worktrees panel shows, every one on; absent where the
   // backend has none.
@@ -671,6 +700,10 @@ export const Preferences = ({
     readonly onInstall?: ((agent: AgentSwitch["agent"], command: string) => void) | undefined
     // The agents whose installer runs now.
     readonly installing?: ReadonlySet<AgentSwitch["agent"]> | undefined
+    // With other machines followed, the page groups the agents by machine: this computer's
+    // word, and each other machine's (MachineAgents). Absent, or none, for one group as ever.
+    readonly here?: string | undefined
+    readonly elsewhere?: readonly MachineAgents[] | undefined
   }
   // Voice input, as the backend has it; absent where it has none.
   voice?: VoiceAddon
@@ -691,6 +724,13 @@ export const Preferences = ({
   logs?: () => void
   // Removing the desktop app; absent where the backend offers none, as for a portable copy.
   uninstall?: UninstallValue
+  // The runners the backend's runner is linked to, which the Machines page manages while its
+  // Experimental switch is on; absent where the backend links none.
+  machineLinks?: MachineLinks
+  // The machines this app follows, by how it reaches each; absent where it follows none.
+  machines?: Machines
+  // Starts this window again, as Machines turned on after it opened asks (the page's reload).
+  reload?: () => void
 }): React.JSX.Element => {
   const dialog = useRef<HTMLDivElement>(null)
   const hasAgents = agents !== undefined
@@ -723,12 +763,6 @@ export const Preferences = ({
   const panels = useRef<HTMLDivElement>(null)
   const narrow = useNarrow()
   const searchField = useRef<HTMLInputElement>(null)
-  // The wait Stop idle agents turns back on with: the last one it had.
-  const idleMinutes = hibernation?.minutes ?? null
-  const lastWait = useRef(idleMinutes ?? defaultWait)
-  useEffect(() => {
-    if (idleMinutes !== null) lastWait.current = idleMinutes
-  }, [idleMinutes])
   const [openSelect, setOpenSelect] = useState<string | null>(null)
   // What the person searches for, and the rows that match it, read from the pages as typed.
   const [query, setQuery] = useState("")
@@ -824,9 +858,8 @@ export const Preferences = ({
   // The switch itself shows while on, and while off once revealed in this run.
   const showExperimentalSwitch =
     experimental !== undefined && (hasExperimental || experimental.revealed)
-  // The mode picker is an Experimental feature: it shows only with its switch on, and only where
-  // the Experimental page is there to turn it off.
-  const showAgentMode = agentMode !== undefined && agentModes?.enabled === true && hasExperimental
+  // The mode picker shows wherever the backend has the setting.
+  const showAgentMode = agentMode !== undefined
   // Agents holds the agents, how they run, their pull requests and their Experimental features;
   // a backend with none of them, as the website's demo, has no page for it. Shipping gate stands
   // there whenever Experimental is on, offered or not, as it always stood in the Experimental list.
@@ -842,11 +875,14 @@ export const Preferences = ({
     showForges ||
     showAgentMode ||
     hasAgentExperiments
+  // Machines shows while its Experimental switch is on, where the backend's runner links.
+  const hasMachines = hasExperimental && value.machines === true && machineLinks !== undefined
   const hidden = (id: PreferencesTab): boolean =>
     (id === "agents" && !hasAgentsTab) ||
     (id === "addons" && !hasAddons) ||
     (id === "about" && !hasAbout) ||
-    (id === "experimental" && !hasExperimental)
+    (id === "experimental" && !hasExperimental) ||
+    (id === "machines" && !hasMachines)
   // Where no page is named, Agents opens where there is one, else Appearance.
   const shown =
     tab === null ? (hasAgentsTab ? "agents" : fallbackTab) : hidden(tab) ? fallbackTab : tab
@@ -858,23 +894,11 @@ export const Preferences = ({
   const terminalFamily =
     terminalFonts.value === builtInFont ? themeFamily || "JetBrains Mono" : terminalFonts.value
   const terminalLigatures = isBundled(terminalFamily)
+  const shellItems = terminalShell ? shellChoices(terminalShell.shells, terminalShell.shell) : []
   // Every Experimental switch, each with the page its feature is on. `onPage` rows also stand on
-  // that page, badged; the others' page shows what they turn on (the mode picker, Murmur), and
+  // that page, badged; the others' page shows what they turn on (Murmur), and
   // the Experimental page lists them all.
   const experimentalToggles: readonly ExperimentalToggle[] = [
-    {
-      id: "agent-modes",
-      icon: Network,
-      page: "agents",
-      onPage: false,
-      label: "Agent modes",
-      description: agentModes
-        ? "Adds a choice of how agents work together to the Agents page. Solo: one or two agents, steered by you. Herd: several, side by side. Swarm: one big goal, split across agents. While this is off, agents work as Herd."
-        : "Not available here.",
-      checked: agentModes?.enabled ?? false,
-      onToggle: (enabled: boolean) => agentModes?.onChange(enabled),
-      disabled: !agentModes,
-    },
     {
       id: "shipping-gate",
       icon: ShieldCheck,
@@ -882,27 +906,25 @@ export const Preferences = ({
       onPage: true,
       label: "Shipping gate",
       description: shippingGate
-        ? "Agents need your OK to push to a branch that isn't theirs, land into another branch, open a PR or merge. To give it, say so in their terminal, or press Allow on the card in the chat or the Inbox. Without it, they're stopped and told to ask. It covers Claude Code, Codex, Antigravity, OpenCode and Pi agents started after you turn it on. Antigravity and OpenCode skip it when told to skip all permissions, and Antigravity in Windows' cmd asks in its own permission dialog instead."
+        ? "Agents need your OK to push to a branch that isn't theirs, land into another branch, open a pull request or merge. To give it, say so in their terminal, or press Allow on the card in the chat or the Inbox. Without it, they're stopped and told to ask. It covers Claude Code, Codex, Antigravity, OpenCode and Pi agents started after you turn it on. Antigravity and OpenCode skip it when told to skip all permissions, and Antigravity in Windows' cmd asks in its own permission dialog instead."
         : "Not available here.",
       checked: shippingGate?.enabled ?? false,
       onToggle: (enabled: boolean) => shippingGate?.onChange(enabled),
       disabled: !shippingGate,
     },
     {
-      id: "nova",
-      icon: NovaIcon,
-      page: "agents",
+      id: "tour-help",
+      icon: CircleHelp,
+      page: "about",
       onPage: true,
-      label: novaLabel,
-      description: novaDescription(tour),
-      checked: nova?.enabled ?? false,
-      onToggle: (enabled: boolean) => nova?.onChange(enabled),
-      disabled: !nova,
-      // Only where the runner has it: one from before it (revision 16) never offers the row.
-      hidden: !nova,
-      note: nova && novaNote(nova.enabled, nova.fetch),
-      // Switched on again, a failed download is tried again.
-      retry: () => nova?.onChange(true),
+      label: "Help menu",
+      description:
+        "Adds a Help menu to the footer, where you can take the tour any time: a team of Nova agents builds a small game.",
+      checked: tourHelp?.enabled ?? false,
+      onToggle: (enabled: boolean) => tourHelp?.onChange(enabled),
+      disabled: !tourHelp,
+      // Only where the runner has the switch (revision 33) and a tour to offer.
+      hidden: !tourHelp || !tour,
     },
     {
       id: "murmur",
@@ -910,12 +932,26 @@ export const Preferences = ({
       page: "addons",
       onPage: false,
       label: MURMUR_NAME,
-      description: `A small model on this computer's graphics names your terminals, in place of the agents' own titles. This adds ${MURMUR_NAME} to the Addons page, where you install it. Off: you can't install it. One already installed stays in Addons and keeps naming until you uninstall it.`,
+      description: `A small model on this computer's graphics names your terminals, in place of the agents' own titles. This adds ${MURMUR_NAME} to the Addons page, where you install it. Off: you can't install it. One already installed stays in Addons and keeps naming your terminals until you uninstall it.`,
       checked: murmurSwitch?.enabled ?? false,
       onToggle: (enabled: boolean) => murmurSwitch?.onChange(enabled),
       disabled: !murmurSwitch,
       // Only where the backend has Murmur and a runner with its switch (revision 20).
       hidden: !murmurSwitch,
+    },
+    {
+      id: "machines",
+      icon: Network,
+      page: "machines",
+      onPage: false,
+      label: "Machines",
+      description:
+        "For work across computers, such as a server. Link another computer's Novadeck in Preferences → Machines, and after a restart the desktop app shows its projects and terminals beside yours.",
+      checked: value.machines === true,
+      onToggle: (on: boolean) => onChange({ ...value, machines: on }),
+      disabled: !machineLinks,
+      // Only where the backend's runner links (revision 35).
+      hidden: !machineLinks,
     },
   ]
   const toggles = experimentalToggles.filter((toggle) => !toggle.hidden)
@@ -1090,72 +1126,59 @@ export const Preferences = ({
           </div>
           <div ref={panels} className="preferences-panels grid min-h-0 flex-1 overflow-y-auto">
             <TabPanel value="agents" className={panelClasses}>
-              {(agents || pageToggles("agents", ["nova"]).length > 0) && (
+              {agents && (
                 <Section
-                  title="Connected agents"
+                  title={
+                    agents.elsewhere?.length
+                      ? `Agents on ${agents.here ?? "this computer"}`
+                      : "Connected agents"
+                  }
                   {...(agents ? { description: agentsExplanation } : {})}
                 >
-                  {agents && (
-                    <AgentSwitches
-                      agents={agents.list}
-                      onChange={agents.onChange}
-                      onInstall={agents.onInstall}
-                      installing={agents.installing}
-                    />
-                  )}
-                  <ExperimentalRows toggles={pageToggles("agents", ["nova"])} />
+                  <AgentSwitches
+                    agents={agents.list}
+                    onChange={agents.onChange}
+                    onInstall={agents.onInstall}
+                    installing={agents.installing}
+                  />
                 </Section>
               )}
+              {agents?.elsewhere?.map((machine) => (
+                <Section
+                  key={machine.id}
+                  title={`Agents on ${machine.word}`}
+                  description={machineAgentsNote(machine)}
+                >
+                  <MachineAgentSwitches machine={machine} />
+                </Section>
+              ))}
               {agentsRunning && (
                 <Section title="Running">
                   {showAgentMode && (
-                    <AgentModePicker
-                      mode={agentMode.mode}
-                      onChange={agentMode.onChange}
-                      badge={<ExperimentalBadge />}
-                    />
+                    <AgentModePicker mode={agentMode.mode} onChange={agentMode.onChange} />
                   )}
                   {(hibernation || awake) && (
                     <div className={settingsStackClasses}>
                       {hibernation && (
-                        // A switch, and the wait beside it while it's on.
-                        <div className={`preference-row ${settingRowClasses}`}>
-                          <SettingText
-                            id="idle-agents-label"
-                            icon={Timer}
-                            label="Stop idle agents"
-                            description={
-                              hibernation.minutes === null
-                                ? "Off: an idle agent keeps running until you close it."
-                                : "An agent with nothing to do stops after this long. A message wakes it."
-                            }
-                            descriptionId="idle-agents-description"
-                          />
-                          <span className="flex shrink-0 items-center gap-3">
-                            {hibernation.minutes !== null && (
-                              <Select
-                                className="[&_[data-part=label]]:sr-only [&_[data-part=trigger]]:w-32"
-                                label="Stop idle agents after"
-                                items={idleChoices}
-                                // A saved wait the list doesn't have shows as it is, without being chosen.
-                                value={idleChoice(hibernation.minutes)}
-                                placeholder={`${hibernation.minutes} minutes`}
-                                onValueChange={(choice) => hibernation.onChange(Number(choice))}
-                                open={open && shown === "agents" && openSelect === "idle-agents"}
-                                onOpenChange={(expanded) =>
-                                  setOpenSelect(expanded ? "idle-agents" : null)
-                                }
-                                portalContainer={dialog}
-                              />
-                            )}
-                            <Switch
-                              checked={hibernation.minutes !== null}
-                              onChange={(on) => hibernation.onChange(on ? lastWait.current : null)}
-                              labelledBy="idle-agents-label"
-                              describedBy="idle-agents-description"
-                            />
-                          </span>
-                        </div>
+                        // Always on: only the wait is a choice.
+                        <Select
+                          className={`preference-row ${settingRowClasses} [&_[data-part=trigger]]:w-32`}
+                          label="Stop idle agents"
+                          icon={<SettingTile icon={Timer} />}
+                          labelClassName="settings-label"
+                          description="An agent with nothing to do stops after this long. A message wakes it."
+                          descriptionClassName={descriptionClasses}
+                          items={idleChoices}
+                          // A saved wait the list doesn't have shows as it is, without being chosen.
+                          value={idleChoice(hibernation.minutes)}
+                          placeholder={`${hibernation.minutes} minutes`}
+                          onValueChange={(choice) => hibernation.onChange(Number(choice))}
+                          open={open && shown === "agents" && openSelect === "idle-agents"}
+                          onOpenChange={(expanded) =>
+                            setOpenSelect(expanded ? "idle-agents" : null)
+                          }
+                          portalContainer={dialog}
+                        />
                       )}
                       {awake && (
                         <div className={`preference-row ${settingRowClasses}`}>
@@ -1163,7 +1186,7 @@ export const Preferences = ({
                             id="awake-label"
                             icon={Coffee}
                             label="Keep awake while agents work"
-                            description="Agents' long tasks finish while you're away: this computer doesn't go to sleep on its own while an agent works, which uses more battery. The screen still turns off and locks, and closing a laptop's lid still puts it to sleep. On Linux, it works on GNOME. The coffee cup in the footer sets how long."
+                            description="This computer doesn't go to sleep on its own while an agent works, so long tasks finish while you're away. Staying awake uses more battery. The screen still turns off and locks, and closing a laptop's lid still puts it to sleep. On Linux, this works on GNOME. The coffee cup in the footer sets how long it stays awake."
                             descriptionId="awake-description"
                           />
                           <Switch
@@ -1213,7 +1236,7 @@ export const Preferences = ({
                             id="keep-main-label"
                             icon={GitMerge}
                             label="Keep main current"
-                            description="After each fetch, Novadeck moves main up to origin's when nothing of yours is in the way. Turn this off to move it yourself: the Files panel then shows how far behind it is, with the command to run it."
+                            description="After each fetch, Novadeck moves main up to origin's main when nothing of yours is in the way. Turn this off to move it yourself. The Files panel then shows how far main is behind origin's main, with the command that moves it."
                             descriptionId="keep-main-description"
                           />
                           <Switch
@@ -1312,8 +1335,8 @@ export const Preferences = ({
                     id="view-modes-description"
                     className={`mt-1.5 px-0.5 ${sectionDescriptionClasses}`}
                   >
-                    The layouts you switch between in the header. Keep at least one; with one, the
-                    header has no switch.
+                    The layouts you switch between in the header. Keep at least one. With only one,
+                    the header shows no switch.
                   </p>
                   <div className="view-preference-options mt-2.5 grid grid-cols-3 gap-2 max-[360px]:gap-1.5">
                     {viewModes.map((mode) => {
@@ -1474,24 +1497,11 @@ export const Preferences = ({
                 <div className={settingsStackClasses}>
                   <div className={`preference-row ${settingRowClasses}`}>
                     <SettingText id="font-size-label" icon={ALargeSmall} label="Text size" />
-                    <span className="flex shrink-0 items-center gap-3">
-                      <input
-                        type="range"
-                        min={fontSizeRange.min}
-                        max={fontSizeRange.max}
-                        step={1}
-                        value={value.fontSize}
-                        onChange={(event) =>
-                          onChange({ ...value, fontSize: Number(event.target.value) })
-                        }
-                        aria-labelledby="font-size-label"
-                        aria-valuetext={`${value.fontSize}px`}
-                        className="settings-range w-40 cursor-pointer"
-                      />
-                      <span aria-hidden="true" className="w-10 text-right tabular-nums">
-                        {value.fontSize}px
-                      </span>
-                    </span>
+                    <SizeStepper
+                      labelledBy="font-size-label"
+                      value={value.fontSize}
+                      onChange={(fontSize) => onChange({ ...value, fontSize })}
+                    />
                   </div>
                   <Select
                     className={`preference-row ${settingRowClasses} [&_[data-part=trigger]]:w-52`}
@@ -1528,6 +1538,55 @@ export const Preferences = ({
                   </div>
                 </div>
               </Section>
+              {(terminalShell || transcripts) && (
+                <Section title="Shell">
+                  <div className={settingsStackClasses}>
+                    {terminalShell && (
+                      <Select
+                        className={`preference-row ${settingRowClasses} [&_[data-part=trigger]]:w-52`}
+                        label="Shell for new terminals"
+                        icon={<SettingTile icon={SquareTerminal} />}
+                        labelClassName="settings-label"
+                        description={shellDescription(terminalShell.shells, terminalShell.shell)}
+                        descriptionClassName={descriptionClasses}
+                        items={shellItems}
+                        value={terminalShell.shell}
+                        onValueChange={(choice) => {
+                          const picked = shellItems.find((item) => item.value === choice)
+                          if (picked) terminalShell.onChange(picked.value)
+                        }}
+                        open={open && shown === "terminal" && openSelect === "terminal-shell"}
+                        onOpenChange={(expanded) =>
+                          setOpenSelect(expanded ? "terminal-shell" : null)
+                        }
+                        portalContainer={dialog}
+                      />
+                    )}
+                    {transcripts && (
+                      <div className={`preference-row ${settingRowClasses}`}>
+                        <SettingText
+                          id="transcripts-label"
+                          icon={History}
+                          label="Keep recent output"
+                          description={
+                            transcripts.available
+                              ? "Terminals show their recent output again after Novadeck restarts. It's saved encrypted on this computer."
+                              : "Not available on this computer. Output is saved only encrypted, and Novadeck has no safe place for the key here."
+                          }
+                          descriptionId="transcripts-description"
+                        />
+                        <Switch
+                          checked={transcripts.available && transcripts.enabled}
+                          onChange={transcripts.onChange}
+                          labelledBy="transcripts-label"
+                          describedBy="transcripts-description"
+                          disabled={!transcripts.available}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </Section>
+              )}
               <Section title="Accessibility">
                 <div className={settingsStackClasses}>
                   {/* A group named and described by its words, so the choices are read with them. */}
@@ -1573,32 +1632,6 @@ export const Preferences = ({
                   </fieldset>
                 </div>
               </Section>
-              {transcripts && (
-                <Section title="After a restart">
-                  <div className={settingsStackClasses}>
-                    <div className={`preference-row ${settingRowClasses}`}>
-                      <SettingText
-                        id="transcripts-label"
-                        icon={History}
-                        label="Keep recent output"
-                        description={
-                          transcripts.available
-                            ? "Terminals show their recent output again after Novadeck restarts. It's saved encrypted on this computer."
-                            : "Not available on this computer. Output is saved only encrypted, and Novadeck has no safe place for the key here."
-                        }
-                        descriptionId="transcripts-description"
-                      />
-                      <Switch
-                        checked={transcripts.available && transcripts.enabled}
-                        onChange={transcripts.onChange}
-                        labelledBy="transcripts-label"
-                        describedBy="transcripts-description"
-                        disabled={!transcripts.available}
-                      />
-                    </div>
-                  </div>
-                </Section>
-              )}
             </TabPanel>
             <TabPanel value="notifications" className={panelClasses}>
               <Section title="Notify me">
@@ -1691,30 +1724,41 @@ export const Preferences = ({
                           ) : (
                             <span id="sound-volume-label">Volume</span>
                           )}
-                          <span className="flex shrink-0 items-center gap-3">
-                            <input
-                              type="range"
-                              min={0}
-                              max={1}
-                              step={0.05}
-                              value={value.soundVolume}
-                              onChange={(event) =>
-                                onChange({ ...value, soundVolume: Number(event.target.value) })
-                              }
-                              aria-labelledby="sound-volume-label"
-                              aria-valuetext={`${Math.round(value.soundVolume * 100)}%`}
-                              {...(systemSounds
-                                ? { "aria-describedby": "sound-volume-description" }
-                                : {})}
-                              className="settings-range w-32 cursor-pointer"
+                          {/* Picking a level plays the bell at it, so it is heard as it is set;
+                              the level already chosen plays again, and takes its own volume
+                              where one saved before the levels stood near it. */}
+                          <span
+                            className="flex shrink-0"
+                            onClick={(event) => {
+                              // The segment's own click, read before it passes to its radio,
+                              // which checks itself first and comes here as a second click.
+                              if (!(event.target instanceof Element)) return
+                              if (event.target instanceof HTMLInputElement) return
+                              // The chosen segment holds the checked radio; its own data-state
+                              // is its tooltip's.
+                              const segment = event.target.closest(".segment")
+                              if (!segment?.querySelector("input:checked")) return
+                              const level = volumeLevelOf(value.soundVolume)
+                              if (level.volume !== value.soundVolume)
+                                onChange({ ...value, soundVolume: level.volume })
+                              hearSound?.(level.volume)
+                            }}
+                          >
+                            <SegmentGroup
+                              label="Volume"
+                              {...(systemSounds ? { describedBy: "sound-volume-description" } : {})}
+                              items={volumeLevels}
+                              value={volumeLevelOf(value.soundVolume).value}
+                              onValueChange={(next) => {
+                                const level = volumeLevels.find((each) => each.value === next)
+                                if (!level) return
+                                onChange({ ...value, soundVolume: level.volume })
+                                hearSound?.(level.volume)
+                              }}
+                              className="flex shrink-0 gap-1"
+                              itemClassName="flex h-7 min-w-14 items-center justify-center px-2.5 text-control"
+                              indicatorClassName="absolute"
                             />
-                            <button
-                              type="button"
-                              className="button min-h-8 shrink-0 px-3 text-control"
-                              onClick={() => hearSound?.(value.soundVolume)}
-                            >
-                              Hear it
-                            </button>
                           </span>
                         </div>
                       </>
@@ -1747,6 +1791,26 @@ export const Preferences = ({
                     <MurmurAddon murmur={murmur} installable={murmurSwitch?.enabled ?? true} />
                   </Section>
                 )}
+              </TabPanel>
+            )}
+            {hasMachines && machineLinks && (
+              <TabPanel value="machines" className={panelClasses}>
+                {machines?.follow === undefined && (
+                  <Section title="This window">
+                    <ReloadToFollow reload={reload} />
+                  </Section>
+                )}
+                {machineLinks.listener && <ThisComputerSection listener={machineLinks.listener} />}
+                {machines?.browsers && <BrowserSections machines={machines} />}
+                <Section
+                  title="Link a machine"
+                  description="One runner others can reach makes an invite; the other joins with it. This app then shows the projects and terminals of every machine this computer links to."
+                >
+                  <MachineLinking links={machineLinks} {...(machines && { machines })} />
+                </Section>
+                <Section title="Linked machines">
+                  <LinkedMachines links={machineLinks} {...(machines && { machines })} />
+                </Section>
               </TabPanel>
             )}
             <TabPanel value="shortcuts" className={panelClasses}>

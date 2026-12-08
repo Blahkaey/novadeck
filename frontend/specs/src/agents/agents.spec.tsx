@@ -8,6 +8,7 @@ import {
   preferencesDialog,
 } from "../support/keyboard"
 import { workspaceSwitcher } from "../support/sessions"
+import { turnDownTourOffer } from "../support/tour"
 import {
   chooseView,
   expectStaysAbsent,
@@ -67,9 +68,37 @@ describe("An agent waiting on the person", () => {
         .toHaveAttribute("aria-description", "Done · reported")
       await expect
         .element(row("infra"), { timeout: 10_000 })
-        .toHaveAttribute("aria-description", "Stopped with an error · reply unread")
+        .toHaveAttribute("aria-description", "Stopped with an error")
       await expect.element(row("dotfiles")).not.toHaveAttribute("data-project-status")
     })
+  })
+})
+
+describe("An agent whose turn stopped on an error", () => {
+  it("keeps the error on its tab once the person looks, while it rests on it", async () => {
+    // The demo's agent in infra stops on an error a moment after the demo opens.
+    await openWorkspace("/?demo=agents")
+    await workspaceSwitcher().click()
+    const menu = page.getByRole("dialog", { name: "Switch workspace" })
+    const infra = menu.getByRole("button", { name: /^infra / })
+    await expect
+      .element(infra, { timeout: 10_000 })
+      .toHaveAttribute("aria-description", "Stopped with an error")
+    // Away from the page, its terminal is selected there but not looked at: the error is unread.
+    pageVisibility("hidden")
+    await infra.click()
+    const name = "Checkout implementation"
+    await expect.poll(() => tabDescription(name)).toBe("Stopped with an error · reply unread")
+    const row = terminalTab(name).element().closest(".terminal-tab")!
+    expect(row.getAttribute("data-terminal-failed")).toBe("true")
+    // Back on the page, looking reads the failed turn, and the error stays on tab and window.
+    pageVisibility("visible")
+    await expect.poll(() => tabDescription(name)).toBe("Stopped with an error")
+    expect(row.getAttribute("data-terminal-phase")).toBe("done")
+    expect(row.getAttribute("data-terminal-failed")).toBe("true")
+    await expect
+      .element(terminal(name))
+      .toHaveAttribute("aria-description", "Stopped with an error")
   })
 })
 
@@ -439,6 +468,7 @@ describe("Connecting agents", () => {
       await agentChoice(welcome(), "Codex").click()
       await welcome().getByRole("button", { name: "Let’s build something" }).click()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       await openPreferencesOn("Agents")
       await expect
         .element(agentSwitch(preferencesDialog(), "Claude Code"))
@@ -472,6 +502,7 @@ describe("Connecting agents", () => {
       await expect.element(agentChoice(welcome(), "Codex")).toBeChecked()
       await welcome().getByRole("button", { name: "Let’s build something" }).click()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       await openPreferencesOn("Agents")
       await expect
         .element(agentSwitch(preferencesDialog(), "Claude Code"))
@@ -489,6 +520,7 @@ describe("Connecting agents", () => {
       await choice.click()
       await welcome().getByRole("button", { name: "Let’s build something" }).click()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       await openPreferencesOn("Terminal")
       await expect
         .element(preferencesDialog().getByRole("switch", { name: "Keep recent output" }))
@@ -501,6 +533,7 @@ describe("Connecting agents", () => {
       await expect.element(choice).not.toBeChecked()
       await welcome().getByRole("button", { name: "Let’s build something" }).click()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       await openPreferencesOn("Appearance")
       await expect
         .element(preferencesDialog().getByRole("radio", { name: "Terminal" }))
@@ -517,6 +550,7 @@ describe("Connecting agents", () => {
         .toHaveAccessibleDescription(/Chat with agents instead of a terminal/)
       await welcome().getByRole("button", { name: "Let’s build something" }).click()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       await openPreferencesOn("Appearance")
       await expect.element(preferencesDialog().getByRole("radio", { name: "Chat" })).toBeChecked()
     })
@@ -528,6 +562,7 @@ describe("Connecting agents", () => {
       await expect.poll(() => document.documentElement.dataset.scheme).toBe("dark")
       await welcome().getByRole("button", { name: "Let’s build something" }).click()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       expect(document.documentElement.dataset.scheme).toBe("dark")
       await openPreferences()
       await preferencesDialog().getByRole("tab", { name: "Appearance" }).click()
@@ -545,6 +580,7 @@ describe("Connecting agents", () => {
       await expect.element(welcome().getByRole("checkbox", { name: "Transcripts" })).toBeChecked()
       await welcome().getByRole("button", { name: "Let’s build something" }).click()
       await expect.element(welcome()).not.toBeInTheDocument()
+      await turnDownTourOffer()
       await openPreferencesOn("Terminal")
       await expect
         .element(preferencesDialog().getByRole("switch", { name: "Keep recent output" }))

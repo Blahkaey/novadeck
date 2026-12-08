@@ -50,14 +50,16 @@ const deployed = async (resources: Resources, options: ServerOptions = {}) => {
     // The list's order, not each session's shuffle, so tests know the handles given.
     terminals: { ...ptyOptions, handleOrder: () => handleWords, ...options.terminals },
   })
-  resources.defer(() => server.close())
+  let closing: Promise<void> | undefined
+  const close = () => (closing ??= server.close())
+  resources.defer(close)
   const url = `${server.origin.replace(/^http/, "ws")}/api/rpc`
   const connect = async (transport: Transport = websocket(url, { token })) => {
     const runner = await connectRunner(transport, fast)
     resources.defer(() => runner.close())
     return runner
   }
-  return { url, directory, connect }
+  return { url, directory, connect, close }
 }
 
 const bundled = async (resources: Resources) => {
@@ -240,6 +242,20 @@ describe("runner client over WebSocket", () => {
     // Closing an exited terminal needs no attachment and forgets it.
     await runner.terminals.close(created.id)
     await expect(runner.terminals.list({ sessionId })).resolves.toEqual([])
+  })
+
+  it("tells each client who the runner is: one id it keeps, and the name it was given", async ({
+    resources,
+  }) => {
+    const app = await deployed(resources, { name: "vps" })
+    const first = await app.connect()
+    const second = await app.connect()
+    expect(first.identity).toEqual({ id: expect.stringMatching(/^[0-9a-f-]{36}$/), name: "vps" })
+    expect(second.identity).toEqual(first.identity)
+    // Another runner, of another workspace, is another id.
+    const other = await (await deployed(resources)).connect()
+    expect(other.identity?.id).not.toBe(first.identity?.id)
+    expect(other.identity?.name).toEqual(expect.any(String))
   })
 
   it("rejects a wrong token and unknown terminals with typed errors", async ({ resources }) => {
@@ -549,7 +565,7 @@ const rows = (path: string) => {
       terminals: all("SELECT id AS value FROM terminals"),
       handles: all("SELECT DISTINCT project_id AS value FROM project_handles"),
       messages: all("SELECT project_id AS value FROM messages"),
-      threads: all("SELECT project_id AS value FROM message_threads"),
+      threads: all("SELECT first_project AS value FROM message_threads"),
     }
   } finally {
     database.close()
@@ -713,8 +729,8 @@ describe("runner client project removal", () => {
       earlier.createSession({ id: sessions[project], projectId: ids[project], name: project })
       earlier.saveThread({
         id: `t-${project}`,
-        projectId: ids[project],
         between: ["a", "b"],
+        projects: [ids[project], ids[project]],
         hops: 1,
         heldFrom: null,
         heldFor: null,
@@ -1378,7 +1394,9 @@ describe("runner client messages", () => {
       code: "TERMINAL_NOT_FOUND",
     })
     await client.terminals.close(terminal.id)
-    // A runner on the same workspace keeps the pause.
+    // The next runner on the same workspace, once this one has ended, keeps the pause.
+    await client.close()
+    await app.close()
     const later = await deployed(resources, { database: join(app.directory, "workspace.sqlite") })
     const again = await later.connect()
     const restored = await again.terminals.create(shell(sessionId))

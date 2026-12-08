@@ -23,6 +23,7 @@ import {
   watchCrashLoop,
   watchPresentation,
   watchMoving,
+  watchPhoneSelection,
   watchSwitcher,
   watchTerminalsView,
 } from "../app/ui-store"
@@ -53,6 +54,8 @@ export type CommandsOptions = {
   readonly history?: CommandContext["history"]
   // The backend's move of a terminal to another session, when it has one.
   readonly moveTerminal?: CommandContext["moveTerminal"]
+  // The other machines the backend lists, when it lists any.
+  readonly machines?: CommandContext["machines"]
   // The desktop app's project windows, when it opens them.
   readonly windows?: CommandContext["windows"]
   // Reads a project from the runner again, when the backend can.
@@ -96,6 +99,7 @@ export const openCommands = ({
   murmur,
   history,
   moveTerminal,
+  machines,
   windows,
   syncProject,
   notes = false,
@@ -223,6 +227,7 @@ export const openCommands = ({
     murmur,
     history,
     moveTerminal,
+    machines,
     windows,
     syncProject,
   }
@@ -232,6 +237,7 @@ export const openCommands = ({
     watch(store, ui)
   watchCrashLoop(crashLoop?.crashes, ui)
   watchTerminalsView(ui, store)
+  watchPhoneSelection(store, () => screen.desktop)
   return {
     context,
     workspace: store,

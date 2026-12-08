@@ -32,6 +32,7 @@ const context = (activeProjectId?: string): DemoActionContext => ({
   note: () => undefined,
   crash: () => undefined,
   failViewLoads: () => undefined,
+  missViewerFrame: () => undefined,
 })
 
 // A workspace on `projectId`, whose session on screen has these terminals.

@@ -24,7 +24,6 @@ import {
 } from "../interaction/shortcuts"
 import {
   keptWorking,
-  litSet,
   namedAgents,
   noAgents,
   stripHoverOf,
@@ -55,6 +54,7 @@ import { filesMenu } from "./files-menu"
 import {
   behindStanding,
   asksLook,
+  cardKindOf,
   hidesLook,
   lookKey,
   rootRepo,
@@ -90,7 +90,7 @@ import { placesOf, rowHeight, scrollToLine, windowOf } from "./files-window"
 import { FilesExcludeDialog } from "./FilesExcludeDialog"
 import { NameRow } from "./FilesNameRow"
 import { FilesStrip } from "./FilesStrip"
-import { SyncCard, SyncLine, cardLabel, type SyncCardKind } from "./FilesSync"
+import { RepoMark, SyncCard, SyncDot, cardLabel, type SyncCardKind } from "./FilesSync"
 import { NoteRow, TreeRow, type Pointed } from "./FilesTreeRows"
 import { usePanelHost, usePanelView } from "./panel-host"
 import { SidebarPanel } from "./SidebarPanel"
@@ -156,24 +156,34 @@ type Landing = {
   readonly was: { readonly selected: string | null; readonly stop: string | null }
 }
 
+// The project's own repository's mark on the panel's page: in the panel's header, or in a window
+// on the stage, in the window's.
+const headerMarkOf = (page: Document): HTMLElement | null =>
+  page.querySelector<HTMLElement>(".files-repo-mark[data-alone]")
+
 // A repository's row as the tree draws it now on the panel's page, or, for the project's own, the
-// line over the tree.
-const rowOf = (path: string, page: Document): HTMLElement | null =>
-  path === ""
-    ? page.querySelector<HTMLElement>(".files-sync-line")
-    : (page
+// panel's header whose mark opened it, else that mark: the card hangs off the header's end, past
+// the panel, as off a row's.
+const rowOf = (path: string, page: Document): HTMLElement | null => {
+  if (path !== "")
+    return (
+      page
         .querySelector<HTMLElement>(`.files-row-select[data-path="${CSS.escape(path)}"]`)
-        ?.closest<HTMLElement>(".files-row") ?? null)
+        ?.closest<HTMLElement>(".files-row") ?? null
+    )
+  const mark = headerMarkOf(page)
+  return mark?.closest<HTMLElement>(".sidebar-panel-header") ?? mark
+}
 
 // Where focus goes back to from a repository's card: its row's button in the tree, or, for the
-// project's own repository, the mark on the line over the tree that opened it.
+// project's own repository, the mark in the header that opened it.
 const returnOf = (row: HTMLElement, path: string, page: Document): HTMLElement | null => {
   const at = row.isConnected ? row : rowOf(path, page)
   return (
     at?.querySelector<HTMLElement>(".files-row-select") ??
-    at?.querySelector<HTMLElement>(`[data-sync-mark="${CSS.escape(path)}"]`) ??
-    at?.querySelector<HTMLElement>("button") ??
-    // The line went with what it said (a push that landed): the tree's Tab stop.
+    // The header's mark, a button whether or not it still opens a card.
+    (path === "" ? headerMarkOf(page) : null) ??
+    // Neither is drawn: the tree's Tab stop.
     page.querySelector<HTMLElement>(".files-row-select[tabindex='0']") ??
     null
   )
@@ -223,7 +233,7 @@ const lineKey = (line: FilesRow | FilesNote | FilesNaming): string =>
 // are writing now. Keeping agents' chips in the strip leaves only their work in the tree: the files
 // they touched or are writing and the folders those are in; with nothing kept every file shows.
 // Keeping or letting go moves the rows on screen: those that stay slide, the rest fade.
-// Lighting an agent otherwise, by selecting its terminal or pointing at a chip, only dims the rest.
+// Lighting an agent otherwise, by pointing at a chip, only dims the rest.
 // A right-click on a row, or off one, on the tree's empty space or the line in the tree's place,
 // which stand for the project's folder, opens the menu `filesMenu` builds for it; what the panel
 // couldn't do shows above the tree while it shows. What the person's patterns for every project
@@ -250,7 +260,6 @@ const FilesPanelView = ({
   onOpenFile,
   onOpenFolder,
   onLit,
-  selectedHandle,
   roster,
   squads,
   active,
@@ -289,11 +298,9 @@ const FilesPanelView = ({
   // Opens a folder of the project, by its path from the root, in the selected terminal's pane;
   // absent where the backend can't.
   onOpenFolder?: ((path: string) => Promise<void>) | undefined
-  // Told the agents the panel lights while it shows (the kept ones, else the selected terminal's),
-  // and none when it does not: what an open file preview emphasizes.
+  // Told the agents the panel keeps lit while it shows, and none when it does not: what an open
+  // file preview emphasizes.
   onLit?: ((lit: ReadonlySet<string>) => void) | undefined
-  // The handle of the workspace's selected terminal.
-  selectedHandle: string | undefined
   // The handles of the session's terminals in roster order, and its teams as handles, each lead
   // first: how the agents strip orders and groups the agents.
   roster: readonly string[]
@@ -434,8 +441,8 @@ const FilesPanelView = ({
       new Map(treeRepos.flatMap((repo) => (repo.path === "" ? [] : [[repo.path, repo] as const]))),
     [treeRepos],
   )
-  // A folder row's dot: its repository's, or, closed, that of one it hides (`hidden`: its icon
-  // then folds the row as any folder's does, as the card it would open isn't what the dot is about).
+  // A folder row's dot: its repository's, on its repository's mark, or, closed, that of one it
+  // hides (`hidden`: on its icon, as the card its mark would open isn't what the dot is about).
   const dotOf = (
     line: FilesRow,
   ): { dot: boolean; hidden: boolean; ring: boolean; onRang?: () => void } => {
@@ -447,8 +454,8 @@ const FilesPanelView = ({
     return { dot: hidesOne, hidden: hidesOne, ring: false }
   }
   // The card a mark opened: what landed as it was when the person opened it, or what is behind as
-  // it stands. `row` is the row it points at: the repository's in the tree, or the line over a
-  // tree that starts inside one.
+  // it stands. `row` is the row it points at: the repository's in the tree, or the panel's
+  // header for a tree that starts inside one.
   const [card, setCard] = useState<
     { readonly kind: SyncCardKind; readonly repo: RepoSync; readonly row: HTMLElement } | undefined
   >()
@@ -614,8 +621,10 @@ const FilesPanelView = ({
       ? 1
       : 0
   if (drawnKey !== nowDrawn) setDrawnKey(nowDrawn)
-  // Rows rank their chips by what is kept or selected only, so pointing never reorders them.
-  const ranked = useMemo(() => litSet(shown, kept, selectedHandle), [shown, kept, selectedHandle])
+  // Rows rank their chips by what is kept only, so pointing never reorders them. The selected
+  // terminal lights nothing: with nobody kept, nothing is dimmed until a chip, in the strip or on
+  // a row, is pointed at.
+  const ranked = stillKept
   // The chips each row in view shows, folded by its room; an open folder names nobody: its files do.
   const chipsByPath = useMemo(() => {
     const chipWidth = (text: string): number =>
@@ -667,7 +676,6 @@ const FilesPanelView = ({
     onLit?.(showing ? ranked : noAgents)
     return () => onLit?.(noAgents)
   }, [onLit, showing, ranked])
-  const following = kept.size === 0 && ranked.size > 0 ? [...ranked][0] : undefined
   // The row that holds the tree's one Tab stop: the last one focused, or the first.
   const [stop, setStop] = useState<string | null>(null)
   const tabStop = rows.some((row) => row.node.path === stop) ? stop : (rows[0]?.node.path ?? null)
@@ -715,7 +723,7 @@ const FilesPanelView = ({
     // closes it.
     closeCard()
     if (same) return
-    const row = anchor.closest<HTMLElement>(".files-row, .files-sync-line") ?? anchor
+    const row = anchor.closest<HTMLElement>(".files-row, .sidebar-panel-header") ?? anchor
     // Only where the checkout's files changed: a main that moved as a branch alone changed none.
     if (kind === "new" && repo.landing && repo.landing.ref !== true) pulse(repo.landing.files)
     setCard({ kind, repo, row })
@@ -1117,8 +1125,8 @@ const FilesPanelView = ({
       failing(`delete ${path}`, [parentOf(path), ...(open.has(path) ? [path] : [])]),
     )
   }
-  // Escape in the strip or the tree lets go of every kept agent, back to following the selected
-  // terminal. With nothing kept it is left for whatever else listens.
+  // Escape in the strip or the tree lets go of every kept agent, back to the whole tree. With
+  // nothing kept it is left for whatever else listens.
   const onEscape = (event: React.KeyboardEvent): void => {
     if (event.key !== "Escape" || kept.size === 0) return
     event.stopPropagation()
@@ -1236,10 +1244,24 @@ const FilesPanelView = ({
     lineOf: keyOf,
     viewport: treeHeight,
   })
+  // The project's own repository, where its folder is one: its mark sits in the panel's header.
+  const root = rootRepo(repos)
   return (
     <SidebarPanel
       id="files-panel"
       title={panelLabels.files}
+      titleExtra={
+        root && (
+          <RepoMark
+            repo={root}
+            kind={asksLook(root) ? cardKindOf(root) : undefined}
+            open={cardOpen && card.repo.path === ""}
+            dot={asksLook(root) && <SyncDot ring={rings(root)} onRang={rang(root)} />}
+            alone
+            onOpen={openCard}
+          />
+        )
+      }
       active={active}
       onClose={onHide}
       actions={
@@ -1299,14 +1321,11 @@ const FilesPanelView = ({
           anchorKey={`${card.kind}:${card.repo.path}`}
           // Its row moves as the tree scrolls, or as rows come and go above it.
           placeKey={`${rows.findIndex((row) => row.node.path === card.repo.path)}:${scroll.top}`}
-          // A press on a mark, or on the card's own row bar its twisty, is theirs: it opens its
-          // card, or closes the open one, and a double click's second press leaves it open.
+          // A press on a mark is its own: it opens its card, or closes the open one, and a double
+          // click's second press leaves it open.
           onInteractOutside={(event) => {
-            if (!isElement(event.target)) return
-            const row = event.target.closest<HTMLElement>(".files-row-select")
-            const own =
-              row?.dataset["path"] === card.repo.path && !event.target.closest(".files-twisty")
-            if (own || event.target.closest("[data-sync-mark]")) event.preventDefault()
+            if (isElement(event.target) && event.target.closest("[data-sync-mark]"))
+              event.preventDefault()
           }}
           onDismiss={closeCard}
           // Escape anywhere in the card goes back to its row; so does Tab past its last control,
@@ -1380,25 +1399,11 @@ const FilesPanelView = ({
         <FilesStrip
           slots={slots}
           kept={kept}
-          selected={following}
           onKeep={setKept}
           onLight={setStripHover}
           onKeyDown={onEscape}
         />
       )}
-      {(() => {
-        const root = rootRepo(repos)
-        return (
-          <SyncLine
-            repo={root}
-            open={cardOpen && card.repo.path === ""}
-            dot={root !== undefined && asksLook(root)}
-            ring={root !== undefined && rings(root)}
-            onRang={root ? rang(root) : () => undefined}
-            onOpen={openCard}
-          />
-        )
-      })()}
       {rootRead !== undefined && (
         <ContextMenu
           label={menuRow ? `${menuRow.node.name} actions` : "Project folder actions"}

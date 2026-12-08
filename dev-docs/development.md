@@ -4,6 +4,18 @@ Requires Node.js 26, pnpm 11.22.0 and Rust ([rustup](https://rustup.rs)), which 
 the relay in `backend/relay`; its `rust-toolchain.toml` names the version, which
 rustup installs. Run commands from the repository root.
 
+The runner ships on another Node than the tools': the desktop app runs it in Electron's
+utility process, on the Node Electron bundles (24.22.2 with Electron 45.2.2), and the
+headless server ships the official build of that Node. `backend/runner/node.json` pins it
+with the server's checksums, `apps/desktop`'s tests fail while it differs from the pinned
+Electron's own (`src/runner/node.test.ts`), and CI runs the runner's tests and E2E on it
+(`.github/actions/setup`'s `node: runner`). So an Electron bump moves the pin too: the new
+version, and the SHA-256 of its `linux-x64` and `linux-arm64` `.tar.xz` from nodejs.org's
+`SHASUMS256.txt`. Node 26 runs the runner's tests locally too; to run them as CI does, put
+that Node first on PATH. The runner's code, and what it loads, keeps to that Node: none of
+Node 26's newer APIs, and no JavaScript newer than official Node 24's V8 (13.6), which the
+server runs, though Electron's own V8 has more.
+
 ```sh
 pnpm install
 pnpm dev
@@ -17,7 +29,8 @@ fetches it.
 data (database, settings, agent launchers) in `novadeck-dev`, beside and apart
 from an installed Novadeck's `novadeck` folder. Run one `pnpm dev` at a time:
 the UI dev server holds port 5173, and the single-instance lock keeps a second Electron dev
-host from sharing `novadeck-dev`. An agent's Novadeck tools always come from the Novadeck whose terminal it runs in, through the relay of the build that connected it. On Linux and macOS, once you disconnect and connect each agent after upgrading, an agent in any Novadeck's terminal starts that Novadeck's own relay (`NOVADECK_MCP`), so a build that changed or removed its relay doesn't affect the others; on Windows it starts the connecting build's relay. To run the UI and runner in a browser
+host from sharing `novadeck-dev`; its runner's own lock (`runner.lock`, see "One runner per data
+folder" in backend-api.md) keeps out any other runner there too. An agent's Novadeck tools always come from the Novadeck whose terminal it runs in, through the relay of the build that connected it. On Linux and macOS, once you disconnect and connect each agent after upgrading, an agent in any Novadeck's terminal starts that Novadeck's own relay (`NOVADECK_MCP`), so a build that changed or removed its relay doesn't affect the others; on Windows it starts the connecting build's relay. To run the UI and runner in a browser
 instead:
 
 ```sh
@@ -254,7 +267,9 @@ stays waiting, and a second press ends whoever is still working), and for the we
 one agent asking another by message to review its change, which it answers, 8b an agent showing
 its plan in the pane, and 8c a Codex agent asking in Codex's words to run its tests, which once
 allowed runs them and reports done (8a and 8c share Search index, so each does nothing once the
-other has run), 9a a check passing and a teammate's pull request opening in the Worktrees panel
+other has run), 8e Cart drawer writing a Markdown table mid-turn and working on, which its window
+draws as Claude Code boxes it at its width (`screen/claude-markdown.ts`) and Agent Chat as a table,
+9a a check passing and a teammate's pull request opening in the Worktrees panel
 (its worktrees and their pull requests come with agent worktrees on, as the demo starts; the
 lead's three teammates' worktrees head to its branch, so they
 hang under it on the team wire, from 5a), and 9b the agents writing files in the Files panel (the
@@ -444,8 +459,11 @@ Agents:
 - **Doorbell** and **Messages:** only in the `messages` variant, on the selected terminal.
   Doorbell puts its idle agent where the doorbell can't ring it (working, a prompt queued,
   shell mode, text in its box, a dialog, asking you, failed, away), which its Messages pane
-  says while messages wait for it. "News from a peer" has its latest peer write to it, so the
-  peer's row in its Messages list says Unread until the person opens it; "News from a
+  says while messages wait for it. "News from a peer" has its latest peer write to it: as it lands, a
+  pulse runs along the wire from the peer's tab into its own (in Grid and Canvas, through the
+  gutters between their windows), and the peer's row in its Messages list says Unread until the
+  person opens it; "News from another project" has `kite@website` write, whose row names it
+  by that address; "News from a
   repeated handle" has `foxz` (or `mothz`) write, whose critter is its word's. The variant's
   Messages pane has the rest at rest: the person's entries (an answered ask, an unread tell,
   an open ask with Answer), a thread folded to one line, messages waiting, delivering and
@@ -567,6 +585,14 @@ Agents:
   "Rewrite the page's stylesheet" writes `strip.css` again with another ground (a new stamp each
   time), and the pane draws the strip again on it; "Stop the page viewer" sends the open page's
   frame to another page, and the pane says "The page viewer stopped.".
+- **Markdown document:** only in the `showcase` variant, on the selected terminal's bar. The
+  sample is a file in code (`frontend/demo/src/showcase/markdown-samples.ts`), its pictures read by
+  the name the file writes, as the runner reads them: "Show a Markdown file with pictures" is
+  `sheet.md`, three panels side by side under X1, a sun read by an absolute path, and a picture on
+  the web and one not saved, which show their words in a dashed frame; "Show a Markdown file whose
+  pictures load slowly" reads each 0.9 s apart, its words faint till it's in; "Save the sheet's
+  first picture again" writes `X1/load.svg` again with another sky (a new stamp each time), and
+  the pane draws that picture again in place.
 - **3D model:** only in the `showcase` variant, on the selected terminal's bar. The models are
   bytes made in code (`frontend/demo/src/showcase/model.ts`), drawn by the pane's 3D viewer:
   "Show an STL bracket" is an L-bracket as a CAD loop writes it, 60 × 40 × 40 mm; "Show an
@@ -651,7 +677,9 @@ Agents:
   folder" row, a muted "More not shown" row, and a line in place of the tree. "The project's folder
   is empty" and "The project lists only part" make the root hold nothing (the line "This project's
   folder is empty.") or two entries and a "More not shown" row; "Files read normally again"
-  ends them all. Every sample project has a small tree of its own. `node_modules` is the demo's
+  ends them all. "Agent makes a folder in its worktree" adds `src/receipts/Receipt.tsx` in a folder
+  the project's own reads can't find, as one an agent made in its worktree: it opens with no
+  "Can't read this folder" row. Every sample project has a small tree of its own. `node_modules` is the demo's
   empty folder: it opens onto a muted "Empty" row.
   A right-click on a row opens its menu: a folder's starts with Open in the pane and, on a
   repository that asks a look (`src/api` after "A nested repository has news" below), its card's
@@ -723,15 +751,19 @@ Agents:
   yet, as after switching to another project, shows neither the Hidden files button nor Hide in
   This Project, and one that has keeps them, its Hide in This Project then saying above the tree
   that it couldn't hide the path.
-  Where a repository asks a look (main behind origin, commits to push, a catch-up that changed a
-  lockfile), the rail's attention dot sits on its folder icon, and a press on its row opens its one card (its twisty folds it); the
-  sample project is one repository, so its own shows on a row over the tree ("main storefront" with
-  a branch icon). "Checkout is behind main" brings that row (its card says why, lists the waiting
-  merges and moves main with Run), "Checkout is behind, Keep main current off" brings the same card with no reason line, as one
-  the person turned off, "Checkout can't update" makes Run print git's refusal,
+  A repository's row wears a git folder icon and, at its end, a branch icon whose name unfolds
+  beside it under the pointer (amber where the checkout is off main). Where a repository asks a
+  look (main behind origin, commits to push, a catch-up that changed a lockfile), the rail's
+  attention dot sits on that branch icon, and a press on it opens its one card (a press on the rest
+  of the row folds it, as on any folder); the
+  sample project is one repository, so its own mark sits beside the panel's title (a branch icon
+  that unfolds "main"). "Checkout is behind, Keep main current off" puts the dot on it (its card
+  lists the waiting merges and moves main with Run), "Checkout can't update" makes Run print git's refusal,
   "Checkout is ahead of origin" makes it a push card (with "Checkout is behind main" too: the pull
-  first, then the push), "A nested repository has news" puts the dot on `src/api` (and on `src`
-  while it is closed), and "Checkout is up to date" takes all of it away (the panel asks every 20 s
+  first, then the push), "A nested repository has news" puts the dot on `src/api`'s branch icon (and on `src`
+  while it is closed), "A nested repository, nothing new", "A nested repository off main", "A nested repository with a
+  detached HEAD" and "A nested repository from an older runner" show its quiet, amber (a branch, a
+  commit) and nameless branch icons, and "Checkout is up to date" takes all of it away (the panel asks every 20 s
   while shown). A dot stays until it is done, its card opened or not. "Main moves the
   checkout" adds `src/checkout/Receipt.tsx` and removes `src/components/Price.tsx`, which the shown
   panel reads in within those seconds, and leaves a catch-up whose card lists three merges and the
@@ -739,7 +771,7 @@ Agents:
   pulses the files that came in, and closing it marks the catch-up seen.
   A strip of agent chips above the tree lists the agents with work in the project, in the
   session's roster order, each light-able by a click (any number, Escape lets them go; with
-  none kept the selected terminal's agent is lit). The `messages` variant has a squad, as
+  none kept nobody is lit and nothing is dimmed, whatever terminal is selected). The `messages` variant has a squad, as
   Moth leads Crow there: the two share one track, and a click on `@moth` keeps both. A squad
   stands only while its lead has work too (else its workers are solo chips), and an agent in
   two teams sits in the first squad that names it. The `agents`, `inbox` and try demos have no
@@ -888,15 +920,18 @@ App:
   stopped, and trouble the agent worked past or messages delivered), each opening as a
   read-only card in gray; "Seventeen resolved rows" adds all of them at once, to see that the
   list holds only the ten that resolved last. Answering any open row resolves it in place the
-  same way. The Inbox's header has Clear while any row is an update or resolved (the `inbox`
-  variant starts with a few): it reads the updates and takes them and the resolved rows away,
+  same way. The Inbox's header keeps Mark all read in place, which reads every unread update and
+  is faint while none is, and has Clear beside it while any row is an update or resolved (the
+  `inbox` variant starts with a few): it reads the updates and takes them and the resolved rows away,
   all seventeen of those too, leaving the rows that ask; with one of them open, its card
   closes. "Next reply not delivered" queues the next reply, then
   shows the delivery failure in its Inbox receipt (on the sheet the Inbox moved on to, with
   Back to it) and Messages history. A box for your own words says when it is over 4,096
   characters, and won't send until it isn't. Pausing messages between agents leaves
   your replies going through. "Usage limit, reset passed" adds the limit Novadeck can't resume, with its
-  window reset, offering Continue now. "Command hiding lines" adds a permission whose command
+  window reset, offering Continue now. "Browser signed in" adds the note a runner
+  tells of a browser that signed in through it (Experimental Machines): an update of no terminal,
+  so no handle and no Show terminal, read once opened. "Command hiding lines" adds a permission whose command
   buries a line under blank lines and spaces; its box counts the lines and marks what draws
   as nothing. "Long command" adds a permission for a 12-line script, every line in a box that
   scrolls. "Pick several, with your own words" adds Claude's question that takes several picks
@@ -975,7 +1010,10 @@ App:
   crash screen that stands in for the app, whose Reload boots the demo again; "Views fail to
   load" fails every pane view whose code loads lazily (Markdown, plan, data, web page, folder, 3D model,
   PDF), as a chunk that couldn't be fetched: each one open, or opened next, says "Couldn't load
-  this view" in its pane, with a Retry that loads it, and the rest of the app carries on.
+  this view" in its pane, with a Retry that loads it, and the rest of the app carries on;
+  "Relay without the viewer frame" stands in for a relay too old to serve this release's frame
+  over the tunnel: each PDF, 3D model and web page pane opened next says "This relay needs an
+  update" with a Download of its file, until a reload.
 - **Agent Chat offer:** where the backend reads conversations (the showcase and agents demos). "Offer Agent Chat" turns Agent Chat off in the saved preferences, clears
   `novadeck.agent-chat-offer-answered` and boots the demo again, as for someone who updated past
   the welcome dialog: a card, Agent Chat, with Turn on and No thanks, rises over the footer's right
@@ -994,41 +1032,50 @@ App:
   "Finish held install"; "Fail next install" ends the next in a network error in its terminal and
   leaves the agent not installed (nothing starts). The address does the same for a spec:
   `&agentInstall=held` holds the first install, `&agentInstall=fails` fails it.
-- **Tour:** the footer's Help button (the question mark by Feedback, which opens Take the tour)
-  shows only with Experimental on and Nova's switch on, the one switch of Nova and the tour:
+- **Tour:** the tour is offered once a beat after the welcome dialog closes (`?demo=welcome`,
+  on any channel), unless Nova's free model is out of money (`tour.available`, from the
+  website's `GET /nova/v1/status`; `&tourModel=spent` plays it, and no offer comes), and again from the footer's Help button (the question mark by Feedback, which
+  opens Take the tour), which shows only with Experimental on and the Help menu's switch on:
   choose the panel's "Experimental on" (App > Updates), as a spec does with
-  `?channel=experimental`; the demo's tour starts with Nova on and in place, and turning Nova off
-  in Preferences' Experimental tab takes the Help button away, as its menu holds the tour alone.
-  Take the tour opens its consent, which runs Nova alone (no choice of agent): the consent says
-  where Nova's download stands (Downloading Pi with its MB, or why it failed with Try again, which
-  switches Nova on again), and Start the tour waits for it. The group's "Tour Pi: ..." actions put
+  `?channel=experimental`; the demo starts with the Help menu on, and turning it off in
+  Preferences' Experimental tab (or About's Help section) takes the Help button away. Nova has no
+  switch. The consent runs Nova alone (no choice of agent), starts Pi's download as it opens, and
+  says where it stands (Downloading Pi with its MB, or why it failed with Try again, which
+  downloads it again), and Start the tour waits for it. The group's "Tour Pi: ..." actions put
   it in each state (Not asked, Downloading (size unknown), Downloading, Ready, Failed; the consent
   shows it live), and the address does it for a spec: `&tourPi=download` plays a download as the
-  demo opens, as Nova switched on does, `&tourPi=fails` fails it (Try again plays it). Start the tour opens a "Tour"
+  demo opens, `&tourPi=held` plays it held a few MB in until the spec lets it go (`holdPiDownload` in the specs' `support/backend.ts`), for a spec that reads the download before it ends, `&tourPi=fails` fails it and the offer's own try (Try again plays it). Start the tour opens a "Tour"
   project with one terminal starting `novadeck-nova` on GPT-6.1 Terra at medium effort. "Fail next start" makes the next Start the tour fail as a folder of the
   person's own at `~/.novadeck/tour` does, the consent staying open with why; "Next start:
   no free ticket left" fails it as Nova's model service with no ticket to give does, with its sentence. A spec asks with the address: `&tourStart=fails` and `&tourStart=tickets` (Nova's model service with no free ticket left, its sentence shown) fail the first start.
   The tour's terminal runs a scripted agent (`frontend/demo/src/tour/player.ts`): after a few
   hundred ms it binds, works and names its terminal "Game lead" (as its own describe);
   Antigravity starts working only once the UI rang `brief`. Then the story
-  (`frontend/demo/src/tour/story.ts`, as a runner would report it; its files, model and page
+  (`frontend/demo/src/tour/story.ts`, as a runner would report it; its files and page
   are made in `tour/content.ts`, loaded only as a story plays, so the website's bundle doesn't
-  carry them): the tour's folder is a blank start for a browser game, as the runner's seed has
-  it. The lead pitches three games in the Inbox, "Which game shall we build?", one options ask
-  (a title and a line each), own words allowed. Once answered it asks to run the game's server
+  carry them): the tour's folder is the seed's skeleton game, a neon arena against bots, as the
+  runner's seed has it. The lead first asks to run the game's server
   (`backend.approvals.pending` holds a `run` approval from the lead: the app's approval dialog,
   "Run command"; the plain demo has an approvals store of its own for it, and the debug demo
-  routes it to the panel's, so `Tour.prepare`'s `page` can be true on both); once allowed, the
-  lead opens a "Game server" terminal (`openedBy` = the lead, no lead of its own), then three
-  teammates (terminals with `ledBy` = the lead, on the lead's own harness), "Core", "World" and
-  "Feel", and shows the game's `page` item on its own bar, which opens on the kit's showcase. The
-  teammates write to each other (World to Core, Feel to World: messages between two teammates,
-  never through the lead); each opens its worktree (`core`, `world`, `feel`), writes its files
-  (`src/main.js`; `src/world.js` and `models/hero.gltf`; `src/feel.js`), shows its work (World a
-  `model` item, a tiny glTF whose buffer is a data address, drawn by the 3D pane: a rocket, a
-  robot or a cat by the game picked; the others a `changes` item with its diffs, read by
-  `companions.changeFile`), tells the lead "<Role>: first version in", makes one more change and
-  tells it "<Role>: polished". The lead's page item loads afresh as each lands. Each agent's
+  routes it to the panel's, so `Tour.prepare`'s `page` can be true on both); once allowed, it
+  opens a "Game server" terminal (`openedBy` = the lead, no lead of its own) and shows the
+  game's `page` item on its own bar, the skeleton arena with its bots. Then it opens two
+  builders (terminals with `ledBy` = the lead, on the lead's own harness), "Rules" and "Arena",
+  and sends Rules Arena's handle. The builders pitch each other two games each and say what they
+  make of the other's (messages between two teammates, never through the lead), and Rules sends
+  the lead "Pitches:" with the three they settled, one a line. The lead asks the person in the
+  Inbox, "Which game shall we build?", one options ask (a title and a line each), own words
+  allowed. With the pick, it sends each builder "Build: ..."; they tell each other what they
+  export, each opens its worktree (`rules`, `arena`), changes its seed file (`src/rules.js`,
+  `src/arena.js`), shows a `changes` item with its diffs (read by `companions.changeFile`), and
+  tells the lead "<Role>: first version in". Once both are in, the lead opens a third teammate,
+  "Playtester", which plays a while, tells Rules what's broken and sends the lead
+  "Playtester: first version in" with three directions; the lead asks "Where should it go
+  next?", sends each builder its part of the answer, and each makes one more change and says
+  "<Role>: polished". The lead then tells the playtester to play once more, and it says
+  "Playtester: polished". The lead's page item loads afresh as each lands. Without a page (the
+  run declined, or `&tourPage=none`) there's no playtester and no second question: the builders
+  polish once their first versions are in. Each agent's
   writes are works (the Worktrees panel) and a feed in the Files panel (cursors, pulses, chips),
   by the writer's handle. `Tour.keep` resolves. The Files panel lists the game's files (`vendor/` ignored; the
   tour's feed is added only where the tour is offered, so no other demo shows a Files button:
@@ -1037,13 +1084,13 @@ App:
   even with Agent worktrees off (`useWorktreesShown`, `isTourFolder`: `tour`, `tour-2`, ...), and
   only there.
   The panel's actions: "Tour story: answer the pitch (first game)" / "(second game)" /
-  "(own words)" answer the lead's pitch as the person would; "Tour story: the lead's pitch waits
-  until nudged" has the next lead name itself, then wait for `Tour.nudge` before it pitches
-  and opens its team; "Tour story: Core stays quiet until nudged" leaves the next Core
-  idle at its prompt until a nudge; "Tour story: World asks about the hero's colour"
-  has the next World ask "What colour should the hero be?" while Core and Feel work on, and wait
-  for the answer before it polishes, and "Tour story: answer World's
-  question (Red)" answers it; "Tour story: no page (as on a computer without Node or Python)"
+  "(own words)" answer the lead's pitch as the person would; "Tour story: the lead's team waits
+  until nudged" has the next lead name itself and show its page, then wait for `Tour.nudge`
+  before it opens its builders; "Tour story: Rules stays quiet until nudged" leaves the next
+  Rules idle at its prompt until a nudge, the pitches with it; "Tour story: Arena asks about the
+  pickups" has the next Arena ask "What should the pickups do?" while Rules works on, and wait
+  for the answer before it polishes, and "Tour story: answer Arena's question (Dash further)"
+  answers it; "Tour story: no page (as on a computer without Node or Python)"
   makes the next `Tour.prepare` answer `page: false` (no server, no page, the steps for them left
   out); "Tour story: keeping fails" makes the next `Tour.keep` reject, for the closing card's
   error line and Try again; "Tour agent: exits to its shell" ends the lead's program with its
@@ -1056,7 +1103,7 @@ App:
   answer before it goes on, and the tour's coach points at its terminal meanwhile. Addresses:
   `&tourScreen=startup|sign-in|hooks` (`&tourScreenMs=<n>` answers the screen after n ms),
   `&tourAgent=quiet|permission`, `&tourStory=off` (stop after the lead names itself),
-  `&tourTeam=quiet`, `&tourMate=quiet` (Core idle), `&tourMate=asks` (World's question),
+  `&tourTeam=quiet`, `&tourMate=quiet` (Rules idle), `&tourMate=asks` (Arena's question),
   `&tourAgent=shell`, `&tourPage=none`, `&tourKeep=fails`, `&tourPatienceMs=<n>` (the UI's wait
   before nudging).
   As the agents go, the tour's driver (`frontend/tour/src/driver.ts`, `useTourDriver.ts`)
@@ -1088,7 +1135,7 @@ App:
   (`talk`, once a teammate has written to another teammate, not the lead: the sender's Messages
   tab); "One of them waits on you. The rest keep working." (`mate-ask`, while a teammate's
   question is in the Inbox: the team's windows to look at, the Inbox to press); "See the files blink? That's an agent, writing."
-  (`files`, once a teammate's work has changed a file; the cue "Open your Files. I'll wait." marks the
+  (`files`, once a teammate's work has changed a file; the cue "Code's going in. Open your Files." marks the
   rail's Files button, and the line comes once the panel is on screen, which is all the step asks);
   "A model, made
   from nothing. Go on. Spin it." (`shape`, the model's tab, in the pane of the teammate that
@@ -1118,7 +1165,8 @@ App:
   permission. Read it first." while an agent of the story has an Unblock row waiting in the Inbox. End tour
   sits in the footer; while another project is on screen, a small bar stands in for it. A run
   kept in session storage by a version with other steps is dropped, not followed. The specs
-  (`tour.spec.tsx`, `tour-driver.spec.tsx`, `tour-story.spec.tsx`, with `support/tour.tsx`) read
+  (`tour.spec.tsx`, `tour-driver.spec.tsx`, `tour-story*.spec.tsx`, with `support/tour.tsx` and
+  `support/tour-story.tsx`) read
   the caption from the page itself, as the approval's modal hides the rest from role queries.
 - **Boot failures:** each fails the first attempt as the runner would, so a transient one
   retries on its own and the others wait for Retry (an incompatible runner, or a workspace
@@ -1198,13 +1246,59 @@ App:
   name line ends in "#812" tinted by its state (its page opens from the row's actions under the
   pointer), and the work's changes item (in the showcase, select its row) has
   a "#812" chip in its row, which opens the page in the browser.
-- **Nova:** the App section's group for Nova (Preferences > Experimental >
-  Nova, which needs the experimental channel). "Off", "Starting",
-  "Downloading, size unknown", "Downloading", "Ready" and "Failed" put the row in that state
-  without a reboot: the note under its description reads "Starting the download…", "Downloading
-  pi…", the download's megabytes, "Ready.", or the error in red with Try again. Switching it on in
-  the demo plays a download of pi's size over a few seconds (`frontend/demo/src/nova.ts`).
-  A runner from before revision 16 offers no row at all.
+- **Shell for new terminals:** the App section's group for Preferences > Terminal > Shell
+  (`frontend/demo/src/shells.ts`). The demo starts as a runner on Linux or macOS whose system shell
+  is zsh, with bash, zsh, fish and PowerShell 7 installed. "Windows shells" lists Command Prompt,
+  Windows PowerShell and PowerShell 7 with Command Prompt as the system's, "Only the system shell"
+  leaves bash alone, and "Picked shell not installed" picks fish where it's gone, so the row reads
+  "fish (not installed)" and says new terminals start the system shell. Specs use
+  `onlySystemShell` of `support/backend.ts`.
+- **Machines:** the App section's group for the machines a project's terminals run on
+  (`frontend/core/src/machines.ts`), each by its runner's id, which no runner offers yet, so the
+  demo lists none until it runs one of these. What it shows needs Experimental and its Machines
+  switch on (Preferences > Experimental); off, the app shows one machine's worth whatever is
+  listed. "One other machine" and "Two other machines" list laptop (this computer) with vps (and
+  gpu-box): "+ Terminal" gets a ⌄ beside it, whose menu opens a terminal on laptop or on one of
+  them, the shortcut's keys on the row it opens on (the selected terminal's machine). A terminal
+  there has a server cut into its icon's corner, in the tab and the window header, and "on vps"
+  after its name. "gpu-box can't be reached" greys out its menu row with "can't reach" and dims its
+  terminals' icons, their server and "on gpu-box" in the warning ink; "vps needs an update" greys
+  vps's row with "needs an update", and its terminals' headers say to update Novadeck on vps. "No
+  other machines" leaves "+ Terminal" alone. "Selected runs on vps" and "Selected runs on gpu-box"
+  move the selected terminal there (listing the machine where it isn't), for the marks on a
+  terminal the demo already has. "vps away, with its projects" has vps out of reach and lists its
+  kept projects, api and web, greyed under the switcher's projects ("on vps · can't be reached");
+  "vps back" connects it and takes them away. Specs list machines with `listMachines`, and a
+  machine's kept projects with `awayProjects`, from `support/backend.ts`.
+- **Linked machines > Browsers:** Preferences > Machines' Browsers
+  (`architecture/multi-runner-3b-ui.md`) lists every browser signed in, one list across machines,
+  each tile lit while connected: "Browsers: two, one this one" (a phone connected now, marked
+  "This browser", with its own "This browser" card above, whose Sign out signs the page out, and
+  a browser last seen, both through vps), "one never seen" (adds "Not seen yet"), "still asking"
+  ("Asking which browsers are signed in.") and "none" ("No browser is signed in yet."). Sign out
+  and Rename act at once; "Browsers: actions fail" makes them, and Sign in a browser, fail as an
+  unreachable runner's do, until pressed again. Sign in a browser makes a made-up link and code
+  through a machine's door: "Doors: through vps" (this computer is a desktop app), "Doors: two"
+  (a "through" picker of vps or gpu-box), "Doors: still asking" and "Doors: none open" (greyed,
+  with why); "Sign-in codes: run out at once" makes the next code say it ran out.
+- **Linked machines > Machines on after this window opened:** a window follows the other
+  machines only where Machines was on as it started, so one it came on in after offers "Reload to
+  see your machines" at the top of Preferences > Machines ("This window"); the reload keeps the
+  runner and its terminals. Pressed again, the window follows them again.
+- **Linked machines > This computer:** Preferences > Machines > This computer, the desktop's
+  listener for other devices (architecture/runner-service.md, "Step 2"). Turning it on with an
+  https address (or http on 127.0.0.1 at its port) shows "On. Others open …" and opens laptop's
+  door, so Sign in a browser can go through it; turning it off shuts the door again. "This
+  computer: reachable" and "off" set it so at once; "port taken" shows the failure under a
+  switch left on; "next turn-on fails" makes the next turn-on or Save end in that failure.
+- **Sign-in page:** what a runner's page shows a browser before the app (`frontend/ui/src/page`),
+  by its states: Needs sign-in, Signing in, Code refused, Signed out here, Can't reach, and
+  Sign-in closed (Machines off there, or full), which offers Try again; and a phone's page over
+  the tunnel ("Phone: …"): pair (Scan a QR code signs in), pairing, code refused, waiting for its computer, signed out,
+  can't reach, full, "This relay needs an update" and "Your computer needs an update", whose
+  Reloads sign in. In the
+  previews the page's gate shows it in place of the demo and its panel: type any code to come
+  back (one with "wrong" in it is refused), or reload.
 - **Guides:** "Toggle icon guides" draws a dashed box over every icon (`svg.lucide`) and a
   dashed line through its middle, 20 px past each side, both 1 px and half see-through
   (`--icon-guide-color` changes them), for checking how icons line up with their text;
@@ -1815,7 +1909,8 @@ passed, and with `stayAwake` off, and turning the switch off or on clears it.
 The runner decides what counts
 (`agentAtWork` in `backend/runner/src/terminals/working.ts`: a turn not held on the person's
 answer, subagents running on after a turn, or jobs or a wake-up the agent waits on) and tells
-the main process over the runner's parent port (`RunnerOptions.working`, the `working` report);
+the main process over its own connection to the runner (`host.working`, "Host" in
+backend-api.md);
 the page tells it what the person wishes, a `KeepAwakeWish` (`{ on, always, until }`, in
 `@novadeck/protocol/bridge`) through `keepAwakeFor` on the bridge, and hears whether a hold is
 taken right now through `onKeepAwake`, which the cup's tooltip says. The main
@@ -2082,7 +2177,9 @@ and the runner's, run together, starved the
 smaller CI runners enough to time out. What each task waits for, and why, is in [dev-docs/build-graph.md](build-graph.md).
 Tests use Vitest: UI behaviour specs run in Vitest Browser Mode on Chromium, and
 MSW covers HTTP behavior. The PR workflows run formatting, lint, typechecking,
-builds, and PR metadata checks on Linux. Linux runs every package and repository test on
+builds, and PR metadata checks on Linux. The test jobs that run the runner's tests (Linux and
+Windows's third parts, macOS's first, the `system` rows) and the E2E jobs run on the runner's
+Node (`backend/runner/node.json`), every other job on the repository's. Linux runs every package and repository test on
 every pull request, in three parts. Windows and macOS run only when the change affects a
 package that declares `"novadeck": { "platform": "system" }`, or a file outside every package
 (`scripts/quality/plan`): Windows runs every test, and macOS, once every Linux job has passed,
@@ -2111,7 +2208,9 @@ disabled for PR runs.
 
 Tests that sometimes fail for reasons outside the change under test are registered in
 `scripts/flakes/register.json`: each by the jobs it fails, its test, a signature its
-failure's log matches, what is known of its cause and where it was seen. When a Quality
+failure's log matches, what is known of its cause and where it was seen. One with no test
+matches an error Vitest caught outside any test by that error's own lines, or, where nothing
+failed that names a test, the job's whole log. When a Quality
 (a pull request's packaging included), E2E or Package run fails, the Known Flakes workflow reads its failed jobs'
 logs with main's register. If every failure is a known flake, it reruns the failed jobs
 once, unless the run was rerun meanwhile or its pull request has moved on, and records why
@@ -2179,6 +2278,9 @@ Artifacts go to `apps/desktop/release/`:
   Applications from, and `novadeck-mac-universal.zip`, which updates install from.
 - Windows x64: `novadeck-win-x64-setup.exe`, a one-click installer that installs for the
   current user without an administrator prompt.
+- The headless server for Linux, x64 and arm64: `novadeck-server-<version>-linux-<arch>.tar.gz`,
+  built by `pnpm package:server` into `dist/server`, with `install-server.sh` beside it in
+  releases; see [server.md](server.md).
 
 None of the names carries a version, so `releases/latest/download/<name>` is always the
 newest stable build. The ZIP and the AppImage are not advertised: `install.sh` installs
@@ -2238,6 +2340,17 @@ checks that the release is published, is a prerelease, carries every package, `l
 and `install.sh`, and is newer than the current stable release, then clears **Set as a
 pre-release** and sets it as the latest. No rebuild happens, and GitHub still lets those
 two flags, and the notes, change on an immutable release.
+
+A promotion also needs the nights green at or after the release's commit
+([scripts/nightly/promotion](../scripts/nightly/promotion)): Nightly Quality, every check and
+test on all three systems, and the E2E run on the pinned harnesses it starts once its tests
+are done. The nights are started by hand on `main`, when no pull request waits for the Macs,
+as before a promotion: `gh workflow run quality-nightly.yml --ref main`. E2E's own night,
+against each harness's latest release, is `gh workflow run e2e.yml --ref main -f harness=latest
+-f probes=true`; it catches a harness's drift and doesn't count for a promotion. A failed night
+opens or updates its issue (Nightly Report, [scripts/nightly](../scripts/nightly)), and the
+first green one closes it. They had crons until 2026-12-04, which GitHub started 12 to 25 hours
+late, in the day, beside the pull requests waiting for the same three Macs.
 
 Release notes are written by a model through OpenRouter
 ([scripts/release-notes](../scripts/release-notes)). After each prerelease is published, its

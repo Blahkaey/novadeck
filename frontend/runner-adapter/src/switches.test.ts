@@ -47,13 +47,13 @@ describe("the idle agents setting", () => {
     const app = scripted({ shown: [] })
     const hibernation = app.backend.hibernation!
     expect(hibernation.after.getSnapshot()).toBe(60)
-    hibernation.set(null)
-    expect(hibernation.after.getSnapshot()).toBeNull()
+    hibernation.set(15)
+    expect(hibernation.after.getSnapshot()).toBe(15)
     hibernation.set(240)
     await app.idle()
     expect(hibernation.after.getSnapshot()).toBe(240)
     expect(app.of("settings")).toEqual([
-      { hibernateAfterMinutes: null },
+      { hibernateAfterMinutes: 15 },
       { hibernateAfterMinutes: 240 },
     ])
     app.stop()
@@ -69,32 +69,6 @@ describe("the idle agents setting", () => {
     expect(after.getSnapshot()).toBe(15)
     await app.idle()
     expect(after.getSnapshot()).toBe(60)
-    app.stop()
-  })
-})
-
-describe("the agent modes setting", () => {
-  it("shows what the runner said, and changes it there", async () => {
-    const app = scripted({ shown: [] })
-    const agentModes = app.backend.agentModes!
-    expect(agentModes.enabled.getSnapshot()).toBe(false)
-    agentModes.set(true)
-    expect(agentModes.enabled.getSnapshot()).toBe(true)
-    await app.idle()
-    expect(app.of("settings")).toEqual([{ agentModes: true }])
-    app.stop()
-  })
-
-  it("goes back when the runner could not change it", async () => {
-    const app = scripted({
-      shown: [],
-      saveSettings: () => Promise.reject(new WireError("DISCONNECTED")),
-    })
-    const { enabled, set } = app.backend.agentModes!
-    set(true)
-    expect(enabled.getSnapshot()).toBe(true)
-    await app.idle()
-    expect(enabled.getSnapshot()).toBe(false)
     app.stop()
   })
 })
@@ -176,6 +150,55 @@ describe("the tour", () => {
     const app = scripted({ shown: [], nova: false, tour: true })
     expect(app.backend.tour!.agent).toBe(app.backend.nova!.fetch)
     expect(app.backend.tour!.agent.getSnapshot()).toEqual({ state: "off" })
+    app.stop()
+  })
+})
+
+describe("the Help menu's Experimental switch", () => {
+  it("isn't offered by a runner from before it (revision 32), which reports no switch", () => {
+    const app = scripted({ shown: [], nova: true })
+    expect(app.backend.tourHelp).toBeUndefined()
+    app.stop()
+  })
+
+  it("shows what the runner said, and changes it there", async () => {
+    const app = scripted({ shown: [], nova: true, tourHelp: false })
+    const { enabled, set } = app.backend.tourHelp!
+    expect(enabled.getSnapshot()).toBe(false)
+    set(true)
+    expect(enabled.getSnapshot()).toBe(true)
+    await app.idle()
+    expect(app.of("settings")).toEqual([{ tourHelp: true }])
+    app.stop()
+  })
+
+  it("goes back when the runner could not change it", async () => {
+    const app = scripted({
+      shown: [],
+      nova: true,
+      tourHelp: false,
+      saveSettings: () => Promise.reject(new WireError("DISCONNECTED")),
+    })
+    const { enabled, set } = app.backend.tourHelp!
+    set(true)
+    await app.idle()
+    expect(enabled.getSnapshot()).toBe(false)
+    app.stop()
+  })
+})
+
+describe("the tour's download of Nova", () => {
+  it("is asked of a runner with the Help menu's switch, whose Nova has none", async () => {
+    const app = scripted({ shown: [], nova: true, tourHelp: false, tour: true })
+    app.backend.tour!.download!()
+    await app.idle()
+    expect(app.of("tour.fetch")).toHaveLength(1)
+    app.stop()
+  })
+
+  it("isn't asked of a runner before it, whose Nova's switch downloads it", () => {
+    const app = scripted({ shown: [], nova: false, tour: true })
+    expect(app.backend.tour!.download).toBeUndefined()
     app.stop()
   })
 })
@@ -591,6 +614,42 @@ describe("the Keep main current setting", () => {
     expect(app.backend.worktrees!.enabled.getSnapshot()).toBe(true)
     await app.idle()
     expect(app.of("settings")).toEqual([{ keepMain: false }])
+    app.stop()
+  })
+})
+
+describe("the shell for new terminals", () => {
+  const linux = { system: "zsh", offered: ["bash", "zsh", "fish"] } as const
+
+  it("isn't offered by a runner from before it (revision 43), which starts the system shell", () => {
+    const app = scripted({ shown: [] })
+    expect(app.backend.terminalShell).toBeUndefined()
+    app.stop()
+  })
+
+  it("shows what the runner said, and picks another there", async () => {
+    const app = scripted({ shown: [], shells: { shell: "system", shells: linux } })
+    const { shell, shells, set } = app.backend.terminalShell!
+    expect(shell.getSnapshot()).toBe("system")
+    expect(shells.getSnapshot()).toEqual(linux)
+    set("fish")
+    expect(shell.getSnapshot()).toBe("fish")
+    await app.idle()
+    expect(app.of("settings")).toEqual([{ shell: "fish" }])
+    app.stop()
+  })
+
+  it("goes back when the runner could not change it", async () => {
+    const app = scripted({
+      shown: [],
+      shells: { shell: "zsh", shells: linux },
+      saveSettings: () => Promise.reject(new WireError("DISCONNECTED")),
+    })
+    const { shell, set } = app.backend.terminalShell!
+    set("bash")
+    expect(shell.getSnapshot()).toBe("bash")
+    await app.idle()
+    expect(shell.getSnapshot()).toBe("zsh")
     app.stop()
   })
 })

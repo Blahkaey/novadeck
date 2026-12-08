@@ -90,6 +90,21 @@ describe("a standalone runner's transcript key file", () => {
     }
   })
 
+  it("reads a key file that holds the 32 bytes themselves, as runners made a named one before", async ({
+    resources,
+  }) => {
+    const path = join(await folder(resources), "transcript-key")
+    // Bytes that are no text at all, as random ones are.
+    const key = Buffer.from(Array.from({ length: 32 }, (_, index) => (index * 37 + 200) % 256))
+    await writeFile(path, key, { mode: 0o600 })
+    const { lines, log } = recording()
+
+    const loaded = await loadTranscriptKeyFile({ path, platform: process.platform, log })
+    expect(Buffer.from(loaded ?? []).equals(key)).toBe(true)
+    expect(await readFile(path)).toEqual(key)
+    expect(lines).toEqual(["info transcript-key.loaded"])
+  })
+
   it("is written in place, still only where none is, on a volume without hard links", async ({
     resources,
   }) => {

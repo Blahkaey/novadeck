@@ -11,9 +11,9 @@ import { linesOf } from "../../store/file-rewrite"
 import type { FileActions } from "../../store/item-store"
 import { fileText, unreadableNow } from "../../store/text-doc"
 import { useContent, useFileDoc } from "../../store/use-item-store"
-import { MarkdownFile } from "./DocumentViewer"
+import { MarkdownFile, usePictureSource } from "./DocumentViewer"
 import { fileBlockOf, fileKey, type FileDoc } from "./file-doc"
-import { FileViewer } from "./FileViewer"
+import { FileViewer, useBeside } from "./FileViewer"
 import { isMarkdown } from "./markdown"
 import { previewFor } from "./previews"
 import { readOnlyText } from "./uneditable"
@@ -99,6 +99,9 @@ const TextFile = ({
     () => (whole && previewFor(doc.path) ? listingOf(doc.path, doc.text) : undefined),
     [whole, doc.path, doc.text],
   )
+  // The pictures the Markdown file shows, read again with each load of the file.
+  const beside = useBeside(item.id, itemStore.part, target)
+  const pictures = usePictureSource(beside, content)
   const documentEditor = isMarkdown(doc.path) ? (
     <div className="pane-reader artifact-document">
       <MarkdownFile
@@ -117,6 +120,7 @@ const TextFile = ({
           )
         }
         ranges={ranges}
+        pictures={pictures}
       />
     </div>
   ) : undefined

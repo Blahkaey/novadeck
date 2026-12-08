@@ -1,12 +1,38 @@
 import { portChannel, socketChannel, type Channel, type MessagePortLike } from "./channel.js"
 import { WireError } from "./errors.js"
+import type { ServerIdentity } from "./handshake.js"
+
+/** What a server's handshake answered of itself, on one channel. */
+export type Answer = {
+  readonly epoch: string
+  /** The server's revision of the contract. */
+  readonly revision: number
+  /** Who the server is; none from one that doesn't say. */
+  readonly server?: ServerIdentity
+}
 
 /** How a client reaches a server. See `websocket`, `messagePort` and `brokeredPort`. */
 export type Transport = {
-  /** Sent in the handshake. Trusted transports omit it. */
-  readonly token?: string
+  /**
+   * Sent in the handshake. Trusted transports omit it. Read once `connect` resolves, so a
+   * transport may settle it as each channel opens.
+   */
+  readonly token?: string | undefined
+  /**
+   * Readies what the next channel needs before it is opened, such as a one-use token asked for
+   * elsewhere: the connection's time to open and complete its handshake starts only once this
+   * settles, so it bounds its own wait, and gives up when `signal` aborts (the connection
+   * closing). A rejection fails that attempt, as `connect`'s does.
+   */
+  prepare?(signal: AbortSignal): Promise<void>
   /** Opens one channel. Rejects with `CLOSED` when the transport can never connect again. */
   connect(signal: AbortSignal): Promise<Channel>
+  /**
+   * Told of each channel's handshake once the server answered it, before the session is used:
+   * throws to refuse the session (a `WireError`, whose code the connection reports), as when
+   * another server answered than the one expected.
+   */
+  opened?(channel: Channel, answer: Answer): void
 }
 
 /**

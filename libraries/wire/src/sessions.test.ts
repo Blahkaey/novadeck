@@ -6,6 +6,8 @@ import { wireContract } from "./handshake.js"
 import {
   createSessions,
   revokeGraceMs,
+  type Permission,
+  type ProvenSession,
   type Session,
   type SessionContext,
   type SessionsOptions,
@@ -119,6 +121,7 @@ const serve = (options: Partial<SessionsOptions> = {}) => {
           epoch: string
           protocolVersion: number
           device?: { id: string; name: string }
+          server?: { id: string; name: string }
         }>
       }
       echo: (input: string) => Promise<string>
@@ -279,6 +282,20 @@ describe("createSessions", () => {
     expect(admitted).toEqual([session])
     expect(session.authenticated).toBe(false)
     await expect(client.echo("hi")).rejects.toMatchObject({ code: "UNAUTHORIZED" })
+  })
+
+  it("tells each client who it is, where it's given, and nothing of it before a proof", async () => {
+    const server = { id: "6f1c2b9e-3d4a-4b5c-8d6e-7f8091a2b3c4", name: "workbox" }
+    const named = serve({ server }).open()
+    await expect(
+      named.client.wire.handshake({ protocolVersion: oldestClient - 1, token: "wrong" }),
+    ).rejects.not.toHaveProperty("data.server")
+    await expect(named.handshake()).resolves.toEqual({
+      epoch: expect.any(String),
+      protocolVersion: revision,
+      server,
+    })
+    await expect(serve().open().handshake()).resolves.not.toHaveProperty("server")
   })
 
   it("names its epoch, a fresh one by default", () => {
@@ -477,6 +494,162 @@ describe("createSessions", () => {
     expect(phone.session.device).toBeUndefined()
   })
 
+  it("names whom each session proved itself as, and none before it has", async () => {
+    const { open } = serve()
+    const verify = (token: string | undefined): Verdict =>
+      token === "phone" ? { device: { id: "d1", name: "Phone" } } : token === "secret"
+    const phone = open({ verify })
+    expect(phone.session.principal).toBeUndefined()
+    await phone.client.wire.handshake({ protocolVersion: revision, token: "phone" })
+    expect(phone.session.principal).toEqual({ device: { id: "d1", name: "Phone" } })
+    const owner = open({ verify })
+    await owner.handshake()
+    expect(owner.session.principal).toEqual({ owner: true })
+    // A transport may say the owner in full, as `true` does.
+    const spelled = open({ verify: () => ({ owner: true }) })
+    await spelled.handshake()
+    expect(spelled.session.principal).toEqual({ owner: true })
+    expect(spelled.session.device).toBeUndefined()
+    // A session that proves itself again is whoever its latest token proves.
+    await phone.handshake()
+    expect(phone.session.principal).toEqual({ owner: true })
+  })
+
+  it("keeps whom a session was when the app refuses its handshake again", async () => {
+    let admitting = true
+    const { open } = serve({
+      admit: () => {
+        if (!admitting) throw new ORPCError("FULL", { status: 429 })
+      },
+    })
+    const verify = (token: string | undefined): Verdict =>
+      token === "phone" ? { device: { id: "d1", name: "Phone" } } : token === "secret"
+    const { client, session, handshake } = open({ verify })
+    await handshake()
+    admitting = false
+    await expect(
+      client.wire.handshake({ protocolVersion: revision, token: "phone" }),
+    ).rejects.toMatchObject({ code: "FULL" })
+    expect(session.principal).toEqual({ owner: true })
+  })
+
+  it("keeps whom a session was, and serves it as before, when a second handshake is refused", async () => {
+    const { open } = serve()
+    const verify = (token: string | undefined): Verdict =>
+      token === "phone" ? { device: { id: "d1", name: "Phone" } } : false
+    const { client, session } = open({ verify })
+    await client.wire.handshake({ protocolVersion: revision, token: "phone" })
+    // A token it doesn't know, then a revision it doesn't serve: neither proves anyone else.
+    await expect(
+      client.wire.handshake({ protocolVersion: revision, token: "stranger" }),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" })
+    await expect(
+      client.wire.handshake({ protocolVersion: oldestClient - 1, token: "phone" }),
+    ).rejects.toMatchObject({ code: "INCOMPATIBLE_PROTOCOL" })
+    expect(session.principal).toEqual({ device: { id: "d1", name: "Phone" } })
+    expect(session.authenticated).toBe(true)
+    await expect(client.echo("hi")).resolves.toBe("hi")
+  })
+
+  it("serves every call of a proven session when the app gives no `permits`", async () => {
+    const { open } = serve()
+    const verify = (token: string | undefined): Verdict =>
+      token === "phone" ? { device: { id: "d1", name: "Phone" } } : token === "secret"
+    const owner = open({ verify })
+    await owner.handshake()
+    const phone = open({ verify })
+    await phone.client.wire.handshake({ protocolVersion: revision, token: "phone" })
+    await expect(owner.client.echo("hi")).resolves.toBe("hi")
+    await expect(phone.client.echo("hi")).resolves.toBe("hi")
+    await expect(phone.client.ticks()).resolves.toBeDefined()
+  })
+
+  it("asks the app's `permits` of each call, refusing one it forbids while the connection goes on", async () => {
+    const failed = vi.fn<(path: readonly string[], error: unknown) => void>()
+    const asked: [Session["principal"], string][] = []
+    // A device may not echo, told why, nor stream ticks, told nothing.
+    const permits = (session: ProvenSession, path: readonly string[]): Permission => {
+      asked.push([session.principal, path.join(".")])
+      if (!("device" in session.principal)) return true
+      if (path[0] === "echo") return { forbidden: "Only the owner may echo." }
+      return path[0] !== "ticks"
+    }
+    const { open, started } = serve({ permits, failed })
+    const verify = (token: string | undefined): Verdict =>
+      token === "phone" ? { device: { id: "d1", name: "Phone" } } : token === "secret"
+    const phone = open({ verify, maxCalls: 1 })
+    await phone.client.wire.handshake({ protocolVersion: revision, token: "phone" })
+    // The handshake is the wire's: never asked of.
+    expect(asked).toEqual([])
+
+    await expect(phone.client.echo("hi")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      status: 403,
+      message: "Only the owner may echo.",
+    })
+    await expect(phone.client.ticks()).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 })
+    // What was refused never ran, holds no call, and leaves the session as it was.
+    expect(started).toEqual([])
+    expect(phone.session.closed).toBe(false)
+    expect(phone.terminate).not.toHaveBeenCalled()
+    const made = await phone.client.made()
+    await expect(made.next()).resolves.toEqual({ done: false, value: 1 })
+    expect(
+      failed.mock.calls.map(([path, error]) => [
+        path.join("."),
+        (error as ORPCError<string, unknown>).code,
+      ]),
+    ).toEqual([
+      ["echo", "FORBIDDEN"],
+      ["ticks", "FORBIDDEN"],
+    ])
+
+    const owner = open({ verify })
+    await owner.handshake()
+    await expect(owner.client.echo("hi")).resolves.toBe("hi")
+    expect(asked).toEqual([
+      [{ device: { id: "d1", name: "Phone" } }, "echo"],
+      [{ device: { id: "d1", name: "Phone" } }, "ticks"],
+      [{ device: { id: "d1", name: "Phone" } }, "made"],
+      [{ owner: true }, "echo"],
+    ])
+  })
+
+  it("refuses a forbidden call as FORBIDDEN even while the session is at its call limit", async () => {
+    const { open, held } = serve({ permits: (_, path) => path[0] !== "echo" })
+    const { client, handshake } = open({ maxCalls: 1 })
+    await handshake()
+    const holding = client.held()
+    await expect(client.echo("hi")).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(client.made()).rejects.toMatchObject({ code: "RESOURCE_LIMIT" })
+    held.forEach((release) => release())
+    await expect(holding).resolves.toBe("released")
+  })
+
+  it("asks `permits` only of a session that proved itself", async () => {
+    const permits = vi.fn<(session: ProvenSession, path: readonly string[]) => Permission>(
+      () => true,
+    )
+    const { open } = serve({ permits })
+    const { client } = open()
+    await expect(client.echo("hi")).rejects.toMatchObject({ code: "UNAUTHORIZED" })
+    expect(permits).not.toHaveBeenCalled()
+  })
+
+  it("answers a call whose `permits` fails as a failure of the app, told and mapped", async () => {
+    const failed = vi.fn<(path: readonly string[], error: unknown) => void>()
+    const { open } = serve({
+      failed,
+      permits: () => {
+        throw new AppError("No rules.")
+      },
+    })
+    const { client, handshake } = open()
+    await handshake()
+    await expect(client.echo("hi")).rejects.toMatchObject({ code: "APP", message: "No rules." })
+    expect(failed).toHaveBeenCalledWith(["echo"], expect.any(AppError))
+  })
+
   it("tells a refused client why, when the transport says", async () => {
     const { open } = serve()
     const { client, session } = open({ verify: () => ({ refused: "revoked" }) })
@@ -526,5 +699,34 @@ describe("createSessions", () => {
     await expect(phone.client.echo("hi")).resolves.toBe("hi")
     await expect(owner.client.echo("hi")).resolves.toBe("hi")
     expect(sessions.connected("d2")).toBe(true)
+  })
+
+  it("ends every session of a linked server when its link ends, and only those", async () => {
+    const closed = vi.fn<(session: Session) => void>()
+    const { sessions, open } = serve({ closed })
+    const link = (runnerId: string): Verdict => ({ link: { runnerId, name: "vps" } })
+    const verify = (token: string | undefined): Verdict =>
+      token === "d1" ? { device: { id: "d1", name: "Phone" } } : link(token ?? "")
+    const proved = async (token: string) => {
+      const opened = open({ verify })
+      await opened.client.wire.handshake({ protocolVersion: revision, token })
+      return opened
+    }
+    const vps = await proved("r1")
+    const gpu = await proved("r2")
+    // A device whose id is the link's runner id is no link.
+    const phone = await proved("d1")
+    expect(vps.session.principal).toEqual({ link: { runnerId: "r1", name: "vps" } })
+    expect(vps.session.device).toBeUndefined()
+
+    sessions.revokeLink("r1")
+    expect(closed.mock.calls.map(([session]) => session)).toEqual([vps.session])
+    await expect(vps.client.echo("hi")).rejects.toMatchObject({ code: "UNAUTHORIZED" })
+    await new Promise((resolve) => setTimeout(resolve, revokeGraceMs + 20))
+    expect(vps.terminate).toHaveBeenCalledOnce()
+    expect(gpu.terminate).not.toHaveBeenCalled()
+    await expect(gpu.client.echo("hi")).resolves.toBe("hi")
+    sessions.revokeLink("d1")
+    await expect(phone.client.echo("hi")).resolves.toBe("hi")
   })
 })

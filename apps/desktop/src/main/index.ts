@@ -24,6 +24,7 @@ import {
   ipcMain,
   type IpcMainEvent,
   Menu,
+  MessageChannelMain,
   nativeImage,
   nativeTheme,
   net,
@@ -82,6 +83,7 @@ import { logNewDumps } from "./logs/crash-dumps.js"
 import { goneBadly, goneData } from "./logs/process-gone.js"
 import { registerLogIpc } from "./logs/ui.js"
 import { updateLogOn } from "./logs/updates.js"
+import { followMachines } from "./machines/index.js"
 import { applyBadge, registerBadgeIpc } from "./notices/badge.js"
 import { notificationOptions, registerNoticeIpc, showNotices } from "./notices/notices.js"
 import { ntdllQuery, platformQuiet, registerQuietIpc, windowsProbe } from "./notices/quiet.js"
@@ -116,6 +118,7 @@ import {
   murmurEngine,
   relayPath,
   tourAssets,
+  webFolder,
   releaseRepository,
   voiceEngine,
   waitForUi,
@@ -124,6 +127,7 @@ import { logRunnerEvents, startRunner, type RunnerEnd, type RunnerProcess } from
 import { registerSandboxIpc, sandboxState } from "./sandbox.js"
 import { loadTranscriptKey } from "./transcript-key.js"
 import { buildFacts } from "./updates/build.js"
+import { followSetup, keepCopyFacts, launchFactsOf, localDay } from "./updates/copy-facts.js"
 import { updateNewsOf } from "./updates/news.js"
 import { rememberReopen } from "./updates/quit-install.js"
 import { keepUpdateState } from "./updates/state.js"
@@ -328,6 +332,29 @@ const updateState = keepUpdateState(join(app.getPath("userData"), "update.json")
 // builds, which kept no last-run version, made it too. Read here, before the runner starts,
 // so this launch's own database doesn't count; see `whatsNewAtLaunch`.
 const ranBefore = existsSync(join(app.getPath("userData"), "workspace.sqlite"))
+// How long this copy has been in use and how far it got with agents, which the day's first
+// launch check says (./updates/copy-facts.ts). Its first day is kept here, before the runner
+// makes its database, so a copy that was in use before reads as `old`, never as new.
+const copyFacts = keepCopyFacts(join(app.getPath("userData"), "copy.json"))
+const firstRun = ((): string | "old" => {
+  try {
+    return copyFacts.settleFirstRun(ranBefore, localDay(new Date()))
+  } catch (error) {
+    warnings("updates")("The copy's first day was not kept.", error)
+    return ranBefore ? "old" : localDay(new Date())
+  }
+})()
+// What the runner tells of agents: installed here, or one ran, which is kept for good.
+const agentSetup = followSetup({
+  started: copyFacts.read().agentStarted,
+  record: () => {
+    try {
+      copyFacts.recordAgentStarted()
+    } catch (error) {
+      warnings("updates")("That an agent started was not kept.", error)
+    }
+  },
+})
 // The log of updating, in the main process's log; see `updateLogOn` in ./logs/updates.ts.
 const updatesLog = updateLogOn(logger.for("updates"))
 
@@ -340,6 +367,9 @@ let remote: RemoteSettings | undefined
 let remoteState: RemoteState = "connecting"
 let connectionRestart = false
 let settingsWindow: Promise<void> | undefined
+// Other machines the app follows; set once its own runner starts, and does nothing until a page
+// asks. None while the app connects to a remote runner.
+let machines: { close(): Promise<void> } | undefined
 // Names this run of the app; see `PortableHost.run`.
 const run = randomUUID()
 
@@ -393,6 +423,12 @@ const updates = updating({
   quitting,
   startBundle: copies.startBundle,
   startInstalledImage: copies.startInstalledImage,
+  launch: launchFactsOf({
+    firstRun,
+    kept: copyFacts,
+    setup: agentSetup.setup,
+    warn: warnings("updates"),
+  }),
 })
 // What is new after an update, and in the version a portable copy is offered.
 const news = updateNewsOf({
@@ -447,7 +483,8 @@ const shutDown = (): Promise<RunnerEnd> =>
     persist: () => runner?.persist(),
     save: () => saveWindows(appWindows()),
     closeRunner: () => runner?.close(),
-    closeServer: () => server?.close(),
+    // Beside the runner's close, so its relays to other machines end as the app does.
+    closeServer: () => Promise.all([server?.close(), machines?.close()]).then(() => undefined),
   })
 
 // The page's Inbox count on the app's icon, as this platform shows one.
@@ -782,6 +819,9 @@ const launch = async (): Promise<void> => {
     await session
       .fromPartition(pagesPartition)
       .setProxy({ proxyRules: remote.pagesProxy, proxyBypassRules: "<-loopback>" })
+  // A remote runner is another machine's, started and ended where it runs: the app makes no
+  // owner's connection to it (`host.*`), hands it no transcript key, and quitting only drops
+  // the app's connections to it.
   if (remote) runner = linkRemote(remote)
   else
     runner = startRunner({
@@ -791,13 +831,20 @@ const launch = async (): Promise<void> => {
       database: join(app.getPath("userData"), "workspace.sqlite"),
       relay: relayPath(),
       tour: JSON.stringify(tourAssets()),
+      web: webFolder(),
       engine: voice.manifest,
       source: voice.source,
       murmurEngine: murmur.manifest,
       murmurSource: murmur.source,
       softwareGraphics,
+      version: app.getVersion(),
       log: (start) => JSON.stringify(logSetup(start)),
-      events: { ...logRunnerEvents(logger, !app.isPackaged), working: keepAwake.working },
+      events: {
+        ...logRunnerEvents(logger, !app.isPackaged),
+        working: keepAwake.working,
+        agentsFound: agentSetup.found,
+        agentRan: agentSetup.started,
+      },
     })
   // A port is shell access: only the main frame of this app's own window showing its
   // own UI may ask for one.
@@ -806,6 +853,20 @@ const launch = async (): Promise<void> => {
     allow: (event) => appWindow(event) !== undefined,
     deliver: (port) => runner?.deliver(port) ?? false,
   })
+  // Following other machines is the app's own runner's: a remote runner's machines are followed
+  // where it runs.
+  if (!remote)
+    machines = followMachines({
+      ipc: ipcMain,
+      fromApp: (event) => appWindow(event) !== undefined,
+      pages: () => appPages(appWindows()),
+      channel: () => new MessageChannelMain(),
+      deliver: (port) => runner?.deliver(port) ?? false,
+      storage: safeStorage,
+      platform: process.platform,
+      file: join(app.getPath("userData"), "machine-credentials"),
+      log: logger.for("machines"),
+    })
   // The window follows the page: native menus and the page's prefers-color-scheme use
   // its scheme, and the window its ground.
   registerAppearanceIpc(ipcMain, {

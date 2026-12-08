@@ -8,7 +8,9 @@ in `frontend/runner-adapter/src/`.
 ## Run and test
 
 Use the repository's Node.js 26 and pnpm versions, and Rust (rustup), which builds the
-relay. `node-pty` is a native dependency;
+relay. The runner itself ships on the Node Electron bundles (`backend/runner/node.json`, 24
+with Electron 45), which CI runs its tests on: see "The runner ships on another Node" in
+[development.md](development.md). `node-pty` is a native dependency;
 installation can require Python and a C/C++ toolchain for your platform.
 `node-pty` is pinned exactly to `1.2.0-beta.14` for its native cleanup fixes and
 correct macOS spawn-helper permissions. One local patch
@@ -94,16 +96,33 @@ without it.
 The CLI and the desktop app's runner share one lifecycle (`backend/runner/src/lifecycle.ts`);
 only where the transcript key comes from and the desktop's watch on its main process differ.
 
+- **Name.** The CLI's `NOVADECK_RUNNER_NAME` names the runner where its handshake says who it
+  is (see [Wire contract](#wire-contract)), as `vps`; the machine's host name when unset. The
+  desktop app's runner always takes the host name.
 - **Data folder.** Everything the runner keeps lives beside `NOVADECK_DATABASE`
   (`~/.local/share/novadeck/` by default): `workspace.sqlite`, `shell/`, `uploads/`,
-  `dialogs/`, `voice/`, `murmur/` and `transcript.key`. Keep the folder on a volume that
-  outlives the container or host.
+  `dialogs/`, `voice/`, `murmur/` and `transcript.key`, with `runner.lock` and `runner.json`
+  while a runner holds it. Keep the folder on a volume that outlives the container or host.
+- **One runner per data folder.** A runner over a database file, the CLI's or the desktop
+  app's, takes an exclusive lock on `runner.lock` in its folder before it opens anything there,
+  waiting up to 10 s for one that is still closing; where another still holds it, the runner
+  says so and exits with 1 (`backend/runner/src/runner-lock.ts`); a standalone runner reads or
+  makes its `transcript.key` only once it holds the folder. The lock is SQLite's own on
+  that small database (`fcntl` on Linux and macOS, `LockFileEx` on Windows), so the system lets
+  it go when the process ends, however it ends, and the shells it started don't keep it.
+  While it holds the folder, the runner says who it is in `runner.json`, readable only by its
+  owner: its `pid`, its listener's `port` (null for the desktop app's, and for a standalone one
+  until its listener has its port), its build's `version`
+  (the app's, or the CLI's `NOVADECK_VERSION`; null in a build without one), the contract
+  `revision` it speaks and its `id`. A clean exit removes the file; a crash leaves it, and
+  `readRunnerFile` reads it only while its lock is held, so a stale one names no runner. A
+  runner in memory, with no database file, holds no folder.
 - **Transcript key.** Saved transcripts are sealed with a 32-byte key kept as base64 in
   `transcript.key` beside the database, or in the file `NOVADECK_TRANSCRIPT_KEY_FILE` names
-  (32 raw bytes or standard or URL-safe base64, padded or not).
-  The runner makes it at 0600 where it is missing. A file that holds no key, or can't be
-  read, is never replaced: transcripts are then not kept, and the log says why. A key file
-  other users can read is still used at the default path, with a warning. An explicitly named key file must be private and valid or startup fails. The key keeps transcripts out of the
+  (standard or URL-safe, padded or not, or the 32 bytes themselves, as earlier runners made
+  the file it names). The runner makes it at 0600 where it is missing. A file that holds no
+  key, or can't be read, is never replaced: transcripts are then not kept, and the log says
+  why. A key file other users can read is still used, with a warning. The key keeps transcripts out of the
   database file alone and away from the machine's other users. It does not protect them from
   root, the runner's own user, or a copy of the whole folder. To keep the key encrypted at
   rest, make one (`openssl rand -base64 32`) and point the setting at a systemd credential
@@ -111,6 +130,18 @@ only where the transcript key comes from and the desktop's watch on its main pro
   `NOVADECK_TRANSCRIPT_KEY_FILE=%d/transcript.key`) or a Docker secret
   (`/run/secrets/transcript.key`). A lost key loses the saved transcripts, nothing else.
   The desktop app keeps its key behind the system's keychain instead.
+- **Its own page.** `pnpm build:server` builds the runner and the web page it serves at `/`
+  (Experimental, 3b.1), into the runner's `dist/web`; `NOVADECK_WEB` names another folder. The
+  page is served only while the person's Experimental Machines switch is on there (the
+  `machines` person preference, read at each request; the runner's `sign-in` command turns it
+  on), and is 404 otherwise, as it is with no build. The page is the web app built with
+  `VITE_NOVADECK_SERVED=true`, whose policy reaches only `connect-src 'self' wss:` (build-kit's
+  `servedSources`): its own runner, and other machines over TLS. Each HTML file is sent with its
+  own meta policy as its `Content-Security-Policy` header, so the two can't drift; one that
+  says none isn't served. `index.html` and the files beside it are `no-store`, `assets/` (named
+  by their contents) cached for good; hidden files (`.vite/`) and paths that leave the folder
+  are 404. Packaged, with its own Node, it installs as a headless server: see
+  [server.md](server.md).
 - **Stopping.** SIGTERM, SIGINT and SIGHUP (on Windows Ctrl+C, Ctrl+Break and the console
   closing; Windows has no SIGTERM, and a forced end can't be caught) save every terminal's
   restore state at once, then end the shells and exit, as quitting the desktop app does.
@@ -166,6 +197,15 @@ With a remote runner:
 
 - Shells, agents, projects and files are the runner's machine's. Quitting the app only
   disconnects: the runner and its shells run on, and the next launch finds them.
+- No runner of the app's own starts, so none of what the main process does with one
+  happens: it makes no owner's connection (`host.*`), so it hands over no transcript key
+  (the runner keeps its own, `NOVADECK_TRANSCRIPT_KEY_FILE`), never ends the runner
+  (`host.close`), and doesn't hear whether agents work (`host.working`): keep awake holds
+  the computer only for the time the person sets, never while agents work. Following other
+  machines (Machines) is the app's own runner's, and doesn't start: the preload offers the
+  page no machine's port (`requestMachine` and the rest), so it follows none; the runner's listener
+  for other devices (`listener.*`) is a server's, set where it runs, so it is told as off.
+  Launching and quitting wait on nothing of a runner here.
 - Each connection pings the runner every 20 seconds and is dropped when nothing at all comes
   from the runner within 10 seconds of a ping, or when it takes more than 15 seconds to
   open; every connection is dropped as the machine wakes from sleep. The page then
@@ -745,7 +785,7 @@ const dispose = servePort(runner.sessions, port)
 
 The CLI (`pnpm --filter @novadeck/runner start`) and `startServer` from
 `@novadeck/runner/server` compose the WebSocket form with the HTTP status
-endpoint. They check the owner's token and the runner's devices' own credentials
+endpoint and the runner's own page (`servePage`, `src/page.ts`). They check the owner's token and the runner's devices' own credentials
 (`verify: (token) => tokenCheck(owner)(token) || (runner.device(token) ?? false)`), as
 [Devices](#devices) says.
 
@@ -773,11 +813,17 @@ user's); what tells them apart is who may add and revoke devices.
   the owner. An older client ignores it.
 - **`devices.mint({ name })`** answers `{ device, credential }`, the credential once: the
   runner can't show it again. The owner's only (`FORBIDDEN` to a device, which, unlike
-  `UNAUTHORIZED`, leaves its connection up); 64 devices at once, then `CONFLICT`.
+  `UNAUTHORIZED`, leaves its connection up); 64 devices at once, then `CONFLICT`. The wire's
+  gate refuses it, before the input is read, by the runner's `permits`
+  (`backend/runner/src/permits.ts`): what each principal, the owner or a device, may call.
   **`devices.list()`**, to any connection, gives the devices not revoked, oldest first, each with `createdAt`,
-  `lastSeenAt` (its last handshake or session end) and whether it is `connected` now.
-  **`devices.revoke({ id })`**: the owner may revoke any device, a device only itself.
-  All three are new in revision 6 (`since: 6`).
+  `lastSeenAt` (its last handshake or session end) and whether it is `connected` now, and from
+  revision 39 the page it is bound to (`origin`, null for none) and the linked runner that asked
+  for it (`from`, null for one signed in here).
+  **`devices.revoke({ id })`**: the owner or any device may revoke any device (from revision
+  39; before, a device only itself), as a device can already run anything here and a lost
+  phone must be removable from another device. **`devices.rename({ id, name })`** (39) answers
+  the device renamed, open to the same. The first three are new in revision 6 (`since: 6`).
 - **Revoking** ends the device's sessions at once: their calls are refused, and their sockets
   close a moment later (`revokeGraceMs`), so a device that revoked itself is answered first. The client's reconnection is refused `UNAUTHORIZED` with `{ reason: "revoked" }`, as
   is every later handshake that proves the revoked credential, since its row stays; one that
@@ -793,11 +839,253 @@ user's); what tells them apart is who may add and revoke devices.
   logged only for an id the runner has.
 
 The first device gets its credential from the owner: a client with `NOVADECK_TOKEN` calls
-`devices.mint` (`runner.devices.mint(name)` in `@novadeck/runner-client`). Pairing, such as
-a code the owner approves in the app, is a way to hand that credential over, and needs no
-other change to the protocol. Agents' relays never use these credentials: they reach the
-runner over its local socket, each with its terminal's own token
-([Relay protocol](#relay-protocol)).
+`devices.mint` (`runner.devices.mint(name)` in `@novadeck/runner-client`), or signs a phone or
+browser in by a link (below).
+
+#### Signing in a phone or browser
+
+A web page the runner serves becomes one of its devices by a sign-in link (revision 39;
+architecture/multi-runner-frontend.md, "Step 3b"; `devices/sign-in.ts`):
+
+- **The link.** `devices.invite()`, the owner's or a device's, answers `{ url, code, expiresAt }`:
+  a one-use code, good for ten minutes and kept in memory only (16 at once, the oldest dropped),
+  and the runner's page with it in the fragment, `<page>/#sign-in=<code>`, so it never reaches a
+  log. The page is `NOVADECK_PUBLIC_URL`'s origin over `https:` (or `http:`; `wss:` is `https:`);
+  a runner without one is a `CONFLICT`. The code is 16 of Crockford's base32 letters (80 random
+  bits) in four groups, as `K7QM-2D9X-PR4T-HV8N`, short enough to type: `readSignInCode` in
+  `@novadeck/protocol` reads one as the person types or pastes it (any case, spaces and dashes
+  anywhere, O as 0, I and L as 1, or the whole link), into the only form a handshake takes. The
+  runner's command prints one: `pnpm --filter @novadeck/runner start sign-in`.
+- **Trading it.** The page posts it to the runner's listener, `POST /sign-in` with
+  `{ code, name }` (`account.ts`), from the runner's own page or a `CORS_ORIGINS` one (the
+  request's `Origin`; a trusted one elsewhere, as `pnpm dev:web`'s, gets credentialed CORS). It
+  spends the code and answers `{ device }` with the device's credential in a cookie: a device
+  named as the page names itself ("Firefox on Android") and bound to the page's origin. The cookie
+  is `novadeck-device-<runner id>` (runners on one host share a browser's cookies), `HttpOnly;
+  SameSite=Strict; Path=/`, kept 400 days, and `Secure` wherever a browser keeps a Secure cookie:
+  an `https:` page or a loopback one (`127.0.0.1`, `localhost`, `[::1]`). A page over plain
+  `http:` elsewhere, as a LAN address, would never get a Secure cookie back, so its cookie goes
+  without (a deliberate exception: serve a page over the network over `https:`). Refused, it is
+  `{ error }`: `origin` (403) from any other page or none, `input` (400) for a body that isn't
+  one, `code` (401) for a code spent, expired, never made or mistyped, `off` (403) with Machines
+  off, `full` (409) at 64 devices. `off`, `full` and a device the store can't keep leave the code
+  good. A body over 4 KB is `input` before it is read further, whether or not it says its
+  length. A page whose request still carries a cookie proving a device of that page, not signed
+  out (a link opened in a browser signed in already), signs in as that browser again: the new
+  device replaces it, keeping the name it goes by, and it is signed out (as `devices.revoke`, so
+  on every linked machine too) and no longer listed; at 64 devices it frees its own row, so it is
+  not `full`. A request carrying none is another browser, as a second one is.
+  `POST /sign-out` signs the cookie's device out (as `devices.revoke`) from its own page
+  and clears the cookie: 204, or 401 `{ error: "signed-out" }` for a cookie that proves nothing
+  there, cleared too. Every cookie of the runner's name is tried, so one another page on the
+  host set beside it shuts no one out. Another site's page can call neither with the cookie: a
+  browser sends a SameSite=Strict cookie on no request another site starts, and its `Origin` is
+  refused (403) as it is at the WebSocket upgrade.
+- **A device bound to a page** (`devices.origin`, schema 30) proves itself at the WebSocket
+  upgrade by its cookie (a handshake with no `token`), and is admitted only from that page: from
+  another `Origin`, or none, it is refused as a wrong credential is, and logged. A token given
+  counts over the cookie. A device bound to no page, as one the owner minted or a desktop app's,
+  goes anywhere the listener lets in. The listener lets in, beside `CORS_ORIGINS`, the runner's
+  own page and every page a device not revoked is bound to, asked at each upgrade.
+  `devices.me()` answers the calling session's own device (null for the owner's), so a page
+  signed in by a cookie it can't read knows which listed device is itself.
+- **Behind Experimental.** Making a link, and trading one, are refused unless the person's
+  Experimental Machines switch is on here: the UI's `machines` person preference, which every
+  frontend carries to the runners it follows, read as `"true"`. The runner's command `sign-in`
+  turns it on (stamped now, as a change in a window is) and says so: asking for a link on one's
+  own server is opting in, so a server no desktop follows works too. Turned off, devices signed in
+  keep working: the switch hides the feature, it revokes nothing. Turned off on one device, it
+  stays off: a device that was away and held it on takes the forgotten value rather than giving
+  its own back (`frontend/core`'s `syncPerson`, for every person preference).
+- **Sign-ins told.** Each page signed in is a notice (`devices.signIns`, a live list of the
+  newest 16, newest first: `{ id, device: { id, name }, at, read }`, kept in the store,
+  `device_sign_ins`), told once for the person, not once per frontend: `devices.readSignIns({
+  ids })` marks them read for every frontend, and a device signed out has its notices read too.
+  The UI turns them into Inbox notes ("Firefox on Android signed in through vps"), naming the
+  device as `devices.list` calls it now, and as the notice does once it is signed out.
+- **Its door.** `devices.door()` says where a phone or browser comes in through this runner:
+  `{ url }`, its page, or `{ reason }`: `desktop` (a desktop app's runner, no listener),
+  `no-address` (no `NOVADECK_PUBLIC_URL`), `no-page` (no page build to serve), `off` (Machines
+  off). A machine's door reaches the runners linked to it over the link (`machines.list`'s
+  `door`), `unreachable` while its link is down and `no-page` from a runner before 39.
+- **On linked machines** a page holds no credential, only tickets: `machines.credential` from a
+  device whose session has an origin names it to the machine (`link.device`'s `origin`), which
+  keeps a device row for that page (`origin`, and `from`, the runner that asked) and answers a
+  ticket, `ndt_` and 32 random bytes with `expiresAt`: good for one handshake there, as its
+  `token`, within two minutes, from that page only, kept in memory as its SHA-256 (256 at once, 4 per page, its oldest dropped).
+  A ticket spent or expired is `UNAUTHORIZED` with `{ reason: "ticket" }`, and the page asks for
+  another; one from another page is refused, and spent. The row's own secret is discarded. A
+  machine before 39 would mint a credential good from anywhere, so it is `refused: "outdated"`.
+  A page holding the owner's token (as `pnpm dev:web`'s) goes there by an id of its own, derived
+  from the app's and its origin, so it and the desktop app never replace each other's row.
+  Agents' relays never use these credentials: they reach the runner over its local socket, each
+  with its terminal's own token ([Relay protocol](#relay-protocol)).
+
+### Machines
+
+Runners link to each other as **machines** (architecture/multi-runner.md, step 1): each link is
+one WebSocket on `/api/link`, which one runner dials and both serve and call on (wire's
+`dial`, `serveLinks` and `inbound`, libraries/wire/README.md, "Links"). Over it, linked runners
+tell each other their agents and projects, and carry their agents' messages (step 2, below).
+
+- **Inviting.** `machines.invite()` answers `{ runner, url, invite, expiresAt }`: this runner,
+  the link URL others dial it at, and a one-use invite, `ndi_<id>_<secret>`, good for ten
+  minutes and kept in memory only (16 at once). The URL comes from `NOVADECK_PUBLIC_URL`, the
+  address others reach this runner at, its `/api/link` over `ws:` or `wss:`; a runner without
+  one (the desktop app's) makes no invite, `CONFLICT`, though it can join others.
+- **From the command line**, for a runner no UI reaches: the runner's command with `invite`
+  (`pnpm --filter @novadeck/runner start invite`, or `node dist/cli.js invite`) asks the runner
+  running here, as the owner, and prints an invite code, one line holding the URL and the
+  invite (`<url>#<invite>`, `inviteCode`); with `join <code>` it links that runner to the one
+  that made the code. With `sign-in` it prints a sign-in link for a phone or browser (see
+  [Signing in a phone or browser](#signing-in-a-phone-or-browser)). The desktop app's Preferences > Machines (Experimental) takes the same code.
+- **Joining.** `machines.join({ url, invite })` on the other runner dials `url` with the
+  invite as the handshake's token and calls `link.pair` with its identity. The listener mints
+  it a link credential, `ndl_<id>_<secret>` (a device's in shape, hashed under its own
+  label), bound to its runner id, and answers its own identity; the joiner checks that it is
+  the runner the handshake named, keeps the link, and from then on dials it for good with the
+  credential, backing off while it is refused and trying again after any loss. A spent,
+  expired or mistyped invite is `FORBIDDEN`; a runner that can't be reached, too old to link,
+  or this runner itself, a `CONFLICT` saying so. A runner linked already is a `CONFLICT` too,
+  on either side: an invite adds a machine and never takes over one, as anyone a runner greeted
+  knows its id, so to link again the person removes the link first (on either side, which tells
+  the other: see removing, below). Only the
+  same joiner may pair again with the same invite, its answer lost, which drops the credential
+  it was given before. An invite is spent once a connection proved the credential it gave.
+- **Greeting.** The first call of every connection, both ways, is `link.hello({ runner })`:
+  the caller names itself, by the id its credential is bound to (another is `FORBIDDEN`) and
+  its name now, which the other keeps. Until it passes on a connection, any other `link.*` is
+  `FORBIDDEN`. A machine is `connected` once both directions greeted, `partly-linked` while
+  one has; else `connecting` before its first connection, `refused` when the other refused it
+  (its credential revoked there, or another runner answered at its URL), `incompatible` when
+  one is too old for the other, `unreachable` otherwise. The state is an open enum: a UI reads
+  a later one as `unreachable`.
+- **Who may call what.** `link.*` are marked `scope: "link"` in the contract, which
+  `contract.json` keeps and the compatibility check reads with runners at both ends. The
+  runner's `permits` serves them to a linked runner alone, which may call nothing else, and
+  `link.pair` to an invite alone, its only call. `machines.*` are the person's: the owner's and
+  a device's, as a device can already run any command on the runner. The link path takes only
+  a link credential or an invite, never the owner's token or a device's, and refuses any
+  `Origin`: no browser page dials it.
+- **Each machine** (`machines.list`, `machines.watch`) is its runner `id` (the key), its own
+  `name`, its `word` here (its name folded as a project's is, made distinct as `ubuntu-2`;
+  `machines.rename` changes it, folded, `CONFLICT` if another has it), the `url` this runner
+  dials it at (null where it dials here), its `state` and `since`.
+- **Removing.** `machines.remove({ id })` takes the machine off the list at once and ends the
+  link's sockets; what waits on that runner goes, as do the devices minted at its asking. From
+  revision 38 the other runner is told to forget the link too: the link is kept, marked removed
+  (`links.removed_at`, schema 29) and going by the runner's id so its word is free, on a fresh
+  connection, only for that: its own hello here is refused meanwhile, as one never linked. Once
+  this runner's hello passes there, the revokes that wait for it go first (`links.revokes`, a
+  device revoked meanwhile included), and the drop waits until it took them; then `link.drop()`,
+  after which the other runner forgets the link as its own
+  remove would, ending its sockets once the answer is out, and this one deletes the row. Where
+  it can't be reached, that waits for its next connection, after a restart too, for 30 days. A
+  removed link refused by the other runner (its credential unknown there: it forgot the link
+  already; not another runner answering at its address) is deleted too, and a runner before 38 isn't told: it forgets only its own side, and
+  shows the other `refused` if it dialled, `unreachable` if it was dialled. Joining a runner
+  removed here waits up to 8 s for it to be told; one still holding the link then is a
+  `CONFLICT` saying it hasn't heard yet, where it refuses as linked already. A runner that pairs again with an invite of this one's
+  had forgotten the link, and is linked again.
+- All are new in revision 35 (`since: 35`), `link.drop` in 38. The links are kept in the
+  workspace's `links` table (schema 26); invites and states are not.
+
+#### The person's frontends on linked machines
+
+A frontend follows every machine its own runner is linked to, as a device of each
+(architecture/multi-runner-frontend.md, "Credentials"; `links/devices.ts`). All of this is
+`since: 37`.
+
+- **Asking.** `machines.credential({ id, asked? })`, the owner's or a device's, answers
+  `{ credential }`: a device credential on the machine `id`, which the frontend gives as the
+  handshake's `token` when it dials the machine's `url`. The runner asks that machine over the
+  link, `link.device({ device, revoke: false, asked? })`, naming the caller as it keeps it: the
+  owner's connection is this runner's desktop app, `{ app: <id> }` (an id the runner mints once
+  and keeps, `identity.app`), named "<runner name> app" there; a device is `{ id, name }`, named
+  as it is here. Where there is none, `credential` is null and `refused` says why:
+  `signed-out` (below), `unreachable` (the link isn't up now) or `outdated` (that machine is
+  below 37), an open enum whose later values read as `unreachable`. A machine not linked is
+  `NOT_FOUND`; that machine's own refusal (as many devices as it keeps) a `CONFLICT` in its words.
+- **One per frontend per machine.** The machine keeps the device row beside the asking runner's
+  id and the frontend's (`devices.via_runner`, `via_device`, schema 28). A new mint for the same
+  frontend deletes the earlier row and ends its sessions: a stale copy of the earlier credential
+  is then unproved, which a frontend answers by asking again. Such a device follows machines
+  from the runner that asked for it: `machines.credential` refuses it (`FORBIDDEN`), so a
+  credential never outlives the person signing the frontend out where it began. A machine keeps
+  the newest 256 revoked rows a linked runner asked for, and forgets every row minted at a
+  runner's asking, ending their sessions, once that runner is no longer linked.
+- **Signed out there.** A row the person revoked on that machine is never minted over unless the
+  call says the person asked (`asked`, their "Sign in again"): until then `link.device` answers
+  `{ credential: null }`, and `machines.credential` `refused: "signed-out"`. Its handshake there is
+  refused `revoked` meanwhile, as any revoked device's.
+- **Renamed here.** Renaming one of this runner's own devices renames the rows linked machines
+  keep for it (`link.names({ devices: [{ id, name }] })`, revision 40): at once over every link
+  up, and, each time a link comes up, every device's name, so a machine away hears it once it is
+  back; nothing waits in the store. A machine renames only rows it keeps for the caller's devices,
+  and skips other ids; one before 40 keeps the name it was given. `machines.credential` names a
+  device as it is called now, not as it was when its session began.
+- **Signed out here.** Revoking one of this runner's own devices revokes it on every linked
+  machine (`link.device({ device, revoke: true })`; one the machine never minted is nothing to
+  do). A machine that can't be reached then is told once its link is up: the revokes wait in
+  `links.revokes` (schema 28), at most 256 a machine, oldest dropped first.
+- **Linking from a frontend.** `machines.invite`, `join`, `rename` and `remove` stay open to a
+  device as to the owner (a device can run the runner's own command line anyway), so a frontend
+  can link two servers itself; from revision 39 a device may also revoke and rename any device,
+  and make a sign-in link.
+
+#### Messages between linked runners' agents
+
+An agent messages one on a linked runner by its address, `fox@api`, as one of another project
+here (architecture/multi-runner.md, step 2; [agent messaging](agent-messaging.md)). Only
+different projects: a project on both runners (by its id) is this runner's own, and a bare
+handle stays local. The links carry it; each runner's messaging judges and keeps its own end
+(`messaging/linked.ts`, `links/messages.ts`). Every `link.*` below is `since: 36`,
+`scope: "link"`; each output is open (an `openEnum` or `openUnion`), as two runners skew
+further apart than a UI and its runner. No instant crosses a link, only durations in seconds,
+each read by its reader's clock.
+
+- **Rosters.** `link.roster()` streams the runner's agents (`linkedAgent`: each terminal that
+  runs an agent or was opened to, in any project, as `agents` describes it, with whether a
+  message reaches it, `takes`) and projects (`id`, `name`, `word`; `home`, `generation`,
+  `held`, `resting` say only this runner's own until hosting), then `synced`, then each change,
+  read again each second (as `link.follow` is: fine while `machines` is Experimental, to be
+  told by events before it is stable). A handle another terminal held before carries `reused`
+  (when it was given, when the earlier one closed, its title), which the reuse guard reads.
+  The other runner keeps the last roster (`links.roster`, schema 27), so
+  addresses still resolve while it can't be reached. `machine.projects` names a machine's
+  projects this runner doesn't have (at most 1000), and `machine.waiting` how many messages wait
+  for it to accept them.
+- **Addresses.** `send`'s `fox@api` finds the project by its word among this runner's projects
+  and the linked runners', one project once by its id; a word two share goes to this runner's
+  own, then the caller's own project, else is refused naming them. `agents` lists the linked
+  runners' projects among "Other projects", and `in: "api"` lists their agents as the roster
+  said.
+- **Posts.** A message for a linked runner's agent is checked as a local send's sender half
+  (its size, a stopped thread, the 10 s duplicate, the rates) and kept in the local state
+  `remote` for its whole life, out of the local sweeps' way. It goes on the link's post queue,
+  one link's posts in order, as `link.post({ id, thread, hop, run, quiet, from, to, text, age })`:
+  the recipient's runner runs the recipient half (the terminal and its agent, `untrusted` hooks,
+  a stopped thread, 50 waiting, the delivered size, the loop rule with both ends' `quiet`, its
+  pause) and keeps it as an ordinary message from a remote sender (`from.runner`), or refuses it
+  (`ok: false`, a `reason`: an answer, not an error). The same id from the same runner answers
+  where it stands. A message id minted for another runner is `m-` and 24 characters; a shared
+  thread's id (`messageThread.shared`) is 24, minted by its first sender and kept beside each
+  runner's own.
+- **The wait.** `send` waits up to 3 s in all for its posts' answers, within the MCP call's
+  8 s: accepted, it answers as a local send does (queued, held, being woken); refused, nothing is
+  kept on either side and the answer says why; unanswered or unreachable, "kept, it goes once
+  vps can be reached". A post refused later makes the message `gone`, told to its sender once.
+  The person's pause keeps posts in the queue, held.
+- **Following.** `link.follow({ open })` streams where each post the runner accepted stands
+  (`queued`, `leased`, `delivered`, `held`, `gone` with why, and why its idle recipient can't be
+  rung), and the threads the two share that are held or stopped, then each change. A message's
+  `handed` (`{ to, acceptedAt }`) and a party's `runner` say so in the UI's listing.
+- **Release and stop.** The person's release or stop of a shared thread is kept in its row's
+  `pending` and passed on in order, `link.release({ thread })` and `link.stop({ thread })`,
+  which the other runner applies to its own row and never passes back. A stop also makes what
+  waits unaccepted `gone`.
+- **Removing a link** makes every message that waits on it, to be accepted or delivered,
+  `gone`, told to its sender once.
 
 ### Preferences
 
@@ -807,24 +1095,50 @@ before, and that copy is also where the app reads the person's first, so a start
 
 - **The person's:** the theme and its light or dark choice (`system` follows each screen as it
   always did), which views are on, Agent Chat, agents' avatars, the
-  order of the rail's panels and of the footer's subscriptions, and what they've seen once: the
-  Help and feedback chips' words, the phone page's zoom hint, the Agent Chat offer.
+  order of the rail's panels and of the footer's subscriptions, what they've seen once: the
+  Help and feedback chips' words, the phone page's zoom hint, the Agent Chat offer; and which
+  agents' conversations they read (`messages-seen`), merged rather than the last change.
 - **The device's:** text size, font and ligatures, the app's scale, notifications, sounds and
   their volume, the screen reader setting, the sidebar's width and whether it
   is collapsed, the view and terminal in front in each session, folds, and what concerns this
   install (update chips, a portable copy's card).
-- **Still the device's for now:** which agents' messages were read (`novadeck.messages-seen`),
-  which needs merging rather than the last change; and the projects' order, which the runner
-  keeps on its own (`projects.arrange`).
+- **Still the device's for now:** the projects' order, which the runner keeps on its own
+  (`projects.arrange`).
 
 Each preference is text (the UI's JSON) under a key (`[a-z][a-z0-9.-]*`, at most 64 characters),
-at most 64 keys and 16,384 characters each. The runner keeps it as written, under `person:<key>` in its
-settings, without reading it; the UI reads it as it reads a saved preference, so what an older or
-newer build wrote reads as its default where it can't be read. `set` keeps one key, or forgets
-it for `null`: the last change wins, key by key, so two devices changing different things never
-undo each other. `watch` yields every preference, then each change, with the revision every
-change raises and the `writer` (a client's own token) whose change it was, which that client
-skips; a reader slower than the changes gets each key once, as it is when it reads it.
+at most 64 keys and 16,384 characters each. The runner keeps it as written, in its `preferences`
+table (schema 28; `person:<key>` settings before), without reading it; the UI reads it as it reads
+a saved preference, so what an older or newer build wrote reads as its default where it can't be
+read. `set` keeps one key, or forgets it for `null`: the newest change wins, key by key, so two
+devices changing different things never undo each other. `watch` yields every preference, then
+each change, with the revision every change raises and the `writer` (a client's own token) whose
+change it was, which that client skips; a reader slower than the changes gets each key once, as it
+is when it reads it.
+
+**Across runners (revision 37).** A frontend that follows several runners writes the person's
+preferences to each, so "newest" needs a clock all of them share: a hybrid one.
+
+- `set` takes `at`, when the person made the change in epoch ms (the runner's clock where left
+  out). The runner keeps it stamped `max(at, held + 1)`, so a person's own change is never
+  ignored, however far behind the device's clock is, and answers the stamp with the revision.
+- A value `carried` from another runner (a frontend's write-back to a runner that differs) keeps
+  its own `at`, and is dropped where it is older than the one held. Of two values at the same
+  stamp the one whose text sorts later stands (`winsTie`, a forgotten key's counting as empty),
+  on every runner and in every frontend, so two frontends carrying different copies to one
+  runner settle rather than take turns.
+- A stamp is a whole number no later than a `Date` holds (`maxStamp`), so the next own change
+  is still newer.
+- A forgotten key is kept as `null` with its stamp, outside the 64-key cap (the newest 256), so
+  a runner that still has the old value doesn't bring it back.
+- `get` and `watch` answer `at` per key, and list forgotten keys as `null`. What was kept before
+  stamps counts as 0.
+- **The person's runner settings** (`personSettings`: `welcomed`, `inboxOrder`, `worktrees`,
+  `agentMode`, `shippingGate`) take `at` and `carried` the same way in `settings.set`, kept in
+  `settings.at`, and `settings.get`/`watch` answer each one's stamp (`at`): 0 for one set before
+  stamps, none for one never set, whose value is the runner's default and gives way to a value
+  the person chose anywhere. The rest of the
+  settings are each machine's own and ignore both.
+- A runner before 37 drops `at` and `carried` (unknown input keys), and keeps the last write.
 
 As a device first connects to a runner that keeps them, it takes each preference the runner has,
 and gives it each the person chose there that the runner lacks; a default is no choice, and is
@@ -838,6 +1152,21 @@ down, is sent again once it answers and stands over what it says. Against a runn
 `preferences.*` the app keeps them on the device, as before; an app from before them keeps its own
 and never asks.
 
+Which conversations the person read is one key merged, not replaced: each device keeps its own
+record (`novadeck.messages-seen`: how far each conversation was read, as the latest message the
+person saw there, and when the device first ran), and takes the runner's into it, each
+conversation as far as either read it, from the earlier start, so what was read on any device
+counts as read, and a device that came later shows as news what nobody read. It sends the merge
+back only where it says more than the runner's (an earlier start, a conversation read further),
+judged by what each says rather than by their text, so builds that write it differently still
+settle; its own reads go a moment after they change, so a burst sends once, and one lost on the
+way goes at the next connect. The runner's copy holds the conversations read latest that fit its
+16,384 characters, nested by project, session and terminal: from about 90, each in a terminal of
+its own, to 300 in one. Where not all fit, its start moves up to the latest of those left out,
+so a device that takes it shows news exactly from there and counts only what nobody opened from
+before then as read; a device keeps its own older ones. A start before 2025 is a clock that was
+wrong, and passed over.
+
 The WebSocket compresses what it sends (permessage-deflate) to a client that offers to, as
 browsers, Node's `WebSocket` and `ws`'s client do: each message of 1 KiB or more on its
 own, so a terminal's snapshot or a burst of its output, whose escapes take six bytes each
@@ -845,7 +1174,8 @@ as JSON text, crosses in a fraction of its bytes. Smaller messages, such as a ke
 echo or an acknowledgement, go as they are, and a client that doesn't offer compression
 gets every message as it is. The send budget counts a message in full while it waits to be
 compressed, and as compressed once it is on the socket. A port (`servePort`) sends every
-message as it is: its messages stay on the machine.
+message as it is: its messages stay on the machine. A linked runner dials without offering
+compression, so the link path sends it every message as it is too.
 
 ### Desktop app
 
@@ -880,6 +1210,103 @@ has the runner save every terminal while the shells still run, and `session-end`
 quits. The runner writes its shell integration to a `shell` folder beside
 `workspace.sqlite`, in the app's user-data directory.
 
+#### A desktop's listener
+
+A desktop app's runner listens for other devices only once the person lets them reach this
+computer (revision 42; architecture/runner-service.md, "Step 2"; `listening/listening.ts`):
+Preferences > Machines > This computer, behind Experimental Machines. The window keeps its port;
+the listener is for phones, browsers and other machines.
+
+- **Setting it.** `listener.set({ settings })`, the owner's alone (the app's port; FORBIDDEN to
+  a device, so a phone can't point the address, and the links made at it, elsewhere; it can still
+  turn Machines off, as anywhere): `{ url, port }` turns it on, `null` off, keeping the address
+  for next time. It listens on `127.0.0.1` at `port`, never on another interface. `url` is the
+  address others open, and the runner's public address while it listens (the server's
+  `NOVADECK_PUBLIC_URL`): `https:` or `wss:` through Tailscale (`tailscale serve --bg <port>`)
+  or a proxy in front of the port, or `http:`/`ws:` on this computer at that same port, as an
+  ssh tunnel or a second app here reaches it (`127.0.0.1` or `localhost`). It is kept as its
+  origin: one with a path, query, fragment or sign-in in it, `https:` at the listener's own port
+  on this computer (which speaks plain http), or anything else is a `CONFLICT` saying why, and
+  changes nothing. It answers how the listener then stands.
+- **How it stands.** `listener.get()` answers `{ settable, settings, state, failure? }`:
+  `settable` only to the app's own connection on a desktop's runner; `settings`, the address
+  last given, off or on; `state` `on`, `off` (turned off, never set, or Machines off), or
+  `failed` with why (a port taken). The setting is kept in the runner's settings (`listener`,
+  with whether it's on), so it listens again after a restart, and only while the
+  person's Machines switch is on: it stops when that goes off, and starts again when it comes
+  on. It stops with the runner, before the shells end.
+- **What comes in.** The server's listener's parts, on a runner it doesn't own (`openRunner`
+  in `server.ts`): `/api/rpc` for devices (a page's cookie, a ticket, a device's credential), the
+  link path for linked runners, `POST /sign-in` and `/sign-out`, and the runner's own page, the
+  web build the app ships in `resources/web` (`dist-served` in development, made by the app's
+  `build`). No owner's token comes in over the network: the runner has none. While it listens,
+  `devices.door()` is the page at `url`, `devices.invite` and `machines.invite` make links
+  there, and a second desktop links to this one as to a server. Off, or failed, the door is
+  `desktop` again, sessions that came in through it end, and devices stay signed in for when
+  it's back.
+- **A server's** listener is set where it runs (`NOVADECK_PUBLIC_URL`, `HOST`, `PORT`):
+  `listener.get` tells it as `{ settable: false, settings: null, state: "off" }`, and
+  `listener.set` is FORBIDDEN.
+
+### Host
+
+What the app that started a runner hands it and follows of it are wire calls, `host.*`
+(revision 41), scoped to the owner: a device is FORBIDDEN, and a linked runner or an invite may
+not call them (`scope: "owner"`, `backend/runner/src/permits.ts`). The desktop app's main
+process makes its own connection to each start of its runner, over the first port it hands it
+(`apps/desktop/src/main/runner-host.ts`), and uses it rather than the utility process's parent
+port, which still carries the window's ports, the main process's beats, a save before the
+system session ends, the runner's `ready`, and the close where that connection isn't up:
+
+- `host.transcriptKey` hands over the key transcripts are sealed with, base64 of 32 bytes, or
+  null; the first settles it. A runner that keeps its own key (a standalone runner's key file)
+  is a CONFLICT.
+- `host.close` ends the runner as a quit does: every terminal saved, the shells ended, the
+  process gone. It answers as the end begins. A runner no app started is a CONFLICT.
+- `host.working` streams whether any agent is at work (see "Keep awake" in development.md),
+  now and on each change; the main process keeps the computer awake from it.
+- `host.launch` streams the launch check's facts: `agentsFound`, null until the start's look at
+  the login environment has said, and `agentRan`. A client that connects later is told them as
+  they stand, so a runner that outlives a window still answers the next app.
+
+A runner an app started (`RunnerOptions.host`) follows agents and the launch facts from its
+start; any other from the first to ask, a watcher or a callback (`RunnerOptions.working`,
+`agentsFound`, `agentRan`). The desktop app's window reaches its runner as the owner too, so
+it may make these calls as main does; the first key settles it, and main hands it over as its
+connection comes up, before the window's.
+
+### Tunnel
+
+A phone reaches this computer from anywhere through a blind relay, end to end encrypted
+(`architecture/tunnel-design.md`). The calls are `tunnel.*` (revision 46), scoped to the owner:
+a device is FORBIDDEN, and a linked runner or an invite may not call them. A runner with no
+tunnel answers each with CONFLICT ("This runner has no tunnel."), so a UI offers the tunnel only
+to a runner at 46 whose `tunnel.get` answers.
+
+- `tunnel.get` answers what the person set: `{ relay, enabled, secret }`. `relay` is null for
+  Novadeck's own. `secret` says whether an owner-mode admission secret is kept, never the
+  secret itself.
+- `tunnel.set` changes it: each field left out stays, and a secret of null forgets it.
+  - Turning the tunnel on the first time makes its host keys.
+  - A relay address that isn't one is a CONFLICT.
+  - `rebind: true` is "Use this relay for this computer": it takes an owner-mode relay that
+    serves one computer at a time over from the one it serves.
+  - It answers the settings as they then are.
+- `tunnel.invite` makes a pairing link, `{ url, expiresAt }`: one use, ten minutes, this slot
+  and relay. It is a CONFLICT while the tunnel is off, the relay is paused or unreached, or the
+  relay shares no channel version with this runner.
+- `tunnel.forget` is "Forget every phone". It makes new host keys, and so a new slot. Every
+  phone of the old slot is signed out and its connections end, and unspent links stop working.
+  It answers `{ phones }`, how many were signed out.
+- `tunnel.status` answers how it stands:
+  - `slot` and `origin`, null before it was first turned on;
+  - `relay`, and its `mode` (`open` or `owner`);
+  - `connected`;
+  - `relayState`: `ok`, `paused`, `unconfigured` or `unknown`;
+  - `binding`: for a relay that serves one computer at a time, `this`, `other` or `none`;
+  - `problem`, in words, where something is wrong;
+  - `phones`, the phones paired on this slot.
+
 ### Wire contract
 
 `@novadeck/protocol` contains runtime-validated Zod schemas, the oRPC contract, and
@@ -896,8 +1323,14 @@ wire's own error codes (`wireErrors`) beside the runner's. Applications use
 Every connection starts with the wire's handshake, `wire.handshake({ protocolVersion,
 token, clientId })`, which returns the runner's `epoch` (its lifetime: terminal cursors
 are valid only within one), its own revision of the contract as `protocolVersion`
-(see [Versions](#versions)), and the `device` a device's credential proved
-([Devices](#devices)). WebSocket connections
+(see [Versions](#versions)), the `device` a device's credential proved
+([Devices](#devices)), and, from revision 30, the runner itself as `server`: `{ id, name }`,
+where `id` is a UUID the runner mints once and keeps in its workspace (the `settings` table's
+`identity.id`), so it stays across restarts and updates and moves with the database, and `name`
+is the CLI's `NOVADECK_RUNNER_NAME` or else the machine's host name, made one line of at most 64
+UTF-16 units, its white space, control and format characters folded into single spaces. An epoch tells a runner's lifetimes apart; the id tells runners apart, as two
+machines or a port another runner took over. `runner.identity` holds what the runner last
+reached said, undefined from one before revision 30. WebSocket connections
 require the token in the handshake, never in a URL, and time out after ten seconds
 without it. A refused token is `UNAUTHORIZED`, whose data, when the runner says, is why
 (`{ reason: "revoked" }`). MessagePort connections omit it. Each `terminals.attach` stream begins
@@ -1045,6 +1478,15 @@ compares as each side reads: an input as the runner validates it, with its bound
 as the UI reads it, by its fields, types and values only. It knows the keywords zod writes and
 reports anything else as a break; refinements (`.refine`) are beyond JSON Schema, so it can't
 see them change.
+
+A procedure another runner calls, over a link, says so in its meta (`scope: "link"`), which
+`contract.json` keeps beside `since`. Runners are at both ends of it, so the check reads it as a
+runner calls it and as a runner reads its answer: everything it leaves behind is runners, judged
+against `oldestRunner`. A new value in an open answer passes once its `since` is at most the
+oldest runner that calls the procedure: `oldestRunner`, or the procedure's own `since` where
+that is later, as a runner calls it only of one that serves it. While any procedure is a
+link's, the errors' data is judged for those runners too, as errors belong to no one procedure.
+A procedure whose `scope` changes leaves both sides behind, as it changes who may call it.
 
 ## Stream and lifetime rules
 
@@ -1258,7 +1700,12 @@ changed. Only connecting an agent (below) installs anything elsewhere:
   the user's own startup files first and then report the directory at each prompt with
   OSC 7 (`file://host/path`, percent-encoded) or OSC 9;9 (the path). The runner parses
   both in its headless screen. A report naming another machine, as from a shell over
-  SSH, is not the shell's prompt.
+  SSH, is not the shell's prompt. A startup command waiting in its file is taken at the
+  first prompt, and the script says so first with `ESC ] 6973 ; taken ESC \` (`takenMark`),
+  reporting no prompt before: a report before the mark is another's (fish 4's own at each
+  prompt, vte.sh's from bash's and zsh's, a terminal snippet's), which the runner holds rather
+  than let it cancel the command. One whose shell never takes the command (its integration
+  never loaded) goes through once the startup delay passes, as a plain shell's.
 - `plugins/claude` and `plugins/codex`, a local marketplace holding the `novadeck`
   plugin for each, and `plugins/agy/novadeck`, the plugin for Antigravity. Each holds
   one hook: Claude Code's and Codex's `SessionStart`, Antigravity's `PreInvocation`. Its
@@ -1559,7 +2006,7 @@ closed, or transcripts were turned off, is dropped. The masked text is sealed ju
 it is written: AES-256-GCM with a random nonce and the terminal's id as associated data,
 saved as `v1.` and the base64 of nonce, tag and ciphertext, which holds the time the
 transcript was saved (8 bytes) and then its text; a restored transcript's "saved" line
-shows that time. The key is the 32 bytes the host gives the runner (`transcriptKey`; the
+shows that time. The key is the 32 bytes the host gives the runner (`host.transcriptKey`; the
 desktop app unwraps it from the system keychain: Keychain, DPAPI, or the Secret Service,
 which KWallet may offer too). No screen is taken before the key has come; where there is
 none (no keyring, a refused unlock, the standalone runner) transcripts are neither saved nor shown for that run, the `transcripts` setting is kept
@@ -1859,7 +2306,11 @@ one from an earlier runner.
   and presses Enter once the box holds exactly the text (whitespace aside: the TUI wraps and
   indents it) or, for text a TUI may collapse (several lines, or over 200 characters), only
   the placeholder it shows for it, on two reads running; the words already on the screen
-  elsewhere, or a spinner redrawing it, are no matter. A message whose box went into its
+  elsewhere, or a spinner redrawing it, are no matter. Where a paste is keys
+  (`pastesAsKeys`), the box must have held it for the adapter's `pasteWindowMs` too: Codex
+  takes an Enter within 120 ms of a paste's last key as a line break in it, and from 0.174.0
+  that holds after the paste shows, so a sooner Enter left the prompt in the box, unsent
+  (250 ms; the doorbell's ring waits the same). A message whose box went into its
   shell mode as it landed gets no Enter (`PROMPT_FAILED`). It checks again that no request
   waits on the person right after the box read empty, and once more once the paste landed:
   with a request waiting then, no Enter is pressed (`PROMPT_FAILED`, the paste a draft), as
@@ -2778,7 +3229,7 @@ one from an earlier runner.
   the plans its bar mirrored of the earlier one go; moved ones stay.
 
 - `settings.get()` and
-  `settings.set({ transcripts?, welcomed?, inboxOrder?, inboxSnoozed?, inboxHistory?, hibernateAfterMinutes?, worktrees?, keepMain?, agentModes?, agentMode?, shippingGate?, nova?, murmur? })`
+  `settings.set({ transcripts?, welcomed?, inboxOrder?, inboxSnoozed?, inboxHistory?, hibernateAfterMinutes?, worktrees?, keepMain?, agentModes?, agentMode?, shippingGate?, nova?, murmur?, shell? })`
   read and change whether transcripts are kept (unless turned off; turning them off forgets
   every saved transcript), whether the person has seen the first-run choice of agents, the
   Inbox entries that ask in the order the person dragged them into, and the entries they snoozed
@@ -2788,20 +3239,32 @@ one from an earlier runner.
   string with its long texts cut, the latest ten resolved and at most fifty open, about 64 KB
   in all, so they come back after a restart (a client that is closed while a row ends finds it
   gone at its next start), and after how
-  many idle minutes an agent is stopped to rest as a sleeper (30 by default, at most a week,
-  `null` for never; see "Idle agents rest" in agent-messaging.md), and whether agents may
+  many idle minutes an agent is stopped to rest as a sleeper (60 by default, at most a week;
+  it can't be turned off: a `null` from an older client keeps the wait chosen, and one an older
+  runner saved reads as 60; see "Idle agents rest" in agent-messaging.md), and whether agents may
   open git worktrees through Novadeck's tools (on until the person turns it off, in
   Preferences' Agents tab; carried on once for everyone as it left Experimental, since a stable
-  launch had saved it off), whether Solo and Swarm may be picked (`agentModes`, off until
-  the person turns it on in Preferences' Experimental tab; while off, agents work as a Herd whatever `agentMode`
-  holds, and the saved pick returns with the switch), whether the shipping gate is on
+  launch had saved it off), `agentModes` (always true from revision 31, when agent modes left
+  Experimental; a UI before it reads it as its switch, and a runner from 31 ignores a `set` of it), whether the shipping gate is on
   (`shippingGate`, off until the person turns it on in the same tab; see "The shipping gate" in
   agent-messaging.md), whether Murmur may be installed (`murmur`, revision 20, off until the person
   turns it on in the same tab; a Murmur already on disk runs either way; see [murmur.md](murmur.md)), and how agents work with each other,
-  `"herd"` until the person picks `"solo"` or `"swarm"` (see "Herd, Solo and Swarm" in agent-messaging.md). `get` also
+  `"herd"` until the person picks `"solo"` or `"swarm"` (see "Herd, Solo and Swarm" in agent-messaging.md), and the
+  shell new terminals start in (`shell`, revision 44, in Preferences' Terminal tab): `"system"`
+  (`$SHELL` on Linux and macOS, `%COMSPEC%` on Windows) until the person picks `"bash"`, `"zsh"`,
+  `"fish"`, `"pwsh"`, `"powershell"` or `"cmd"`. Only shells the integration starts commands in are
+  offered, so agents start and resume in each (`backend/runner/src/shell/choices.ts`); it's this
+  computer's own, never carried to another runner. Each new or restored terminal reads it as it
+  starts: a terminal restarted in place keeps the program it ran while that's still there, and a
+  picked shell that isn't installed starts the system's. `get` also
   reports `transcriptsAvailable`: false once it is known there is no key to seal
   transcripts with, true when there is one and while it is still awaited (it waits about a
-  second for it). `settings.watch()` (revision 7) yields the settings as `get` reports them,
+  second for it), and `shells` (revision 44): the system shell's name and the shells installed
+  where the runner runs (on Linux and macOS bash, zsh, fish and PowerShell 7, found on the login shell's
+  `PATH` or in `/etc/shells`; on Windows cmd and Windows PowerShell in System32, and PowerShell 7
+  on `PATH`, in Program Files or as the Microsoft Store's alias), looked for each time it's
+  asked, and again as a terminal is created, which `watch` yields where they changed. A UI offers the picker only where `get` reports `shell`, and marks a picked shell
+  `shells` lacks as not installed. `settings.watch()` (revision 7) yields the settings as `get` reports them,
   then again each time any client changes them, so every device the person uses follows: the
   app shows each switch, the Inbox's order and its snoozes as another device left them, but a
   change of its own still under way stands until the runner answers it.
@@ -2819,25 +3282,21 @@ one from an earlier runner.
   be in place (`Nova.ready`: the download Nova's switch started, joined, started or tried again);
   Nova switched off, a runner without shell files, which can't start it, and a download that
   fails are a `CONFLICT` ("Novadeck couldn't get Nova, so the tour can't start." and the
-  refusal's or the download's own words). The tour's project is a blank start for a browser game the
-  person chooses and can keep: plain JavaScript modules with no build step (`index.html`, the
-  game in `src/` from `src/main.js`, `src/models.js` to load a model by name, falling back to the
-  placeholder until it exists), three.js and Phaser to draw with, and every character, enemy and
-  unit a glTF model in `models/` built of four ready shapes in `models/shapes.bin`
-  (`models/README.md` says how; the page shows `models/placeholder.gltf` turning until the game
-  replaces it). Its files are the seed in `backend/tour/assets/seed/`
-  (real files; `make-shapes.mjs` beside it regenerates `shapes.bin` and is never written; a
-  `__pycache__/` folder, `*.pyc`, `.DS_Store` and `Thumbs.db` in it are skipped), and
-  the two libraries are written beside them as files under `vendor/` (`phaser.min.js` with its
-  license, and three's `three.module.js`, `three.core.js`, `GLTFLoader.js`,
-  `BufferGeometryUtils.js`, `SkeletonUtils.js` with its license). The seed's `.gitignore` keeps
+  refusal's or the download's own words). The tour's project is a browser game that already plays, which
+  the person's team reshapes and the person can keep: plain JavaScript modules with no build step
+  (`index.html`, `src/main.js` starting the kit in `kit/` with the game's two files,
+  `src/rules.js` and `src/arena.js`; `kit/README.md` is what agents read of the kit), a neon
+  arena on three.js where the player races named bots. Its files are the seed in
+  `backend/tour/assets/seed/` (real files; a `__pycache__/` folder, `*.pyc`, `.DS_Store` and
+  `Thumbs.db` in it are skipped), and three.js is written beside them as files under `vendor/`
+  (`three.module.js`, `three.core.js` and its license). The seed's `.gitignore` keeps
   `vendor/` out of the sandbox's git, so worktrees don't carry it and agents' searches skip it
   (the project's note tells agents never to read it). The runner reads the files in one place
-  (`seedFiles`, `tour/seed.ts`): from the repository (`assets/seed` and the packages'
-  folders in `node_modules`) in development, tests and a standalone runner, and from the folders
-  `RunnerOptions.tour` names (`TourAssets`: `seed`, `phaser`, `three`) where given. The packaged
-  desktop app ships them as `extraResources` (`tour/seed`, and each library's few files in its
-  package layout under `tour/phaser` and `tour/three`), the main process names them
+  (`seedFiles`, `tour/seed.ts`): from the repository (`assets/seed` and three's
+  folder in `node_modules`) in development, tests and a standalone runner, and from the folders
+  `RunnerOptions.tour` names (`TourAssets`: `seed`, `three`) where given. The packaged
+  desktop app ships them as `extraResources` (`tour/seed`, and three's few files in its
+  package layout under `tour/three`), the main process names them
   (`tourAssets()` in `apps/desktop/src/main/resources.ts`: the resources folder when packaged,
   the repository otherwise) and passes them to the runner utility process as one JSON argument
   (`--novadeck-tour=`). Files that can't be read are a `CONFLICT` in words for the person
@@ -2910,28 +3369,30 @@ one from an earlier runner.
   `reasoning.effort` (probed in `model.ts`, against the live service too). `brief` is always
   `doorbell`: the lead's script reaches it by `tour.brief`.
   The script is composed for each run, and never names the person: it calls them "you", and
-  tells every agent never to use their name, even one it knows. It has the lead describe itself
-  and pitch the person three games, one on each of three sparks the runner draws for the run
-  (`drawSparks`: a setting, a mechanic and a mood, none twice), as one options `ask`, own words
-  allowed (dismissed, it takes the first). With the answer, where `page` is true, it asks to
-  `open_terminal` the dev server's command (`node dev.mjs <port>`, say, which the person approves
-  in the app's usual dialog) and goes on in the same turn: it writes `PLAN.md` (the game, its
-  controls, how to win or lose, and three parts, each with its owner, branch, files and the
-  functions between them) and opens three teammates with `open_agent` on Nova (agent
-  `pi`), GPT-6 Luna at medium effort, as above, each with `mateTask` as the message, its
-  `[[role]]`, `[[branch]]` and `[[part]]` written in (`parts`: Core on `core` with
-  `src/main.js`, World on `world` with `src/world.js` and `models/`, Feel on `feel` with
-  `src/feel.js`); told the server started, it `show`s the page. Each teammate opens a worktree on
-  its branch, reads the seed's README and its kit (`kit/README.md`: stage, post-processing,
-  particles, juice, shapes, materials, sound, music, UI, input), `send`s the teammates its part
-  touches what it exports and needs, builds its part on the kit, `ask`s the person one question
-  that changes what its part becomes (a fork, never a tweak) and keeps working while it waits,
-  `show`s its first version, tells the lead, and ends its turn. The lead `look`s at the page after
-  each first version and sends its owner a fix where something's broken; once all three are in,
-  it `ask`s the person "Where should it go next?" (three directions that grow the game, own words
-  allowed) and `send`s each teammate its part of the answer, which each builds, `show`s and tells
-  the lead it's polished. Without a page there is no such question: each teammate makes one
-  polishing change of its own. No agent
+  tells every agent never to use their name, even one it knows. The seed already runs a skeleton
+  of the game (`gameFrame`: a neon arena on a plane, the player on the keys against bots that play
+  like rivals, rounds of about two minutes). It has the lead describe itself and, where `page` is
+  true, `open_terminal` the dev server's command (`node dev.mjs <port>`, say, which the person
+  approves in the app's usual dialog) and `show` the page once it started. Then it opens two
+  builders with `open_agent` on Nova (agent `pi`), GPT-6 Luna at medium effort, as above (`parts`:
+  Rules on `rules` with `src/rules.js`, Arena on `arena` with `src/arena.js`), each told in one line
+  to read its task in `.tour/builder.md` (`mateTask`, laid in the folder out of git, gone once the
+  person keeps it) with its `[[role]]`, `[[branch]]`, `[[part]]`, `[[lens]]`, `[[other]]` and
+  `[[lead]]`. The builders each pitch two games in that frame to the other, judge the other's
+  ("what do I fight over, who stops me, what do I decide every few seconds, why play another
+  round"), settle three, and Rules sends them to the lead as "Pitches:", which the lead `ask`s the
+  person as one options question, own words allowed (dismissed, it takes the first). With the
+  answer it writes `PLAN.md` (the game, controls, how a round is won or lost, each builder's file
+  and the functions between them) and sends each builder "Build:". Each opens a worktree on its
+  branch, `send`s the other what it exports and needs, builds on the kit, `ask`s the person one
+  question that changes what its part becomes (a fork, never a tweak) and keeps working while it
+  waits, `show`s its changes and tells the lead its first version is in. Once both are, the lead
+  opens a playtester the same way (`.tour/playtester.md`, `testerTask`): it `show`s the page beside
+  itself, `look`s and plays, `send`s each builder the worst thing broken in its file, and sends the
+  lead three directions; the lead `ask`s the person "Where should it go next?" with them and
+  `send`s each builder its part of the answer, which each builds, `show`s and tells the lead it's
+  polished; the playtester plays once more. Without a page there is no playtester and no such
+  question: the lead sends each builder its part of one change that makes the game best. No agent
   runs git. What each agent is told of the shell follows its harness (`shellRule`, in the
   folder's note): pi asks no one before a command, so the tour's agents may run `node --check`
   and small node scripts, and never install anything, run git or start a server of their own. A

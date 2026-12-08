@@ -114,6 +114,12 @@ export type BoxProfile = {
    */
   readonly pastesAsKeys?: (platform?: NodeJS.Platform) => boolean
   /**
+   * Where the program reads a paste as keys (`pastesAsKeys`), how long after them it may still
+   * take an Enter as a line break in the paste, which then stays in its box unsent: an Enter
+   * waits until the paste has shown this long (see `enterHold`). None where omitted.
+   */
+  readonly pasteWindowMs?: number
+  /**
    * Whether the screen shows a prompt just sent as taken: its first line echoed in the history,
    * and what the program draws once it has (opencode's assistant row, or its queued badge). A
    * program that drops what is typed for a moment after its Enter, while it takes the prompt, is
@@ -408,6 +414,17 @@ export const pastesWhole = (profile: BoxProfile, text: string): boolean => {
   return lines.length === 1 || (lines[0]?.length ?? 0) >= pasteFirstLine
 }
 
+/**
+ * How long a paste must have shown in the box before the Enter that sends it, on `platform`
+ * (this one where left out): the program's `pasteWindowMs` where it reads a paste as keys, else
+ * none. The window runs from the paste's last key, which came before the paste showed, so an
+ * Enter this long after the first sight of it comes past the window.
+ */
+export const enterHold = (
+  profile: BoxProfile | undefined,
+  platform: NodeJS.Platform = process.platform,
+): number => (profile?.pastesAsKeys?.(platform) === true ? (profile.pasteWindowMs ?? 0) : 0)
+
 /** Whether the box holds nothing. */
 export const isEmpty = (box: InputBox): boolean =>
   compact(box.text) === "" && !box.blanks && !box.scrolled && !box.clipped
@@ -523,19 +540,42 @@ export const rule = (row: string | undefined): boolean => {
 }
 
 /**
+ * A named session's top rule (`claude -n`, `/rename`): Claude Code draws the name at the rule's
+ * right end with one `─` after it, past the scroll's words when there are some
+ * (`─────── named session ─`, `─── ↑ 8 more ───── named session ─`); a name too long for the
+ * row takes all of it from the second column, cut with `…` (` a very long session na… ─`).
+ * Probed 2026-12-07 on 2.1.337, from 30 to 100 columns.
+ */
+const namedRule = /^(─+(?: [↑↓] \d+ more ─+)?) \S(?:.*\S)? ─\s*$/
+const cutName = /^ \S.*… ─\s*$/
+
+/**
+ * A row as the box's rules are read: a named session's rule with its name taken out, a run of
+ * `─` long enough to read as a rule standing in for it; any other row as it is.
+ */
+const unnamed = (row: string | undefined): string => {
+  const text = row ?? ""
+  const rest = cutName.test(text) ? "" : namedRule.exec(text)?.[1]
+  return rest === undefined ? text : `${rest}${"─".repeat(8)}`
+}
+
+/**
  * Whether a row is a rule from the screen's first column, as a box's frame is drawn: a row of
  * `─` in the box's text is indented under its marker, and a row of it in a reply or a draft
  * would otherwise read as the box's top.
  */
-const frameRule = (row: string | undefined): boolean =>
-  /^─{8,}\s*$/.test(row ?? "") || scrollRule.test((row ?? "").trimEnd())
+const frameRule = (row: string | undefined): boolean => {
+  const text = unnamed(row)
+  return /^─{8,}\s*$/.test(text) || scrollRule.test(text.trimEnd())
+}
 
 /**
  * The rows a ruled box would lie between: the lowest rule, and the nearest rule from the first
- * column above it; -1 for one not found.
+ * column above it; -1 for one not found. A named session's top rule counts as the lowest when
+ * the box's own bottom is off the screen (`clippedBox`).
  */
 export const boxRules = (rows: readonly string[]): { top: number; bottom: number } => {
-  const bottom = rows.findLastIndex(rule)
+  const bottom = rows.findLastIndex((row) => rule(unnamed(row)))
   return { top: bottom < 0 ? -1 : rows.slice(0, bottom).findLastIndex(frameRule), bottom }
 }
 
@@ -554,13 +594,13 @@ export const ruledBox = (screen: ScreenText, markers: Markers): InputBox | undef
   if (bottom >= 0 && cursor.row > bottom) return clippedBox(screen, bottom, markers)
   if (top < 0 || bottom - top < 2) return undefined
   if (cursor.row <= top || cursor.row >= bottom) return undefined
-  const scrolled = [top, bottom].some((at) => scrollRule.test(screen.rows[at]!.trim()))
+  const scrolled = [top, bottom].some((at) => scrollRule.test(unnamed(screen.rows[at]).trim()))
   for (let first = cursor.row; first > top; first -= 1)
     if (leads(screen.rows[first], markers)) {
       const box = read(screen, first, bottom - 1, markers)
       return box && scrolled ? { ...box, scrolled: true } : box
     }
-  return scrolledAbove.test(screen.rows[top]!.trim())
+  return scrolledAbove.test(unnamed(screen.rows[top]).trim())
     ? unmarkedBox(screen, top + 1, bottom - 1, markers)
     : undefined
 }

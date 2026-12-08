@@ -89,30 +89,40 @@ jobs:
           - name: Shell
             os: ubuntu-latest
             command: shellcheck -s sh scripts/install/install.sh
-          # The tests in three parts on Linux and Windows, where they take longest (about 13
-          # minutes whole): the repository's own and the libraries' and backend's with the
-          # first half of the big frontend packages' (Vitest's `--shard`); the second half of
-          # those with the small frontend packages and apps whole, which Vitest can't split, and
-          # the host's; and the runner's, whose shell integration test alone takes over three
-          # minutes. Windows's are in the `windows` job below, and macOS's in `macos`.
-          # Linux's two browser parts have 25 minutes (22 for the tests): they also run the
-          # specs whose chords differ on a Mac as a Mac (frontend/specs' `eachPlatform`), which
-          # took 2/3 from a median of 9.3 minutes to about 12.8, and a slow runner had already
-          # run 2/3 out of its 17 before that.
+          # The tests in three parts on Linux and Windows, where they take longest (about 45
+          # minutes whole on Linux, 55 on Windows). Each part runs a third (Vitest's `--shard`)
+          # of the big serial frontend packages (the UI, the specs, the core, the runner adapter,
+          # the demo and its debug panel) and a third of the runner's tests; the first adds the
+          # repository's own tests and the libraries' and backend's, the second the desktop
+          # app's (Electron), and the third the small frontend packages and the apps. Vitest
+          # cuts by file, not time, and its thirds of the runner are uneven: the third holding
+          # its slow git tests (worktrees, works, changes: about 7 of Windows's 13 minutes for
+          # the runner) goes to the second part, beside the lighter third of the specs, so 2/3
+          # runs the runner's 3/3 and 3/3 its 2/3. The specs' longest file, the tour's story
+          # (11 minutes on one worker), is three files (agents/tour-story*.spec.tsx) so no part
+          # waits on it. Before (medians of 12-06) the parts ran 18, 21 and 6 minutes on Linux
+          # and 19, 21 and 12 on Windows, and Linux 2/3 kept reaching its 22-minute step.
+          # Windows's are in the `windows` job below, and macOS's in `macos`. Every part runs
+          # specs, the ones whose chords differ on a Mac also as a Mac (frontend/specs'
+          # `eachPlatform`), so all three have a browser and 22 minutes for the tests.
           - name: Test (Linux, 1/3)
             os: ubuntu-latest
             browser: true
             relay: true
+            node: runner
             shard: 1
             command: npm run test:shard1
           - name: Test (Linux, 2/3)
             os: ubuntu-latest
             browser: true
             electron: true
+            node: runner
             shard: 2
             command: npm run test:shard2
           - name: Test (Linux, 3/3)
             os: ubuntu-latest
+            browser: true
+            node: runner
             shard: 3
             command: npm run test:shard3
           - name: Build
@@ -137,19 +147,22 @@ jobs:
 
       # The toolchain with its retry, the relay's Rust and its build restored, and what the row
       # asks for: a browser (its system packages on Linux, from their own cache), Electron, fish
-      # on Linux's first part (.github/actions/setup, as Nightly Quality). Every job restores the
+      # on each of Linux's test parts, as the runner's tests of the shells the person may pick
+      # fall in whichever part their file does (.github/actions/setup, as Nightly Quality). Every job restores the
       # relay's build; a key it lacks falls back to the newest entry of this platform. Only the
       # jobs that build the relay's tests save (below): a key is never replaced, and an entry
       # saved by a job that built no tests left the tests' job compiling them cold beside the
-      # PTY tests.
+      # PTY tests. A row that runs the runner's tests (`node: runner`) runs on the Node the
+      # desktop app runs the runner on (backend/runner/node.json), every other on the repository's.
       - name: Set Up
         id: setup
         uses: ./.github/actions/setup
         with:
+          node: ${{ matrix.node || 'tools' }}
           rust: true
           browser: ${{ matrix.browser || false }}
           electron: ${{ matrix.electron || false }}
-          fish: ${{ matrix.shard == 1 }}
+          fish: ${{ matrix.shard >= 1 }}
 
       # The relay's tests compile here, alone, before the tests run in parallel: compiled cold
       # beside them they took the CPU the native PTY tests wait on (Windows, 1/3).
@@ -164,7 +177,7 @@ jobs:
       # failures' upload below still runs, rather than the whole job being cancelled.
       - name: Run ${{ matrix.name }}
         run: ${{ matrix.command }}
-        timeout-minutes: ${{ runner.os == 'macOS' && (matrix.command == 'npm run test:macos2' && 45 || matrix.command == 'npm run test:macos3' && 45 || matrix.command == 'npm run test:macos1' && 40 || 30) || runner.os == 'Windows' && matrix.shard == 0 && 22 || matrix.browser && matrix.shard && 22 || (matrix.browser || matrix.shard) && 17 || 7 }}
+        timeout-minutes: ${{ runner.os == 'macOS' && (matrix.command == 'npm run test:macos2' && 55 || matrix.command == 'npm run test:macos3' && 55 || matrix.command == 'npm run test:macos1' && 40 || 30) || runner.os == 'Windows' && matrix.shard == 0 && 22 || runner.os == 'Windows' && matrix.browser && matrix.shard && 27 || matrix.browser && matrix.shard && 22 || (matrix.browser || matrix.shard) && 17 || 7 }}
         env:
           NOVADECK_REQUIRE_FISH: ${{ steps.setup.outputs.fish == 'true' && '1' || '' }}
           # A re-run with debug logging records Playwright traces of failed UI specs.
@@ -172,6 +185,11 @@ jobs:
           # Each test file's line as it finishes, not a package's whole log once it ends, so
           # the last line before a hang names the file that hung.
           TURBO_LOG_ORDER: stream
+          # Each browser session's steps (launch, page, opening the tests' page), a few lines
+          # each, and the viewers' page's sockets back to Vitest and its slow or failed requests,
+          # so a session that never connects on Windows (the viewers', runs 47440064378 and
+          # 47813788607) shows where it stopped.
+          DEBUG: ${{ runner.os == 'Windows' && 'vitest:browser:playwright,viewers:requests' || '' }}
 
       # Saved even when a test failed, as the build itself is sound, but not when the run was
       # cancelled or the build failed: a partial target would sit under a key that is never
@@ -220,17 +238,18 @@ jobs:
     if: ${{ !cancelled() && needs.plan.outputs.windows != 'false' }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # The two browser parts run the specs' Mac pass too (frontend/specs' `eachPlatform`), about
-    # three minutes on Windows 2/3's 11.5, so their tests have 22 minutes, as Linux's; the one job
-    # of the system packages has as long. The job has ten minutes more than its tests.
-    timeout-minutes: ${{ matrix.browser && 32 || 27 }}
+    # The three browser parts run the specs' Mac pass too (frontend/specs' `eachPlatform`), and
+    # Windows 2/3 grew to about 21 minutes (the nights of 11-27 to 11-29) before the parts were
+    # rebalanced, so their tests have 27 minutes; the one job of the system packages has 22. The
+    # job has ten minutes more than its tests.
+    timeout-minutes: ${{ matrix.browser && 37 || 27 }}
     env:
       # The packages the plan says to test, which `test:system` reads.
       NOVADECK_TEST_PACKAGES: ${{ needs.plan.outputs.windows-packages }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.windows-rows || '[{"name":"Test (Windows, 1/3)","os":"windows-latest","browser":true,"relay":true,"shard":1,"command":"npm run test:shard1"},{"name":"Test (Windows, 2/3)","os":"windows-latest","browser":true,"electron":true,"shard":2,"command":"npm run test:shard2"},{"name":"Test (Windows, 3/3)","os":"windows-latest","shard":3,"command":"npm run test:shard3"}]') }}
+        include: ${{ fromJSON(needs.plan.outputs.windows-rows || '[{"name":"Test (Windows, 1/3)","os":"windows-latest","browser":true,"relay":true,"node":"runner","shard":1,"command":"npm run test:shard1"},{"name":"Test (Windows, 2/3)","os":"windows-latest","browser":true,"electron":true,"node":"runner","shard":2,"command":"npm run test:shard2"},{"name":"Test (Windows, 3/3)","os":"windows-latest","browser":true,"node":"runner","shard":3,"command":"npm run test:shard3"}]') }}
     steps: *steps
 
   # macOS's tests, unless the plan says the change can't break them, and only once every Linux
@@ -260,12 +279,15 @@ jobs:
     # measured 47m28 (11-11's hand-started night), 49 (#877's rerun) and 50m33 (#869's run),
     # about 16 minutes on a quiet Mac. Without the specs (`test:macos1`) it is 13 to 22 minutes
     # (16 to 18 on the pull request that split it): 40 for the tests. The specs on one worker
-    # took 59m17 (3,550 s), so each half (`test:macos2`, `test:macos3`) should take about 30:
-    # 45 for the tests. A timeout fails with no failing test (as #410 raised it for once). The
-    # job has ten minutes more than its tests, so setup with a toolchain retry (180 s) and a
-    # cold relay build still fits before them: a job cancelled mid-tests uploads no failure or
-    # retried record, and its gate reads "planned true, cancelled".
-    timeout-minutes: ${{ matrix.command == 'npm run test:macos2' && 55 || matrix.command == 'npm run test:macos3' && 55 || matrix.command == 'npm run test:macos1' && 50 || 40 }}
+    # took 59m17 (3,550 s), so each half (`test:macos2`, `test:macos3`) should take about 30.
+    # Vitest halves them by file, not time, and the first held the tour's story (about 690 s;
+    # three files since #1496, two of them in the first half):
+    # it took 33 to 45 minutes (2,688 s on 12-01) on the nights and pull requests of 11-27 to
+    # 12-03, the second 26 to 37: 55 for the tests. A timeout fails with no failing test (as #410
+    # raised it for once). The job has ten minutes more than its tests, so setup with a toolchain
+    # retry (180 s) and a cold relay build still fits before them: a job cancelled mid-tests
+    # uploads no failure or retried record, and its gate reads "planned true, cancelled".
+    timeout-minutes: ${{ matrix.command == 'npm run test:macos2' && 65 || matrix.command == 'npm run test:macos3' && 65 || matrix.command == 'npm run test:macos1' && 50 || 40 }}
     env:
       # The packages the plan says to test, which `test:system` reads.
       NOVADECK_TEST_PACKAGES: ${{ needs.plan.outputs.packages }}
@@ -273,7 +295,7 @@ jobs:
       # The specs' job runs on though the other part failed, so one run shows every failure.
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.macos-rows || '[{"name":"Test (macOS, 1/3)","os":"macos-latest","browser":true,"relay":true,"electron":true,"shard":1,"command":"npm run test:macos1"},{"name":"Test (macOS, 2/3)","os":"macos-latest","browser":true,"shard":2,"command":"npm run test:macos2"},{"name":"Test (macOS, 3/3)","os":"macos-latest","browser":true,"shard":3,"command":"npm run test:macos3"}]') }}
+        include: ${{ fromJSON(needs.plan.outputs.macos-rows || '[{"name":"Test (macOS, 1/3)","os":"macos-latest","browser":true,"relay":true,"electron":true,"node":"runner","shard":1,"command":"npm run test:macos1"},{"name":"Test (macOS, 2/3)","os":"macos-latest","browser":true,"shard":2,"command":"npm run test:macos2"},{"name":"Test (macOS, 3/3)","os":"macos-latest","browser":true,"shard":3,"command":"npm run test:macos3"}]') }}
     steps: *steps
 
   # Proof of the narrowed rows, for a pull request that changes how Windows's and macOS's tests
@@ -355,6 +377,17 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/package.yml
+
+  # The headless Linux server packaged and smoke-tested the same way, beside the app. Not part
+  # of the required checks either.
+  server:
+    name: Server
+    needs: test
+    if: ${{ !cancelled() && needs.test.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft == false }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/server.yml
 
   # The one check main requires of the tests. It passes once every job the plan chose passed:
   # a system's tests the plan left out are skipped, and pass it; one it chose must have passed,

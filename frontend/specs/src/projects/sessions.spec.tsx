@@ -40,6 +40,7 @@ import {
   terminalText,
   typeInto,
   view,
+  viewSwitcher,
 } from "../support/workspace"
 import { context, describe, expect, it } from "../test"
 
@@ -605,11 +606,10 @@ describe("narrow screens", () => {
       await phone()
       await openWorkspace()
 
+      // No view switch: a phone shows Focus alone.
+      await expect.element(viewSwitcher()).not.toBeInTheDocument()
       const actions = [
         workspaceSwitcher(),
-        view("Focus"),
-        view("Grid"),
-        view("Canvas"),
         page.getByRole("button", { name: "Enter Zen mode" }),
         page.getByRole("button", { name: "Find a terminal" }),
         page.getByRole("button", { name: "Workspace preferences" }),

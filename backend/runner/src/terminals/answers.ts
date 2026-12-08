@@ -16,7 +16,7 @@ import {
 } from "@novadeck/tui-input"
 
 import { DomainError } from "../errors.js"
-import { identified, identifiedRead, twin } from "./dialogs.js"
+import { identified, identifiedRead, steadyText, twin } from "./dialogs.js"
 
 /** Another request waiting: its ref, who asks and what it asks. */
 type Other = {
@@ -116,6 +116,11 @@ export type AnswersOptions = {
   /** How far apart the two reads that say the screen settled are, in milliseconds. */
   readonly stillMs?: number
   /**
+   * How long a screen that holds a dialog out of view stays the same before the answer presses
+   * the keys that bring it into view, in milliseconds: as long as the tracker waits for its own.
+   */
+  readonly revealStillMs?: number
+  /**
    * How long the agent is given to take the words that follow an answer as a prompt, from
    * when its screen settled, in milliseconds.
    */
@@ -201,6 +206,7 @@ export class Answers {
   private readonly holdMs: number
   private readonly readMs: number
   private readonly stillMs: number
+  private readonly revealStillMs: number
   private readonly followMs: number
   private readonly calmMs: number
 
@@ -217,6 +223,7 @@ export class Answers {
     this.holdMs = options.holdMs ?? 600_000
     this.readMs = options.readMs ?? 3_000
     this.stillMs = options.stillMs ?? 100
+    this.revealStillMs = options.revealStillMs ?? 500
     this.followMs = options.followMs ?? 10_000
     this.calmMs = options.calmMs ?? 6_000
   }
@@ -396,7 +403,15 @@ export class Answers {
       })
       if (!hold.holding()) throw new DomainError("TERMINAL_NOT_FOUND")
       // A dialog set aside that doesn't read is left as it is, for the person to answer.
-      const found = await this.readDialog(terminalId, ref, adapter, self, answer.type !== "aside")
+      const found = await this.readDialog(
+        terminalId,
+        ref,
+        adapter,
+        self,
+        answer.type !== "aside",
+        false,
+        answer.type === "aside" ? undefined : () => (revealing = true),
+      )
       rows = found.rows
       let { read } = found
       if (answer.type === "aside") {
@@ -476,7 +491,7 @@ export class Answers {
         // The hold must outlast every wait of the answer.
         const needs = steps.reduce(
           (total, step) => total + ("until" in step ? step.timeoutMs : this.typedMs),
-          this.readMs * (held ? 2 : 1) + this.answeredMs + this.settleMs + 5_000,
+          this.readMs * (held || revealing ? 2 : 1) + this.answeredMs + this.settleMs + 5_000,
         )
         if (needs > this.holdMs)
           throw new DomainError(
@@ -659,19 +674,41 @@ export class Answers {
   }
 
   /** Whether the screen held the same on two reads a moment apart; its rows if so. */
-  private async still(terminalId: string): Promise<ScreenText | undefined> {
+  private async still(
+    terminalId: string,
+    adapter?: DialogAdapter,
+  ): Promise<ScreenText | undefined> {
     const first = await this.host.screen(terminalId)
     if (!first) throw new DomainError("TERMINAL_NOT_FOUND")
     await sleep(this.stillMs)
     const second = await this.host.screen(terminalId)
     if (!second) throw new DomainError("TERMINAL_NOT_FOUND")
-    return first.rows.join("\n") === second.rows.join("\n") ? second : undefined
+    return steadyText(adapter, first.rows) === steadyText(adapter, second.rows) ? second : undefined
+  }
+
+  /** Whether the screen still shows `rows` after `ms`, what the harness animates aside. */
+  private async stays(
+    terminalId: string,
+    rows: readonly string[],
+    ms: number,
+    adapter?: DialogAdapter,
+  ): Promise<boolean> {
+    await sleep(ms)
+    const later = await this.host.screen(terminalId)
+    if (!later) throw new DomainError("TERMINAL_NOT_FOUND")
+    return steadyText(adapter, later.rows) === steadyText(adapter, rows)
   }
 
   /**
    * The dialog on a settled screen, read again for up to `readMs` before it is refused: a
    * redraw may be half done. It must read for this request alone. A dialog that showed and
-   * never read turns raw where it `locks`; nothing is pressed either way.
+   * never read turns raw where it `locks`. Nothing is pressed, but where `revealing` is given
+   * and a view of the harness's own holds a dialog out of sight, reading as none: its
+   * `reveal` keys, which answer nothing, once (`revealing` told first) and only on a screen
+   * still for `revealStillMs`, as the tracker presses its own; then the read waits `readMs`
+   * again. That view came over the request's dialog after it was read (Codex's `/diff` pager,
+   * drawn again over an approval already read), and the tracker hasn't shown it raw yet, which
+   * it does once that view has been still a moment: an answer then is refused before this.
    */
   private async readDialog(
     terminalId: string,
@@ -681,12 +718,14 @@ export class Answers {
     locks: boolean,
     /** Only a dialog on screen counts, not one held out of view and read from the facts. */
     onScreen = false,
+    revealing?: () => void,
   ): Promise<{ rows: readonly string[]; read: DialogRead }> {
-    const until = Date.now() + this.readMs
+    let until = Date.now() + this.readMs
     let rows: readonly string[] = []
+    let revealed = false
     for (;;) {
       // eslint-disable-next-line no-await-in-loop -- The screen is looked at in turn.
-      const settled = await this.still(terminalId)
+      const settled = await this.still(terminalId, adapter)
       if (settled) {
         rows = settled.rows
         // The requests' facts as they are now: a turn may end while the screen settles, and
@@ -723,6 +762,22 @@ export class Answers {
               "The dialog on screen reads for more than one request.",
             )
           return { rows, read }
+        }
+        const keys =
+          read === undefined && revealing && !revealed
+            ? adapter.reveal?.(rows, settled.cursor)
+            : undefined
+        // Only on a screen that stays: one a key already changed, not yet redrawn, would take a
+        // second Escape (pi's, opencode's) on the dialog it brought back, which answers it.
+        if (
+          keys !== undefined &&
+          // eslint-disable-next-line no-await-in-loop -- As above.
+          (await this.stays(terminalId, rows, this.revealStillMs, adapter))
+        ) {
+          revealing!()
+          revealed = true
+          if (!this.host.press(terminalId, keys)) throw new DomainError("TERMINAL_NOT_FOUND")
+          until = Date.now() + this.readMs
         }
       }
       if (Date.now() >= until) break
@@ -852,7 +907,7 @@ export class Answers {
         throw new Failed("The terminal went away before the keys were pressed.", pressed > 0)
       pressed += 1
       // eslint-disable-next-line no-await-in-loop -- As above.
-      await this.moved(terminalId, ref, screen.rows)
+      await this.moved(terminalId, ref, screen.rows, adapter)
     }
   }
 
@@ -860,15 +915,20 @@ export class Answers {
    * Waits after a key for the request to go, or the screen to settle other than it was
    * (`before`), on two reads running, for `answeredMs`.
    */
-  private async moved(terminalId: string, ref: string, before: readonly string[]): Promise<void> {
+  private async moved(
+    terminalId: string,
+    ref: string,
+    before: readonly string[],
+    adapter: DialogAdapter,
+  ): Promise<void> {
     const until = Date.now() + this.answeredMs
-    const was = before.join("\n")
+    const was = steadyText(adapter, before)
     let last: string | undefined
     for (;;) {
       // eslint-disable-next-line no-await-in-loop -- The screen is looked at in turn.
       const screen = await this.screen(terminalId, true)
       if (!this.host.request(terminalId, ref)) return
-      const now = screen.rows.join("\n")
+      const now = steadyText(adapter, screen.rows)
       if (now === last && now !== was) return
       last = now
       if (Date.now() >= until) throw new Failed("The screen did not move after Escape.", true)
@@ -929,7 +989,8 @@ export class Answers {
     for (;;) {
       // eslint-disable-next-line no-await-in-loop -- The screen is looked at in turn.
       const screen = await this.screen(terminalId, true)
-      const now = screen.rows.join("\n")
+      // What the harness keeps animating aside: a tool that runs once allowed spins on.
+      const now = steadyText(adapter, screen.rows)
       const steady = now === last
       last = now
       if (steady) {
@@ -963,7 +1024,7 @@ export class Answers {
         // The screen must have moved on from the dialog read before the keys, as a twin's
         // vanishing alone says nothing of what was pressed.
         if (
-          now !== before.join("\n") &&
+          now !== steadyText(adapter, before) &&
           others.some((other) => twin(self, other) && !this.host.request(terminalId, other.ref))
         )
           return { rows: screen.rows, screen, viaTwin: true }

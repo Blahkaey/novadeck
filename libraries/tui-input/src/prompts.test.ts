@@ -1,12 +1,18 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { ScreenText } from "@novadeck/emulator/headless"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import type { BoxProfile, InputBox } from "./box/box.js"
 import { PromptRefusal, Prompts, tooTall, type PromptHost } from "./prompts.js"
 import { InputQueue, type HoldBudget, type InputEntry, type InputHold } from "./queue.js"
 import { screen as screenOf } from "./testing/screens.js"
+
+// The prompts' sleeps go through setTimeout, so a test that fakes the clock fires them as they
+// come due (as typist.test.ts does); with the clock real, they wait as before.
+vi.mock("node:timers/promises", () => ({
+  setTimeout: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+}))
 
 /**
  * An adapter for the fake terminal's box: its first row led by `> ` (or `!` in its shell
@@ -725,6 +731,130 @@ describe("prompts", () => {
     const { host, written } = terminal({ bindsMs: 60_000 })
     await new Prompts(host, host.queue, { ...fast, bindMs: 40 }).prompt("t", "First")
     expect(enters(written)).toBe(1)
+  })
+
+  describe("a first prompt the program echoes only once it has moved to its session's screen", () => {
+    // opencode binds as it sends a session's first prompt, and echoes it only once it has moved
+    // from its home screen to the session's, whose box loses keys typed before the move.
+    const echoingAfter = (
+      host: PromptHost,
+      written: string[],
+      echoesMs: number | undefined,
+    ): {
+      host: PromptHost
+      writesAtEcho: () => number | undefined
+      enteredAt: () => number | undefined
+    } => {
+      let enteredAt: number | undefined
+      let writesAtEcho: number | undefined
+      return {
+        host: {
+          ...host,
+          type: (id, data) => {
+            if (data === "\r") enteredAt ??= Date.now()
+            return host.type(id, data)
+          },
+          admit: (id) => ({
+            ...host.admit(id),
+            echoed: () => {
+              const shows =
+                echoesMs !== undefined &&
+                enteredAt !== undefined &&
+                Date.now() - enteredAt >= echoesMs
+              if (shows) writesAtEcho ??= written.length
+              return shows
+            },
+          }),
+        },
+        writesAtEcho: () => writesAtEcho,
+        enteredAt: () => enteredAt,
+      }
+    }
+
+    it("hold the next prompt until it echoes, when it binds past the echo wait and echoes after", async () => {
+      const { host: plain, written } = terminal({ bindsMs: 150 })
+      const { host, writesAtEcho } = echoingAfter(plain, written, 300)
+      const prompts = new Prompts(host, plain.queue, { ...fast, echoMs: 100, bindMs: 2_000 })
+      await Promise.all([prompts.prompt("t", "First"), prompts.prompt("t", "Second")])
+      expect(written).toEqual(["\x1b[200~First\x1b[201~", "\r", "\x1b[200~Second\x1b[201~", "\r"])
+      // The echo was read with only the first's paste and Enter written.
+      expect(writesAtEcho()).toBe(2)
+    })
+
+    it("hold the next prompt until it echoes, when it binds at once", async () => {
+      const { host: plain, written } = terminal({ bindsMs: 10 })
+      const { host, writesAtEcho } = echoingAfter(plain, written, 250)
+      const prompts = new Prompts(host, plain.queue, { ...fast, echoMs: 100, bindMs: 2_000 })
+      await Promise.all([prompts.prompt("t", "First"), prompts.prompt("t", "Second")])
+      expect(writesAtEcho()).toBe(2)
+      expect(enters(written)).toBe(2)
+    })
+
+    it("give up on one that never echoes at its echo and bind waits together, counted from its Enter", async () => {
+      // On a fake clock, timed from the Enter: a real one gave a loaded Windows runner's time,
+      // paste and stalls with it (720 ms against 700 once).
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+      })
+      try {
+        const { host: plain, written } = terminal()
+        const { host: echoing, enteredAt } = echoingAfter(plain, written, undefined)
+        // Its session binds 300 ms after its Enter.
+        const host: PromptHost = {
+          ...echoing,
+          bound: () => {
+            const at = enteredAt()
+            return at !== undefined && Date.now() - at >= 300
+          },
+        }
+        const prompting = new Prompts(host, plain.queue, {
+          ...fast,
+          echoMs: 100,
+          bindMs: 400,
+        }).prompt("t", "First")
+        const state = { done: false }
+        void prompting.finally(() => (state.done = true))
+        for (let step = 0; !state.done; step += 1) {
+          if (step >= 10_000) throw new Error("The prompt never ended.")
+          // eslint-disable-next-line no-await-in-loop -- One timer at a time.
+          await vi.advanceTimersToNextTimerAsync()
+        }
+        await prompting
+        // From the Enter, 500 ms, to within one look; from the bind it would be 800, and with
+        // only one of the two waits, 400 or 100.
+        expect(Date.now() - enteredAt()!).toBeGreaterThanOrEqual(500)
+        expect(Date.now() - enteredAt()!).toBeLessThan(500 + 2 * fast.pollMs)
+        expect(enters(written)).toBe(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it("wait no longer than the echo wait for a later prompt, its session bound", async () => {
+      const { host: plain, written } = terminal()
+      const { host } = echoingAfter(plain, written, undefined)
+      const started = Date.now()
+      await new Prompts(host, plain.queue, { ...fast, echoMs: 100, bindMs: 2_000 }).prompt(
+        "t",
+        "Later",
+      )
+      expect(Date.now() - started).toBeLessThan(500)
+    })
+
+    it("hold the next entry after a shell command only where the command starts the session", async () => {
+      const waits = async (startsOnShell: boolean): Promise<number> => {
+        const { host: plain, written } = terminal({ shell: true, startsOnShell, bindsMs: 10 })
+        const { host } = echoingAfter(plain, written, 300)
+        const started = Date.now()
+        await new Prompts(host, plain.queue, { ...fast, echoMs: 100, bindMs: 2_000 }).prompt(
+          "t",
+          "!echo hi",
+        )
+        return Date.now() - started
+      }
+      expect(await waits(true)).toBeGreaterThanOrEqual(300)
+      expect(await waits(false)).toBeLessThan(250)
+    })
   })
 
   it("not wait for a session after a paste that failed", async () => {

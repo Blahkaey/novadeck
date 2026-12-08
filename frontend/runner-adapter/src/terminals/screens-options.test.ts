@@ -200,6 +200,18 @@ describe("the runner's terminal screens' options", () => {
       expect(paste.pathOf?.(file)).toBe("/home/me/notes.txt")
     })
 
+    it("upload the desktop app's files for a runner on another machine", () => {
+      Object.defineProperty(globalThis, "novadeck", {
+        configurable: true,
+        value: { pathForFile: () => "/home/me/notes.txt" },
+      })
+      const { paste } = screensOptions(runtimeOf({} as AttachedTerminal).runtime, {
+        theme: noTheme,
+        elsewhere: true,
+      })
+      expect(paste.pathOf).toBeUndefined()
+    })
+
     it("upload a browser's files", () => {
       const { paste } = screensOptions(runtimeOf({} as AttachedTerminal).runtime, {
         theme: noTheme,

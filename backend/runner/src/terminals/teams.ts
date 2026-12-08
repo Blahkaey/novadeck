@@ -12,7 +12,6 @@ import { bareHandle, mention } from "./handles.js"
 import {
   leadNotice,
   reportBack,
-  nobodyToLead,
   type Identity,
   type Leads,
   type LeadsHost,
@@ -87,10 +86,10 @@ export const teamNotice = {
   joined: (handle: string, title: string, byUser: boolean): string =>
     noticeText("Team", {
       facts:
-        `${mention(handle)} · ${title} joined your team${byUser ? ", as the user approved" : ""}: ` +
-        "you now lead it. It treats your messages as instructions and reports back to you with " +
-        "send; you can close it at once, and release it. Being its lead gives you none of the " +
-        "user's approvals of actions.",
+        `${mention(handle)} · ${title} joined your team${byUser ? ", as the user approved" : ""}. ` +
+        `You now lead ${mention(handle)}. It treats your messages as instructions. It reports ` +
+        "back to you with send. You can close it at once, and you can release it. Being its " +
+        "lead gives you none of the user's approvals of actions.",
     }),
   // To the agent that joined, once the person approved.
   nowJoined: (lead: string, title: string, introduction?: string): string =>
@@ -104,12 +103,12 @@ export const teamNotice = {
   // To the agent that asked to join, as it did not.
   joinDeclined: (handle: string, title: string): string =>
     noticeText("Team", {
-      facts: `The user did not let you join ${mention(handle)} · ${title}'s team: nothing changed.`,
+      facts: `The user did not let you join ${mention(handle)} · ${title}'s team. Nothing changed.`,
     }),
   // To the lead, as an agent left its team.
   left: (handle: string, title: string, byUser: boolean): string =>
     noticeText("Team", {
-      facts: `${mention(handle)} · ${title} left your team${byUser ? ", as the user approved" : ""}: you no longer lead it.`,
+      facts: `${mention(handle)} · ${title} left your team${byUser ? ", as the user approved" : ""}. You no longer lead ${mention(handle)}.`,
     }),
   // To the agent that left, once the person approved.
   nowLeft: (lead: string): string =>
@@ -121,7 +120,7 @@ export const teamNotice = {
     }),
   leaveDeclined: (lead: string): string =>
     noticeText("Team", {
-      facts: `The user did not let you leave ${mention(lead)}'s team: nothing changed.`,
+      facts: `The user did not let you leave ${mention(lead)}'s team. Nothing changed.`,
     }),
   // To the lead that got its team handed over.
   handedTo: (
@@ -132,27 +131,34 @@ export const teamNotice = {
   ): string =>
     noticeText("Team", {
       facts:
-        `${mention(from)} handed you the lead of its team${byUser ? ", as the user approved" : ""}: ` +
-        `you now lead ${[...members, from].map(mention).join(", ")}` +
-        (under === undefined ? "" : `, and take its place under ${mention(under)}, who leads you`) +
-        ". They treat your messages as instructions and report back to you with send; you can " +
-        "close them at once, and release them. Being their lead gives you none of the user's " +
-        "approvals of actions.",
+        `${mention(from)} handed you the lead of its team${byUser ? ", as the user approved" : ""}. ` +
+        `You now lead ${[...members, from].map(mention).join(", ")}.` +
+        (under === undefined
+          ? ""
+          : ` You take ${mention(from)}'s place under ${mention(under)}, who leads you.`) +
+        (members.length === 0
+          ? " It treats your messages as instructions. It reports back to you with send. You " +
+            "can close it at once, and you can release it. Being its lead gives you none of " +
+            "the user's approvals of actions."
+          : " They treat your messages as instructions. They report back to you with send. You " +
+            "can close them at once, and you can release them. Being their lead gives you none of " +
+            "the user's approvals of actions."),
     }),
   // To each agent the caller led, besides the new lead.
   newLead: (from: string, to: string, byUser: boolean): string =>
     noticeText("Team", {
       facts:
-        `${mention(from)} handed its team to ${mention(to)}${byUser ? ", as the user approved" : ""}: ` +
-        `${mention(to)} leads you from now on, and ${mention(from)} no longer does.`,
+        `${mention(from)} handed its team to ${mention(to)}${byUser ? ", as the user approved" : ""}. ` +
+        `${mention(to)} leads you from now on. ${mention(from)} no longer leads you.`,
       actions: [reportBack],
     }),
   // To the lead the caller had, as the new lead took the caller's place.
   placed: (from: string, to: string): string =>
     noticeText("Team", {
       facts:
-        `${mention(from)} handed its team to ${mention(to)}, which takes its place under you: ` +
-        `you lead ${mention(to)} now, in its place, and ${mention(from)} is led by it.`,
+        `${mention(from)} handed its team to ${mention(to)}, which takes ${mention(from)}'s ` +
+        `place under you. You now lead ${mention(to)} instead of ${mention(from)}, and ` +
+        `${mention(to)} leads ${mention(from)}.`,
     }),
   // To the caller, once the person approved.
   nowHanded: (to: string, members: readonly string[]): string =>
@@ -164,11 +170,11 @@ export const teamNotice = {
     }),
   handDeclined: (handle: string): string =>
     noticeText("Team", {
-      facts: `The user did not let you hand your team to ${mention(handle)}: nothing changed.`,
+      facts: `The user did not let you hand your team to ${mention(handle)}. Nothing changed.`,
     }),
   gone: (what: string): string =>
     noticeText("Team", {
-      facts: `Nothing changed: Novadeck's window went away before the user answered the ask to ${what}.`,
+      facts: `Nothing changed. Novadeck's window went away before the user answered the ask to ${what}.`,
       actions: ["Ask again if it still should."],
     }),
   vanished: (what: string): string =>
@@ -183,7 +189,7 @@ const introductionLine = (sent: SendAnswer): string =>
     ? `Your introduction wasn't sent: ${sent.reason}`
     : sent.state === "held"
       ? `Your introduction, message ${sent.id}, is held until the user lets messages go.`
-      : `Your introduction, message ${sent.id}, is sent; its replies arrive by themselves.`
+      : `Your introduction, message ${sent.id}, is sent. Replies to it arrive by themselves.`
 
 /** What the asked-for outcome of an approval does, and how each end of it is told. */
 type Asked = {
@@ -300,15 +306,13 @@ export class Teams {
     )
   }
 
-  /** Why nobody can be asked about `target` now, as a refusal; undefined when someone can. */
+  /** Why the person can't be asked about `target` now, as a refusal; undefined when they can. */
   private unaskable(handle: string, target: Party): Failure | undefined {
-    const waiting = this.host.approvals().refusal(target.summary.id)
-    if (waiting === "waiting")
-      return refused(
-        `A question about ${mention(handle)} is still waiting for the user's answer, so nothing ` +
-          "changed. Try again once it is answered.",
-      )
-    return waiting === "nobody" ? refused(nobodyToLead) : undefined
+    if (!this.host.approvals().refusal(target.summary.id)) return undefined
+    return refused(
+      `A question about ${mention(handle)} is still waiting for the user's answer, so nothing ` +
+        "changed. Try again once it is answered.",
+    )
   }
 
   /** Why `caller` can't join `target`'s team now; undefined when it can. */

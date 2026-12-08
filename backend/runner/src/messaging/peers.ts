@@ -10,7 +10,15 @@ import type { GitState } from "../terminals/git-state.js"
 import { mention } from "../terminals/handles.js"
 import { cut, shorten } from "../text.js"
 import { checksLine, pullsOf, statedLine, type Stack, type Statement } from "./coordination.js"
-import { agentLabel, agentLabelOf, clock, holdOf, isNotice, type Message } from "./messages.js"
+import {
+  address,
+  agentLabel,
+  agentLabelOf,
+  clock,
+  holdOf,
+  isNotice,
+  type Message,
+} from "./messages.js"
 
 /**
  * What the terminal manager knows of a terminal beyond messaging: its title; the summary its
@@ -453,6 +461,14 @@ export const untrustedNote = (agent: AgentName): string =>
       "(the user can trust them with /hooks)"
     : `${agentLabel(agent)} runs there, but Novadeck's hooks are off for it in the user's ` +
       `settings (${agent === "claude" ? "disableAllHooks, or Novadeck's plugin disabled" : "Novadeck's plugin disabled"})`
+
+/**
+ * A send's refusal for an agent on a linked runner, `word`, whose hooks aren't trusted there:
+ * as for one here, by its harness where this build knows it.
+ */
+export const untrustedThere = (named: string, agent: AgentName | null, word: string): string =>
+  `${named} has no agent Novadeck can deliver to: ` +
+  `${agent ? untrustedNote(agent) : `its hooks aren't trusted on ${word}`}.`
 
 /** That a terminal's own session never bound, so replies can't reach it. */
 export const unboundNote =
@@ -952,12 +968,49 @@ export const renderAgents = (input: {
           "Your messages not yet delivered:",
           ...input.messages.map(
             ({ message, hold, why }) =>
-              `- ${message.id} to ${mention(message.to.handle)}, sent ${clock(message.sentAt)}: ${standing(message, hold, why)}`,
+              `- ${message.id} to ${mention(address(message.to.handle, message.to.project))}, sent ${clock(message.sentAt)}: ${standing(message, hold, why)}`,
           ),
         ]
       : []),
     ...(input.unbound ? [unboundNote] : []),
   ].join("\n")
+
+/**
+ * The terminals of one project as `agents` with `in` lists them: of the caller's own, in
+ * every session, each by its handle; of another, each by the address that reaches it
+ * (`@moth@api`). An asleep one takes its first line only, which says enough to pick it.
+ */
+export const renderPlace = (input: {
+  readonly handle: string
+  readonly lead: string | null
+  /** The project's word; null for the caller's own. */
+  readonly word: string | null
+  readonly peers: readonly Peer[]
+  readonly now: number
+}): string => {
+  const viewer: Viewer = { handle: input.handle, lead: input.lead }
+  const header = input.word === null ? "this project, in every session" : `project ${input.word}`
+  if (input.peers.length === 0) return `There are no other terminals in ${header}.`
+  const asleep = input.peers.some(
+    (peer) => peer.agent && peer.state === "asleep" && peer.stuck === undefined,
+  )
+  return [
+    `You are ${mention(input.handle)} in Novadeck.`,
+    `Terminals in ${header}:`,
+    ...(asleep ? [asleepNote] : []),
+    ...input.peers.flatMap((peer) =>
+      peer.state === "asleep"
+        ? [headLine(peer, input.now, viewer)]
+        : renderPeer(peer, input.now, viewer),
+    ),
+  ].join("\n")
+}
+
+/** The line that ends the listing: the other projects' words, where there are any. */
+export const projectsLine = (words: readonly string[]): string | null =>
+  words.length === 0
+    ? null
+    : `Other projects: ${words.join(", ")}. Message a terminal there as handle@project.`
 
 /**
  * Why `send` refused a `to` that is no current handle of a terminal there: handles are

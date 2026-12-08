@@ -29,7 +29,7 @@
 </p>
 
 <p align="center">
-  <a href="https://youtu.be/uIIKtPlqzPc"><img src="docs/assets/tour.webp" alt="Novadeck's Canvas with eight agents, each marked working, asking, failed or done in the terminal list. Watch the 3-minute tour." width="100%" /></a>
+  <a href="https://youtu.be/RrCRpBy5rCM"><img src="docs/assets/tour.webp" alt="Novadeck's Canvas with eight agents, each marked working, asking, failed or done in the terminal list. Watch the 3-minute tour." width="100%" /></a>
 </p>
 
 I run like four or five coding agents a day. The agents are fine. Keeping up with them was NOT.
@@ -104,6 +104,18 @@ Two of them going for the same file? I know before git does.
 
 Whatever an agent makes opens right next to its terminal. A page, a diff, an image, a video, a PDF,
 a 3D model, a CSV, a whole folder even. No more digging for where it saved stuff.
+
+## Run it on a server
+
+Experimental. Novadeck also runs headless on a Linux box, x86_64 or arm64, so agents keep
+working with your laptop shut and you follow them from a browser. No root needed:
+
+```sh
+curl -fsSL https://github.com/novadeck-org/novadeck/releases/latest/download/install-server.sh | sh
+```
+
+It prints a link that signs your browser in. For https, put it behind Tailscale or a reverse
+proxy like Caddy. More in [dev-docs/server.md](dev-docs/server.md).
 
 ## Drop me a ⭐
 

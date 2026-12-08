@@ -3,6 +3,7 @@ import type { FilesExclude } from "./files"
 import type { AgentName } from "./harnesses"
 import type { Item, ItemId } from "./items"
 import type { Bar } from "./items/companion-bar"
+import type { AwayProject } from "./machines"
 import type { NoticeSound } from "./sounds"
 
 // What the person chose for the page: a scheme, or whatever the system uses.
@@ -98,6 +99,9 @@ export type PreferencesValue = {
   // Whether a terminal's tab and window header show its handle's critter, the avatar the
   // Messages pane draws, in its program's place.
   agentAvatars: boolean
+  // Whether Preferences shows its Machines page, an Experimental switch this device keeps: off
+  // by default, and where unset.
+  machines?: boolean
   // Whether the desktop app keeps this computer from sleeping on its own while an agent works.
   // Off by default. Saved before as `keepAwake`, which defaulted on (preferences-storage.ts).
   stayAwake: boolean
@@ -241,13 +245,15 @@ export type TerminalStatus =
   // shows, a session binds or one of its screens holds it for the person (`agent`'s `startup`).
   | { readonly state: "running"; readonly agent?: AgentStatus; readonly expecting?: AgentName }
   // A saved agent session with no process: the runner starts it again when someone needs it.
-  // `reported`: its agent's `done` still stands. `endedAt`: when its agent's last turn ended,
+  // `reported`: its agent's `done` still stands. `failed`: its agent rests on a turn that
+  // failed, which stands the same way. `endedAt`: when its agent's last turn ended,
   // where the runner kept it, so its tab can say how long ago.
   // `newer`: an agent of a harness a newer Novadeck integrates, which this one never wakes.
   | {
       readonly state: "sleeping"
       readonly agent: AgentName | "newer"
       readonly reported?: true
+      readonly failed?: true
       readonly endedAt?: number
     }
   | {
@@ -308,6 +314,9 @@ export type TerminalMetadata = {
   busy?: boolean
   // Who its name is from, where its backend tells.
   titleSource?: TitleSource
+  // The machine it runs on, by its runner's id, as `machines` lists it (machines.ts); absent, or
+  // the own runner's id, for one that runs here.
+  machine?: string
   // Never present: a window has one, which tells tiles apart (see `isWindow`).
   itemId?: never
 } & TerminalStatus
@@ -399,7 +408,13 @@ export type WorkspaceSession = {
   state: WorkspaceState
 }
 export type WorkspaceProject = Project & { activeSessionId: string; history: WorkspaceSession[] }
-export type Workspace = { projects: WorkspaceProject[]; activeProjectId: string }
+export type Workspace = {
+  projects: WorkspaceProject[]
+  activeProjectId: string
+  // Projects on machines that can't be reached, from the own runner's kept roster of them
+  // (machines.ts): listed greyed, never committed. Absent while there are none.
+  away?: readonly AwayProject[]
+}
 export type WorkspaceTarget = { projectId: string; workspaceSessionId: string }
 
 // A terminal in a workspace session: what a backend and the UI name one by.

@@ -8,13 +8,14 @@ import {
   type WorkChange,
   type WorkMade,
   type ItemContent,
+  type TerminalShells,
   maxClientStateLength,
 } from "@novadeck/protocol"
 import { TerminalError } from "@novadeck/terminal"
 import { TourError } from "@novadeck/tour-runner/errors"
 import type { Tour } from "@novadeck/tour-runner/tour"
 import { dropUnknownKeys, type SessionContext } from "@novadeck/wire/server"
-import { implement, ORPCError } from "@orpc/server"
+import { implement, ORPCError, type AnyRouter } from "@orpc/server"
 
 import { savePlan } from "./companions/content.js"
 import { refuseMoved } from "./companions/editing.js"
@@ -26,6 +27,12 @@ import type { Forges } from "./forges/service.js"
 import type { Nova } from "./harnesses/nova.js"
 import type { Harnesses } from "./harnesses/service.js"
 import type { History } from "./history.js"
+import type { Host } from "./host.js"
+import { idleHost } from "./host.js"
+import type { LinkDevices } from "./links/devices.js"
+import type { Links } from "./links/links.js"
+import type { LinkMessages } from "./links/messages.js"
+import type { Listening } from "./listening/listening.js"
 import { logs } from "./log.js"
 import type { Feedback } from "./messaging/feedback.js"
 import type { Murmur } from "./murmur/service.js"
@@ -35,6 +42,8 @@ import type { ClientWindows } from "./terminals/client-windows.js"
 import type { Terminals } from "./terminals/index.js"
 import type { SeenTerminals } from "./terminals/seen.js"
 import type { Uploads } from "./terminals/uploads.js"
+import type { TunnelCalls } from "./tunnel/calls.js"
+import { noTunnel } from "./tunnel/calls.js"
 import type { Voice } from "./voice/service.js"
 import type { Works } from "./works/works.js"
 import { copyEntry, createEntry, moveEntry, removeEntry } from "./workspaces/entries.js"
@@ -157,8 +166,77 @@ const noTour: Pick<Tour, "prepare" | "brief" | "nudge" | "artist" | "keep"> = {
   keep: () => Promise.reject(new DomainError("CONFLICT", "No tour is offered.")),
 }
 
+// What a router without links answers: none, and none can be made.
+const noLinks: Pick<
+  Links,
+  "list" | "watch" | "invite" | "join" | "remove" | "rename" | "pair" | "hello" | "dropped"
+> = {
+  list: () => [],
+  watch: async function* (signal) {
+    yield []
+    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()))
+  },
+  invite: () => {
+    throw new DomainError("CONFLICT", "This runner keeps no links.")
+  },
+  join: () => Promise.reject(new DomainError("CONFLICT", "This runner keeps no links.")),
+  remove: () => {
+    throw new DomainError("NOT_FOUND", "This runner isn't linked to that machine.")
+  },
+  rename: () => {
+    throw new DomainError("NOT_FOUND", "This runner isn't linked to that machine.")
+  },
+  pair: () => {
+    throw new DomainError("FORBIDDEN", "This runner keeps no links.")
+  },
+  hello: () => {
+    throw new DomainError("FORBIDDEN", "This runner keeps no links.")
+  },
+  dropped: () => {
+    throw new DomainError("FORBIDDEN", "This runner keeps no links.")
+  },
+}
+
+// What a router without links' messaging answers: nothing to a runner it can't be linked to.
+const noLinkMessages: Pick<LinkMessages, "roster" | "postFrom" | "followFrom" | "passedOn"> = {
+  // eslint-disable-next-line require-yield -- Refused before anything is told.
+  roster: async function* () {
+    throw new DomainError("FORBIDDEN", "This runner keeps no links.")
+  },
+  postFrom: () => {
+    throw new DomainError("FORBIDDEN", "This runner keeps no links.")
+  },
+  // eslint-disable-next-line require-yield -- Refused before anything is told.
+  followFrom: async function* () {
+    throw new DomainError("FORBIDDEN", "This runner keeps no links.")
+  },
+  passedOn: () => {
+    throw new DomainError("FORBIDDEN", "This runner keeps no links.")
+  },
+}
+
+// What a router without links answers of the person's frontends: no machine to follow.
+const noLinkDevices: Pick<LinkDevices, "credential" | "device" | "names"> = {
+  credential: () => Promise.reject(new DomainError("NOT_FOUND", "This runner keeps no links.")),
+  device: () => {
+    throw new DomainError("FORBIDDEN", "This runner keeps no links.")
+  },
+  names: () => {
+    throw new DomainError("FORBIDDEN", "This runner keeps no links.")
+  },
+}
+
+// A runner whose listener isn't set from here, as a server's: told as off, and never set.
+const serverListener = { settable: false, settings: null, state: "off" } as const
+const serverListenerSet =
+  "This runner's listener is set where it runs: NOVADECK_PUBLIC_URL, HOST and PORT."
+
 // What a router without devices answers: none, and none can be added.
-const noDevices: Pick<Devices, "mint" | "list" | "revoke"> = {
+type RoutedDevices = Pick<
+  Devices,
+  "mint" | "list" | "revoke" | "invite" | "rename" | "me" | "door" | "watchSignIns" | "readSignIns"
+>
+const noDevices: RoutedDevices = {
   mint: () => {
     throw new DomainError("CONFLICT", "This runner keeps no devices.")
   },
@@ -166,11 +244,24 @@ const noDevices: Pick<Devices, "mint" | "list" | "revoke"> = {
   revoke: () => {
     throw new DomainError("NOT_FOUND", "The runner has no such device.")
   },
+  invite: () => {
+    throw new DomainError("CONFLICT", "This runner keeps no devices.")
+  },
+  rename: () => {
+    throw new DomainError("NOT_FOUND", "The runner has no such device.")
+  },
+  me: () => null,
+  door: () => ({ reason: "desktop" }),
+  watchSignIns: async function* () {
+    yield []
+  },
+  readSignIns: () => {},
 }
 
 /**
  * The runner's procedures. Its sessions serve them (`createSessions`): only to authenticated
- * sessions, and mapping their failures with `apiError`.
+ * sessions, and mapping their failures with `apiError`. Typed as the sessions take it: the
+ * router's own type is past what a declaration file can spell out.
  */
 export const createRouter = (options: {
   store: WorkspaceStore
@@ -197,6 +288,8 @@ export const createRouter = (options: {
   murmur: Murmur
   /** Whether transcripts can be kept: not once it is known there is no key to seal them with. */
   transcriptsAvailable: () => Promise<boolean>
+  /** The shells new terminals can start in here; without it none is told of, and none offered. */
+  shells?: () => TerminalShells
   /** Whether the runner is shutting down. */
   closing: () => boolean
   /** Which terminals the people at the clients use; without it, reports of them are ignored. */
@@ -209,17 +302,37 @@ export const createRouter = (options: {
   settingsSaved?: () => void
   /** The shipping gate was switched on or off by a settings change. */
   shippingSwitched?: () => void
-  /** Nova: its switch's change starts or stops its fetch, whose state settings report. */
-  nova?: Pick<Nova, "state" | "switched" | "follow">
+  /** Nova: where its fetch stands, which settings report, and the tour's offer starts it. */
+  nova?: Pick<Nova, "state" | "download" | "follow">
   /** The shipping gate, whose standing permits the person takes back; without it, none stand. */
   shipping?: Pick<Shipping, "takeBack">
   /** Novadeck's tour; without it, starting one is a CONFLICT. */
   tour?: Tour
+  /** Whether Nova's free model, which the tour runs on, is there to offer; without it, it is. */
+  freeModel?: () => Promise<boolean>
   /** The person's preferences; without it, kept in `store`'s settings. */
   preferences?: Preferences
   /** The devices with credentials of their own; without it there are none, and none can be added. */
   devices?: Devices
-}) => {
+  /** The runners this one is linked to; without it there are none, and none can be made. */
+  links?: Links
+  /** The messages linked runners' agents send each other; without it, none. */
+  linkMessages?: Pick<LinkMessages, "roster" | "postFrom" | "followFrom" | "passedOn">
+  /** The person's frontends as devices of linked runners; without it, none. */
+  linkDevices?: Pick<LinkDevices, "credential" | "device" | "names">
+  /**
+   * A desktop app's listener for other devices, which its app sets; without it, as a server's,
+   * the listener is set where the runner runs and told as off.
+   */
+  listening?: Listening
+  /** The tunnel (`tunnel.*`, revision 46); without it, every call is a CONFLICT (`noTunnel`). */
+  tunnel?: TunnelCalls
+  /**
+   * What the app that started the runner hands it and follows of it (`host.*`); without it,
+   * no agent ever works, nothing is found, and neither a key nor an end is taken.
+   */
+  host?: Host
+}): AnyRouter => {
   const { store, terminals, feedback, projects, items, agents, uploads, voice, murmur } = options
   const history = options.history ?? noHistory
   const works = options.works ?? noWorks
@@ -228,7 +341,12 @@ export const createRouter = (options: {
   const mainSync = options.mainSync ?? noSync
   const forges = options.forges ?? noForges
   const tour: Pick<Tour, "prepare" | "brief" | "nudge" | "artist" | "keep"> = options.tour ?? noTour
-  const devices: Pick<Devices, "mint" | "list" | "revoke"> = options.devices ?? noDevices
+  const devices: RoutedDevices = options.devices ?? noDevices
+  const links = options.links ?? noLinks
+  const tunnel = options.tunnel ?? noTunnel
+  const linkMessages = options.linkMessages ?? noLinkMessages
+  const host = options.host ?? idleHost()
+  const linkDevices = options.linkDevices ?? noLinkDevices
   // A plan's content says whether Novadeck's plugin is installed into its agent, which the
   // companions can't know: it is looked up as the content leaves.
   const withSkill = async (content: ItemContent, agent: AgentName | undefined) =>
@@ -248,19 +366,21 @@ export const createRouter = (options: {
     return {
       ...settings,
       transcriptsAvailable: await options.transcriptsAvailable(),
+      ...(options.shells && { shells: options.shells() }),
       ...(options.nova && { nova, novaFetch: options.nova.state() }),
+      at: store.settings.personStamps(),
     }
   }
   const settingsFeed = new SettingsFeed(runnerSettings)
+  // Tells clients the settings as they are now; a client already told them hears nothing.
+  const tellSettings = () =>
+    settingsFeed.changed().catch((error: unknown) =>
+      log.error("settings.feed-failed", "Novadeck could not tell clients of a change.", {
+        err: error,
+      }),
+    )
   // Where Nova's fetch stands, told as it moves.
-  options.nova?.follow(
-    () =>
-      void settingsFeed.changed().catch((error: unknown) =>
-        log.error("settings.feed-failed", "Novadeck could not tell clients of a change.", {
-          err: error,
-        }),
-      ),
-  )
+  options.nova?.follow(() => void tellSettings())
   // Where each agent stands, told again as one's connection changes, however it did.
   const agentsFeed = new LatestFeed(() => agents.list())
   agents.follow(
@@ -272,6 +392,7 @@ export const createRouter = (options: {
       ),
   )
   const preferences = options.preferences ?? keptPreferences(store.settings)
+  const { listening } = options
 
   return api.router({
     projects: {
@@ -399,9 +520,13 @@ export const createRouter = (options: {
       create: api.terminals.create.handler(async ({ input, context }) => {
         const session = store.session(input.sessionId)
         const project = store.project(session.projectId)
-        return projects.creatingIn(project.id, session.id, () =>
+        const created = await projects.creatingIn(project.id, session.id, () =>
           terminals.create({ ...input, cwd: input.cwd ?? project.cwd }, context.session.id),
         )
+        // The shells installed are read again as one starts, so a picked shell removed meanwhile
+        // shows as not installed, and one installed is offered; unchanged settings tell no one.
+        if (options.shells) void tellSettings()
+        return created
       }),
       requests: api.terminals.requests.handler(({ context, signal }) =>
         terminals.requests(context.session.id, signal),
@@ -694,17 +819,19 @@ export const createRouter = (options: {
       get: api.settings.get.handler(() => runnerSettings()),
       set: api.settings.set.handler(({ input }) => {
         if (options.closing()) throw new DomainError("CLOSING")
-        store.settings.saveRunner(input)
+        // Nova has no switch since revision 33: a UI before it may still set one, which is
+        // dropped, as `nova` reads as always on. Its switch turned on still starts Nova's download,
+        // as that UI's tour waits for it and never asks with `tour.fetch`.
+        // The person's settings are stamped (revision 37): a carried one older than what is
+        // held is dropped, so only what was saved is acted on.
+        const { nova, at, carried, ...change } = input
+        const saved = store.settings.saveRunner(change, { at, carried, now: Date.now() })
         options.settingsSaved?.()
-        if (input.shippingGate !== undefined) options.shippingSwitched?.()
-        if (input.nova !== undefined) options.nova?.switched()
-        if (input.murmur !== undefined) murmur.switched()
-        if (input.transcripts !== undefined) terminals.keepTranscripts(input.transcripts)
-        void settingsFeed.changed().catch((error: unknown) =>
-          log.error("settings.feed-failed", "Novadeck could not tell clients of a change.", {
-            err: error,
-          }),
-        )
+        if (nova === true) options.nova?.download()
+        if (saved.shippingGate !== undefined) options.shippingSwitched?.()
+        if (saved.murmur !== undefined) murmur.switched()
+        if (saved.transcripts !== undefined) terminals.keepTranscripts(saved.transcripts)
+        void tellSettings()
       }),
       watch: api.settings.watch.handler(({ signal }) =>
         settingsFeed.watch(signal ?? new AbortController().signal),
@@ -728,15 +855,118 @@ export const createRouter = (options: {
       revoke: api.devices.revoke.handler(({ input, context }) =>
         devices.revoke(input.id, context.session),
       ),
+      // Signing in a phone or browser by a link (revision 39): devices/sign-in.ts, and the
+      // listener's POST /sign-in (account.ts).
+      invite: api.devices.invite.handler(({ context }) => devices.invite(context.session)),
+      rename: api.devices.rename.handler(({ input, context }) =>
+        devices.rename(input.id, input.name, context.session),
+      ),
+      me: api.devices.me.handler(({ context }) => devices.me(context.session)),
+      door: api.devices.door.handler(() => devices.door()),
+      signIns: api.devices.signIns.handler(({ signal }) =>
+        devices.watchSignIns(signal ?? new AbortController().signal),
+      ),
+      readSignIns: api.devices.readSignIns.handler(({ input }) => devices.readSignIns(input.ids)),
+    },
+    // A desktop app's listener for other devices (revision 42): listening/listening.ts. Only
+    // its app (the owner) sets it: `listener.set` is the owner's alone (permits.ts).
+    listener: {
+      get: api.listener.get.handler(({ context }) =>
+        listening === undefined
+          ? serverListener
+          : listening.state(
+              context.session.principal !== undefined && "owner" in context.session.principal,
+            ),
+      ),
+      set: api.listener.set.handler(async ({ input }) => {
+        if (listening === undefined) throw new DomainError("FORBIDDEN", serverListenerSet)
+        if (options.closing()) throw new DomainError("CLOSING")
+        await listening.set(input.settings)
+        return listening.state(true)
+      }),
+    },
+    // The tunnel (revision 46). The owner's alone (permits.ts, by scope).
+    tunnel: {
+      get: api.tunnel.get.handler(() => tunnel.settings()),
+      set: api.tunnel.set.handler(({ input }) => {
+        if (options.closing()) throw new DomainError("CLOSING")
+        return tunnel.set(input)
+      }),
+      invite: api.tunnel.invite.handler(() => tunnel.invite()),
+      forget: api.tunnel.forget.handler(async () => ({ phones: await tunnel.forget() })),
+      status: api.tunnel.status.handler(() => tunnel.status()),
+    },
+    machines: {
+      list: api.machines.list.handler(() => links.list()),
+      watch: api.machines.watch.handler(({ signal }) =>
+        links.watch(signal ?? new AbortController().signal),
+      ),
+      invite: api.machines.invite.handler(() => links.invite()),
+      join: api.machines.join.handler(({ input }) => links.join(input.url, input.invite)),
+      remove: api.machines.remove.handler(({ input }) => links.remove(input.id)),
+      rename: api.machines.rename.handler(({ input }) => links.rename(input.id, input.word)),
+      // A credential on that machine for the frontend asking (revision 37): links/devices.ts.
+      credential: api.machines.credential.handler(({ input, context }) =>
+        linkDevices.credential(input.id, input.asked === true, context.session),
+      ),
+    },
+    link: {
+      pair: api.link.pair.handler(({ input, context }) =>
+        links.pair(input.runner, context.session),
+      ),
+      hello: api.link.hello.handler(({ input, context }) =>
+        links.hello(input.runner, context.session),
+      ),
+      // The other runner removed this one (revision 38): this one forgets the link too.
+      drop: api.link.drop.handler(({ context }) => links.dropped(context.session)),
+      // Messages between the two runners' agents (revision 36): links/messages.ts.
+      roster: api.link.roster.handler(({ context, signal }) =>
+        linkMessages.roster(context.session, signal ?? new AbortController().signal),
+      ),
+      post: api.link.post.handler(({ input, context }) =>
+        linkMessages.postFrom(context.session, input),
+      ),
+      follow: api.link.follow.handler(({ input, context, signal }) =>
+        linkMessages.followFrom(
+          context.session,
+          input.open,
+          signal ?? new AbortController().signal,
+        ),
+      ),
+      release: api.link.release.handler(({ input, context }) =>
+        linkMessages.passedOn(context.session, input.thread, "release"),
+      ),
+      stop: api.link.stop.handler(({ input, context }) =>
+        linkMessages.passedOn(context.session, input.thread, "stop"),
+      ),
+      // The person's frontends as devices here (revision 37): links/devices.ts.
+      device: api.link.device.handler(({ input, context }) =>
+        linkDevices.device(input, context.session),
+      ),
+      // The names its own devices go by now (revision 40): links/devices.ts.
+      names: api.link.names.handler(({ input, context }) =>
+        linkDevices.names(input.devices, context.session),
+      ),
     },
     tour: {
       prepare: api.tour.prepare.handler(() => tour.prepare()),
-      // For UIs before 26 alone (the contract's `tour.fetch`): Nova's switch downloads Nova.
-      fetch: api.tour.fetch.handler(() => {}),
+      // Starts Nova's download in the background as the tour is offered (revision 33).
+      fetch: api.tour.fetch.handler(() => options.nova?.download()),
+      available: api.tour.available.handler(async () => (await options.freeModel?.()) ?? true),
       brief: api.tour.brief.handler(({ input }) => tour.brief(input.terminalId)),
       nudge: api.tour.nudge.handler(({ input }) => tour.nudge(input.terminalId)),
       artist: api.tour.artist.handler(({ input }) => tour.artist(input.terminalId)),
       keep: api.tour.keep.handler(() => tour.keep()),
+    },
+    host: {
+      transcriptKey: api.host.transcriptKey.handler(({ input }) => host.transcriptKey(input.key)),
+      close: api.host.close.handler(() => host.close()),
+      working: api.host.working.handler(({ signal }) =>
+        host.watchWorking(signal ?? new AbortController().signal),
+      ),
+      launch: api.host.launch.handler(({ signal }) =>
+        host.watchLaunch(signal ?? new AbortController().signal),
+      ),
     },
   })
 }

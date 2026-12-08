@@ -46,17 +46,49 @@ import {
   maxWroteFolders,
   wroteFolder,
 } from "./companions.js"
-import { device, deviceId, deviceName, mintedDevice } from "./devices.js"
+import {
+  device,
+  deviceId,
+  deviceInvite,
+  deviceName,
+  deviceSignIn,
+  linkedDevice,
+  linkedNames,
+  maxDeviceSignIns,
+  mintedDevice,
+  pageOrigin,
+} from "./devices.js"
 import { requestAnswer } from "./dialogs.js"
 import { feedbackDraft, maxFeedbackText } from "./feedback.js"
 import { directory, id, name } from "./fields.js"
 import { fileImportLimits, fileImportWrite } from "./file-import.js"
 import { forgeIntegration, forgeName } from "./forges.js"
 import { closedTerminal, historyChange, maxHistoryRemoved } from "./history.js"
+import { hostLaunch, hostTranscriptKey } from "./host.js"
 import { askAnswer, inboxEntry, questionsAnswer } from "./inbox.js"
-import { terminalMessages, terminalRings, threadId } from "./messages.js"
+import {
+  followChange,
+  linkMessagingSince,
+  linkPost,
+  linkPostAnswer,
+  maxFollowed,
+  rosterChange,
+} from "./links.js"
+import { listener, listenerSettings } from "./listener.js"
+import {
+  door,
+  linkedCredential,
+  machine,
+  machineCredential,
+  machineInvite,
+  maxMachines,
+  pairedLink,
+  runnerId,
+  runnerRef,
+} from "./machines.js"
+import { linkThreadId, messageId, terminalMessages, terminalRings, threadId } from "./messages.js"
 import { boardColumn, note, noteBody, noteLimits, notesChange, noteText } from "./notes.js"
-import { preferenceChange, preferenceKey, preferenceValue } from "./preferences.js"
+import { preferenceChange, preferenceKey, preferenceValue, stamp } from "./preferences.js"
 import {
   checkoutState,
   checkoutUpdate,
@@ -73,12 +105,13 @@ import {
   sessionPatch,
   workspaceSession,
 } from "./projects.js"
-import { runnerSettings, runnerSettingsState } from "./settings.js"
+import { runnerSettingsChange, runnerSettingsState } from "./settings.js"
 import { sliceChange } from "./slices.js"
 import {
   approval,
   approvalAnswer,
   maxPromptImages,
+  maxUploadBytes,
   maxUploadPartLength,
   startupCommand,
   terminalAttached,
@@ -95,6 +128,7 @@ import {
 } from "./terminals.js"
 import { tourPrepared } from "./tour.js"
 import { maxTranscriptImages, transcriptChange, transcriptImageResult } from "./transcripts.js"
+import { tunnelChange, tunnelInvite, tunnelSettings, tunnelStatus } from "./tunnel.js"
 import {
   originFailing,
   workChange,
@@ -105,6 +139,7 @@ import {
 } from "./works.js"
 
 export const errors = {
+  // The wire's own, FORBIDDEN among them: a device minting another, which only the owner may.
   ...wireErrors,
   // The workspace database was written by a newer Novadeck, which this runner cannot open.
   WORKSPACE_TOO_NEW: { status: 409 },
@@ -129,9 +164,6 @@ export const errors = {
   CONTROL_REQUIRED: { status: 403 },
   // The terminal's controller wrote within the `ifIdleMs` a `terminals.take` gave: it's typing.
   CONTROL_BUSY: { status: 409 },
-  // The connection's credential doesn't let it do this, as a device minting another: only the
-  // owner's does. Unlike UNAUTHORIZED, the connection goes on.
-  FORBIDDEN: { status: 403 },
   ALREADY_ATTACHED: { status: 409 },
   SNAPSHOT_TOO_LARGE: { status: 413 },
   UPLOAD_TOO_LARGE: { status: 413 },
@@ -535,7 +567,9 @@ export const contract = {
     // Saves a file pasted into a terminal in a folder of its own on the runner's machine,
     // for the terminal's programs to read at the absolute `path` it answers; uploads go a
     // week later. The file comes base64 in parts: one with `name`
-    // starts it, and one with the `path` an earlier part answered adds to it. A file past
+    // starts it, and one with the `path` an earlier part answered adds to it: at `at`, its first
+    // byte's place in the file, where it says (revision 45), so parts may come in any order and
+    // several at once; else after what came before. A file past
     // `maxUploadBytes` is UPLOAD_TOO_LARGE and goes, a `path` the runner isn't receiving
     // is NOT_FOUND, and a terminal it keeps nothing of TERMINAL_NOT_FOUND.
     upload: procedure
@@ -546,9 +580,13 @@ export const contract = {
             name: z.string().min(1).max(255).optional(),
             path: directory.optional(),
             data: z.base64().max(maxUploadPartLength),
+            at: z.number().int().min(0).max(maxUploadBytes).optional(),
           })
           .refine((part) => (part.name === undefined) !== (part.path === undefined), {
             message: "A part either starts a file by its name or adds to one by its path.",
+          })
+          .refine((part) => part.at === undefined || part.path !== undefined, {
+            message: "Only a part that adds to a file says where it goes.",
           }),
       )
       .output(z.strictObject({ path: directory })),
@@ -977,7 +1015,11 @@ export const contract = {
     // page's folder (`/` between names, decoded): a style, picture or font of the page's folder or
     // under it, never one outside it (`..`, a link out), nor one that may hold secrets, which
     // is `missing`; read with the stamp it has now, so no part of it is `changed`, and the `stamp`
-    // given is not read.
+    // given is not read. With `file`, a Markdown file's (`isMarkdownPath`), it is a picture the
+    // document shows, by the address it writes (decoded): a path from the document's folder,
+    // `..` too, or an absolute one, of a picture's type (`isPictureFile`) by its name and by the
+    // file it leads to, up to `markdownLimits.picture` bytes, never one that may hold secrets
+    // (`secret`), whatever `reveal`; read with the stamp it has now, as a page's file is.
     part: procedure
       .input(
         z.strictObject({
@@ -1275,8 +1317,10 @@ export const contract = {
   },
   settings: {
     get: procedure.input(z.void()).output(runnerSettingsState),
-    // Changes the settings given; the others stay.
-    set: procedure.input(runnerSettings.partial()).output(z.void()),
+    // Changes the settings given; the others stay. From revision 37 the person's settings
+    // (`personSettings`) take `at` and `carried` as `preferences.set` does, and `get` and `watch`
+    // answer when each was set (`at`).
+    set: procedure.input(runnerSettingsChange).output(z.void()),
     // The settings as they are now, then again each time a client changes them, so every
     // device the person uses follows. Ends with the connection.
     watch: procedure.meta({ since: 7 }).input(z.void()).output(eventIterator(runnerSettingsState)),
@@ -1288,7 +1332,12 @@ export const contract = {
     get: procedure.meta({ since: 7 }).input(z.void()).output(preferenceChange),
     // Keeps `value` as the preference `key`, or forgets it for null, as `writer` (a client
     // instance's own short token, which `watch` passes on) changed it; resolves the new
-    // revision. Last write wins, key by key. A key past `maxPreferences` is a CONFLICT.
+    // revision. A key past `maxPreferences` is a CONFLICT. From revision 37 the newest wins,
+    // key by key: `at` says when the person made the change (the runner's clock where left
+    // out), and the runner keeps it stamped newer than what it held, so a person's change is
+    // never ignored; one `carried` from another runner keeps its `at` and is dropped where it is
+    // older than what the runner holds. A forgotten key is kept as null with its stamp, outside
+    // `maxPreferences` (the oldest past `maxForgottenPreferences` go). It answers the stamp kept.
     set: procedure
       .meta({ since: 7 })
       .input(
@@ -1296,9 +1345,11 @@ export const contract = {
           key: preferenceKey,
           value: preferenceValue.nullable(),
           writer: z.string().min(1).max(64),
+          at: stamp.optional(),
+          carried: z.boolean().optional(),
         }),
       )
-      .output(z.strictObject({ revision: z.number().int().nonnegative() })),
+      .output(z.strictObject({ revision: z.number().int().nonnegative(), at: stamp.optional() })),
     // Every preference first, then each change: a reader slower than the changes gets each
     // key once, as it is when it reads it. Ends with the connection.
     watch: procedure.meta({ since: 7 }).input(z.void()).output(eventIterator(preferenceChange)),
@@ -1317,12 +1368,216 @@ export const contract = {
     // The devices not revoked, oldest first.
     list: procedure.meta({ since: 6 }).input(z.void()).output(z.array(device)),
     // Revokes a device's credential: its sessions end at once, and its next handshake is
-    // UNAUTHORIZED with `{ reason: "revoked" }`. The owner may revoke any device, a device
-    // only itself (FORBIDDEN otherwise); one not listed is NOT_FOUND.
+    // UNAUTHORIZED with `{ reason: "revoked" }`. The owner or any device may revoke any device
+    // (from revision 39; before, a device only itself, FORBIDDEN otherwise): a device can
+    // already run anything here, and a lost phone must be removable from another. One not
+    // listed is NOT_FOUND.
     revoke: procedure
       .meta({ since: 6 })
       .input(z.strictObject({ id: deviceId }))
       .output(z.void()),
+    // A sign-in link for a phone or browser (`deviceInvite`): one use, good for ten minutes,
+    // kept in memory. The owner's or a device's. FORBIDDEN unless the person's Experimental
+    // Machines switch is on here (the `machines` preference); a runner with no address it is
+    // reached at (NOVADECK_PUBLIC_URL) is a CONFLICT.
+    invite: procedure.meta({ since: 39 }).input(z.void()).output(deviceInvite),
+    // (A page trades the link's code for a device at the runner's `POST /sign-in`, which
+    // answers an HttpOnly cookie its WebSocket then signs in by: dev-docs/backend-api.md,
+    // "Devices".)
+    // Names a device anew, as the person calls it. The owner or any device may rename any
+    // device, as any may revoke one; one not listed is NOT_FOUND.
+    rename: procedure
+      .meta({ since: 39 })
+      .input(z.strictObject({ id: deviceId, name: deviceName }))
+      .output(device),
+    // The device the calling session is, or null for the owner's (a desktop app's): how a page
+    // signed in by its cookie knows which listed device is itself.
+    me: procedure.meta({ since: 39 }).input(z.void()).output(device.nullable()),
+    // Where a phone or browser comes in through this runner (its page's URL), or why it can't.
+    door: procedure.meta({ since: 39 }).input(z.void()).output(door),
+    // The phones and browsers signed in here, newest first (`maxDeviceSignIns` at most), then
+    // again on each change, for the person to be told of each once: one is read once a frontend
+    // marks it so (`readSignIns`), or its device is signed out. Ends with the connection.
+    signIns: procedure
+      .meta({ since: 39 })
+      .input(z.void())
+      .output(eventIterator(z.array(deviceSignIn).max(maxDeviceSignIns))),
+    // Marks sign-ins read, for every frontend; ids it doesn't keep are skipped.
+    readSignIns: procedure
+      .meta({ since: 39 })
+      .input(z.strictObject({ ids: z.array(z.string().min(1).max(64)).max(maxDeviceSignIns) }))
+      .output(z.void()),
+  },
+  // This computer's listener for other devices (dev-docs/backend-api.md, "A desktop's
+  // listener"): a desktop app's runner listens for phones, browsers and other machines only
+  // once the person turns it on, at the address they give.
+  listener: {
+    // How it stands, and what the person set. `settable` only for a desktop app's runner, to
+    // its own app (the owner); a server's listener is set where it runs, and is told as off.
+    get: procedure.meta({ since: 42 }).input(z.void()).output(listener),
+    // Turns it on at `settings` (or moves it there), or off for null, which keeps the address
+    // for next time; answers how it then stands, which is `failed` where it couldn't listen.
+    // The owner's alone: FORBIDDEN to a device, and on a runner whose listener isn't set from
+    // here. An address that isn't an origin over https, wss, or http on this computer at the
+    // listener's port is a CONFLICT saying so. It listens only while Machines is on here.
+    set: procedure
+      .meta({ since: 42 })
+      .input(z.strictObject({ settings: listenerSettings.nullable() }))
+      .output(listener),
+  },
+  // The tunnel (revision 46): a phone reaches this computer from anywhere through a blind relay
+  // (architecture/tunnel-design.md). The owner's alone: FORBIDDEN to a device, a linked runner
+  // or an invite.
+  tunnel: {
+    // What the person set: the relay, on or off, and whether a secret is kept.
+    get: procedure.meta({ since: 46, scope: "owner" }).input(z.void()).output(tunnelSettings),
+    // Changes what the person sets; turning it on the first time makes its host keys. A relay
+    // address that isn't one is a CONFLICT, and so is `rebind` while the tunnel is off. Answers
+    // the settings as they then are.
+    set: procedure.meta({ since: 46, scope: "owner" }).input(tunnelChange).output(tunnelSettings),
+    // A pairing link for a phone: one use, ten minutes, this slot and relay. A CONFLICT while the
+    // tunnel is off, the relay is paused or unreached, or shares no channel version with this
+    // runner.
+    invite: procedure.meta({ since: 46, scope: "owner" }).input(z.void()).output(tunnelInvite),
+    // "Forget every phone": new host keys and so a new slot; every phone of the old slot is
+    // signed out and its connections end, and unspent links stop working. Answers how many
+    // phones were signed out.
+    forget: procedure
+      .meta({ since: 46, scope: "owner" })
+      .input(z.void())
+      .output(z.strictObject({ phones: z.number().int().min(0) })),
+    // How it stands now.
+    status: procedure.meta({ since: 46, scope: "owner" }).input(z.void()).output(tunnelStatus),
+  },
+  // Other runners this one is linked to (dev-docs/backend-api.md, "Machines"). The owner's
+  // and a device's: a device may already run any command here.
+  machines: {
+    // The linked runners, oldest link first.
+    list: procedure.meta({ since: 35 }).input(z.void()).output(z.array(machine).max(maxMachines)),
+    // The linked runners, then again on each change. Ends with the connection.
+    watch: procedure
+      .meta({ since: 35 })
+      .input(z.void())
+      .output(eventIterator(z.array(machine).max(maxMachines))),
+    // A one-use invite another runner joins with, good for ten minutes and kept in memory. A
+    // runner with no address others reach it at (NOVADECK_PUBLIC_URL) is CONFLICT.
+    invite: procedure.meta({ since: 35 }).input(z.void()).output(machineInvite),
+    // Links this runner to the one that made `invite`, at `url`; this one dials it from now on.
+    // An invite refused, spent or expired is FORBIDDEN; a runner that can't be reached, or
+    // too old to link, an address that isn't one, or one linked already (removed first, on both
+    // sides, to link again), is a CONFLICT saying so.
+    join: procedure
+      .meta({ since: 35 })
+      .input(
+        z.strictObject({
+          url: z.string().min(1).max(2048),
+          invite: z.string().min(1).max(512),
+        }),
+      )
+      .output(machine),
+    // Ends the link here and forgets it. From revision 38 the other side is told to forget it
+    // too (`link.drop`), now or, where it can't be reached, once it is, after the revokes that
+    // wait for it; meanwhile the machine is no longer listed, and joining it again waits for
+    // that. One not linked is NOT_FOUND.
+    remove: procedure
+      .meta({ since: 35 })
+      .input(z.strictObject({ id: runnerId }))
+      .output(z.void()),
+    // Changes the word a machine goes by here, folded as a project's name is; one another
+    // machine has, or one that folds to nothing, is a CONFLICT.
+    rename: procedure
+      .meta({ since: 35 })
+      .input(z.strictObject({ id: runnerId, word: z.string().trim().min(1).max(64) }))
+      .output(machine),
+    // A device credential on that machine for the frontend asking (revision 37), which then
+    // dials it at its `url`: this runner asks it to mint one over the link (`link.device`),
+    // naming the caller as that machine keeps it: the owner's connection is this runner's
+    // desktop app, a device is itself. Each mint replaces the caller's earlier credential
+    // there. None, with why (`refused`), where that machine signed the caller out, which it
+    // mints over only with `asked` (the person signing in again), where its link isn't up, or
+    // where it is too old to mint. One not linked is NOT_FOUND; that machine's own refusal (it
+    // has as many devices as it keeps) a CONFLICT in its words. A web page's (a session with an
+    // origin, revision 39) is a ticket (`expiresAt`): good for one handshake there within two
+    // minutes, from that page only, kept nowhere. A ticket spent or expired is UNAUTHORIZED
+    // with `{ reason: "ticket" }`, and the page asks for another.
+    credential: procedure
+      .meta({ since: 37 })
+      .input(z.strictObject({ id: runnerId, asked: z.boolean().optional() }))
+      .output(machineCredential),
+  },
+  // What a linked runner calls of this one, over the link's own connection
+  // (dev-docs/backend-api.md, "Machines"). Each is scoped to links: no other session may call it.
+  link: {
+    // Trades an invite, given as the handshake's token, for a credential bound to the caller's
+    // runner id; pairing again with the same invite answers a fresh one and drops the earlier.
+    // A runner linked already, by another invite, is a CONFLICT. The only call an invite may make.
+    pair: procedure
+      .meta({ since: 35, scope: "link" })
+      .input(z.strictObject({ runner: runnerRef }))
+      .output(pairedLink),
+    // The first call of every connection, both ways: who calls, by the id its credential is
+    // bound to (another is FORBIDDEN) and its name now. Until it passes, any other `link.*` on
+    // the connection is FORBIDDEN.
+    hello: procedure
+      .meta({ since: 35, scope: "link" })
+      .input(z.strictObject({ runner: runnerRef }))
+      .output(z.strictObject({ runner: runnerRef })),
+    // This runner's agents, its projects and their handles: everything, `synced`, then each
+    // change (an agent's at most once a second); a reconnect starts over. Ends with the link.
+    roster: procedure
+      .meta({ since: linkMessagingSince, scope: "link" })
+      .input(z.void())
+      .output(eventIterator(rosterChange)),
+    // Gives this runner a message from one of the caller's agents for one of its own. The same
+    // id from the same runner answers where it stands now; with other text, or from another
+    // runner, it is a CONFLICT. A refusal is an answer, never an error.
+    post: procedure
+      .meta({ since: linkMessagingSince, scope: "link" })
+      .input(linkPost)
+      .output(linkPostAnswer),
+    // Where the caller's posts it names stand, the threads the two share that are held or
+    // stopped, `synced`, then each change of either. Ends with the link.
+    follow: procedure
+      .meta({ since: linkMessagingSince, scope: "link" })
+      .input(z.strictObject({ open: z.array(messageId).max(maxFollowed) }))
+      .output(eventIterator(followChange)),
+    // The person released or stopped a thread the two share, on the caller's runner: this one
+    // does the same to what it holds of it. Both are idempotent; a thread it doesn't have is
+    // nothing to do.
+    release: procedure
+      .meta({ since: linkMessagingSince, scope: "link" })
+      .input(z.strictObject({ thread: linkThreadId }))
+      .output(z.void()),
+    stop: procedure
+      .meta({ since: linkMessagingSince, scope: "link" })
+      .input(z.strictObject({ thread: linkThreadId }))
+      .output(z.void()),
+    // Mints a device credential here for one of the person's frontends, as the caller names it
+    // (`linkedDevice`), replacing the one this runner gave it before (its sessions end); or
+    // revokes it with `revoke`, as when the person signed that device out on the caller, which
+    // is nothing to do for one it never gave. One revoked here, by the person on this runner, is
+    // minted over only with `asked`: until then the answer is null. Revision 37. From 39 a
+    // frontend that is a web page names its `origin`, which the credential minted is bound to
+    // (`pageOrigin`); a runner before it drops it, so the caller asks it for none then.
+    device: procedure
+      .meta({ since: 37, scope: "link" })
+      .input(
+        z.strictObject({
+          device: linkedDevice,
+          revoke: z.boolean(),
+          asked: z.boolean().optional(),
+          origin: pageOrigin.optional(),
+        }),
+      )
+      .output(linkedCredential),
+    // The caller removed this runner (`machines.remove`): this one forgets the link too, as its
+    // own remove does, once the answer is sent. Revision 38.
+    drop: procedure.meta({ since: 38, scope: "link" }).input(z.void()).output(z.void()),
+    // The names the caller's own devices go by now (revision 40): this runner renames the rows
+    // it keeps for them (`link.device` named them), and skips ids it keeps none for. The caller
+    // sends a device's new name as the person renames it, and every name each time the link
+    // comes up, so a rename made while this runner couldn't be reached gets here once it can.
+    names: procedure.meta({ since: 40, scope: "link" }).input(linkedNames).output(z.void()),
   },
   // Novadeck's tour, a live run of Novadeck's own agent in a folder of Novadeck's.
   tour: {
@@ -1330,18 +1585,23 @@ export const contract = {
     // Luna), paid for by Novadeck
     // (revision 21; from 12 to 20 on opencode, and before 12 on the person's own agent, named in
     // `agent`, which is now ignored, so an older UI still works against a newer runner): waits
-    // for Nova to be in place, and refuses while Nova is switched off (revision 26), checks that
-    // Nova's model service gives it a ticket, removes the projects open at the tour's folder,
-    // closing their terminals, empties the folder and writes the agent's brief there, and answers
-    // how to start it (`tourPrepared`). Nova switched off, or failing to download (the download's
-    // own words are the error's message), a ticket the service refuses (its words are the
-    // error's message), a folder there that isn't Novadeck's, or a run already being readied is a
-    // CONFLICT. Any changes nothing.
+    // for Nova to be in place, downloading it where it isn't (from 26 to 32 it refused while
+    // Nova's switch was off; from 33 Nova has none), checks that Nova's model service gives it a
+    // ticket, removes the projects open at the tour's folder, closing their terminals, empties the
+    // folder and writes the agent's brief there, and answers how to start it (`tourPrepared`).
+    // Nova failing to download (the download's own words are the error's message), a ticket the
+    // service refuses (its words are the error's message), a folder there that isn't Novadeck's,
+    // or a run already being readied is a CONFLICT. Any changes nothing.
     prepare: procedure.input(z.strictObject({ agent: agentName.optional() })).output(tourPrepared),
-    // Kept only for UIs from 21 to 25, which call it as the tour is offered: it answers at once
-    // and does nothing, as Nova's switch is what downloads Nova (revision 26). Goes once
-    // `oldestClient` passes 25.
+    // Called as the tour is offered: starts Nova's download in the background where it isn't in
+    // place, so it is there by the time the person presses Start, and tries one that failed again;
+    // answers at once. From 26 to 32 it did nothing, as Nova's switch downloaded Nova then.
     fetch: procedure.meta({ since: 21 }).input(z.void()).output(z.void()),
+    // Whether the tour is worth offering now (revision 34): Nova's model service says its free
+    // model has money left (`GET /nova/v1/status`) and can be reached. False once it's spent,
+    // switched off, or out of reach, so a new person isn't offered a tour that can't run; true
+    // where the service answers without saying, as an older one does.
+    available: procedure.meta({ since: 34 }).input(z.void()).output(z.boolean()),
     // Rings the tour's start line to the agent in the terminal, where its launch line took
     // none (`brief: "doorbell"`): the doorbell delivers it once the agent's prompt shows. One
     // whose agent hasn't shown in the terminal yet, or that isn't in the tour's folder, is a CONFLICT.
@@ -1362,6 +1622,37 @@ export const contract = {
     // With no run in memory (the runner started since) it keeps every marked tour folder that is
     // open as a project, and with none it does nothing.
     keep: procedure.input(z.void()).output(z.void()),
+  },
+  // What the app that started the runner hands it and follows of it (revision 41), as the
+  // desktop app's main process does over its own connection, which once went over the utility
+  // process's parent port. Scoped to the owner: FORBIDDEN to a device, and no linked runner or
+  // invite may call it (dev-docs/backend-api.md, "Host").
+  host: {
+    // The key saved transcripts are sealed with, as the app unwrapped it from the system's
+    // keychain (`hostTranscriptKey`), or null where none can be kept safe: the first one a
+    // runner is given settles it, and it ignores the rest. A runner that keeps a key of its
+    // own, as a standalone runner's key file, is a CONFLICT.
+    transcriptKey: procedure
+      .meta({ since: 41, scope: "owner" })
+      .input(z.strictObject({ key: hostTranscriptKey.nullable() }))
+      .output(z.void()),
+    // Ends the runner, as quitting the app does: it saves every terminal, ends their shells
+    // and exits. Answered as the end begins; the connection goes with the runner. A runner whose
+    // end is its system's alone (one no app started) is a CONFLICT.
+    close: procedure.meta({ since: 41, scope: "owner" }).input(z.void()).output(z.void()),
+    // Whether any agent is at work (its turn, its subagents or jobs, or a wake it scheduled):
+    // as it is now, then each time that changes. Ends with the connection.
+    working: procedure
+      .meta({ since: 41, scope: "owner" })
+      .input(z.void())
+      .output(eventIterator(z.boolean())),
+    // What the app's launch check says of this runner (`hostLaunch`), as it stands now, then
+    // each time it changes, so a client that connects later is told what one there from the
+    // start heard. Ends with the connection.
+    launch: procedure
+      .meta({ since: 41, scope: "owner" })
+      .input(z.void())
+      .output(eventIterator(hostLaunch)),
   },
 }
 

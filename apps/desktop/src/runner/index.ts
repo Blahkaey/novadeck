@@ -4,8 +4,10 @@ import {
   createRunner,
   endOnSignals,
   logDoorbell,
+  RunnerLockedError,
   superviseRunner,
   useLogger,
+  type RunnerOptions,
 } from "@novadeck/runner"
 import { servePort } from "@novadeck/wire/server"
 import type { MessagePortMain } from "electron"
@@ -18,8 +20,10 @@ import {
   murmurSourceArgumentPrefix,
   relayArgumentPrefix,
   tourArgumentPrefix,
+  versionArgumentPrefix,
   voiceEngineArgumentPrefix,
   voiceSourceArgumentPrefix,
+  webArgumentPrefix,
   type RunnerCommand,
   type RunnerReport,
 } from "../bridge.js"
@@ -30,13 +34,11 @@ const argument = (prefix: string): string | undefined =>
   process.argv.find((value) => value.startsWith(prefix))?.slice(prefix.length)
 
 // The tour's folders as the main process gave them (JSON), or none where they are missing or
-// not three paths: the runner then looks in the repository, and the tour says if it finds none.
+// not two paths: the runner then looks in the repository, and the tour says if it finds none.
 const tourAssetsOf = (text: string | undefined) => {
   try {
-    const { seed, phaser, three } = JSON.parse(text ?? "") as Record<string, unknown>
-    return typeof seed === "string" && typeof phaser === "string" && typeof three === "string"
-      ? { seed, phaser, three }
-      : undefined
+    const { seed, three } = JSON.parse(text ?? "") as Record<string, unknown>
+    return typeof seed === "string" && typeof three === "string" ? { seed, three } : undefined
   } catch {
     return undefined
   }
@@ -93,19 +95,37 @@ const source = argument(voiceSourceArgumentPrefix)
 const murmurEngine = argument(murmurEngineArgumentPrefix)
 const murmurSource = argument(murmurSourceArgumentPrefix)
 const softwareGraphics = argument(graphicsArgumentPrefix) === "software"
+const web = argument(webArgumentPrefix)
+const version = argument(versionArgumentPrefix)
 
-// The key saved transcripts are encrypted with arrives from the main process over the parent port
-// once it has it, which may wait on the person; null where none can be kept safe. The
-// runner starts at once and saves and shows no transcript until it settles.
+// The key saved transcripts are encrypted with arrives from the main process over its own
+// connection (`host.transcriptKey`) once it has it, which may wait on the person; null where none
+// can be kept safe. The runner starts at once and saves and shows no transcript until it settles.
 let giveTranscriptKey: (key: Uint8Array | null) => void = () => {}
 const transcriptKey = new Promise<Uint8Array | null>((resolve) => {
   giveTranscriptKey = resolve
 })
 
+// One runner holds the data folder (`runner.lock`). Where another still does after the
+// wait, as one a quit gave up on that is still saving, this one says so and exits; the app
+// starts a runner again at the window's next request, as after any crash.
+const created = (options: RunnerOptions) => {
+  try {
+    return createRunner(options)
+  } catch (error) {
+    if (!(error instanceof RunnerLockedError)) throw error
+    log?.error("runner.locked", "Another runner holds the data folder.", {
+      data: { folder: error.folder, holder: error.holder?.pid ?? null },
+    })
+    console.error(error.message)
+    process.exit(1)
+  }
+}
+
 // Without `maxTerminals`, the desktop runner starts as many terminals as the user opens.
 // Its shell integration and pasted files live beside the database, in the app's own data
 // directory.
-const runner = createRunner({
+const runner = created({
   ...(database !== undefined && {
     database,
     shell: join(dirname(database), "shell"),
@@ -127,11 +147,18 @@ const runner = createRunner({
   },
   // Told only when the app saw no graphics hardware; otherwise the installs' checks decide.
   ...(softwareGraphics && { softwareGraphics }),
+  // Off until the person lets other devices reach this computer (Preferences > Machines): then
+  // it listens on 127.0.0.1 beside the window's port, and serves the app's web build to them.
+  listen: { web },
   transcriptKey,
-  // The main process keeps the computer awake while an agent works, where the person wants it.
-  working: (working) =>
-    // eslint-disable-next-line unicorn/require-post-message-target-origin -- Electron's parent port, not a window.
-    process.parentPort.postMessage({ type: "working", working } satisfies RunnerReport),
+  ...(version !== undefined && { version }),
+  // The main process hands it the key and ends it over its own connection (`host.*`), where it
+  // also follows whether agents work, for keeping the computer awake, and the launch facts its
+  // update check says.
+  host: {
+    transcriptKey: (key) => giveTranscriptKey(key),
+    close: () => void lifecycle.end("host"),
+  },
 })
 
 // How it ends is a standalone runner's too: the main process's close, or a signal of the
@@ -155,9 +182,6 @@ process.parentPort.on(
   "message",
   ({ data, ports }: { data: RunnerCommand; ports: MessagePortMain[] }) => {
     if (data.type === "connect" && ports[0]) servePort(runner.sessions, ports[0])
-    // Only the first settles it; the main process sends one per start.
-    if (data.type === "transcriptKey")
-      giveTranscriptKey(data.key === null ? null : Buffer.from(data.key, "base64"))
     if (data.type === "persist") lifecycle.persist()
     if (data.type === "beat") mainWatch?.beat()
     if (data.type === "close") void lifecycle.end("host")

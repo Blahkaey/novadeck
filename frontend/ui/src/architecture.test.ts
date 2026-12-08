@@ -36,6 +36,8 @@ const frame = ["terminals/", "items/", "chat/"]
 const features = [
   "feedback/",
   "inbox/",
+  // The page a runner serves a browser, before the app: its gate and sign-in screen.
+  "page/",
   "preferences/",
   "projects/",
   "search/",
@@ -362,6 +364,10 @@ describe("the UI's exports", () => {
     "./styles.css",
     "./theme/source",
     "./entries/start",
+    // The desktop app reads the Machines switch from it before the UI boots, to follow machines.
+    "./preferences/preferences-storage",
+    // The browser entry and the previews put the app behind the page's sign-in (step 3b).
+    "./page/PageGate",
     // The desktop app finds the UI's folder through its manifest.
     "./package.json",
   ]

@@ -38,6 +38,7 @@ import { Feedback } from "../messaging/feedback.js"
 import { Inbox, type AskAnswer } from "../messaging/inbox.js"
 import { Messaging } from "../messaging/messaging.js"
 import type { AgentsAnswer, SendAnswer, TeamAnswer } from "../messaging/sending.js"
+import { systemShell } from "../shell/choices.js"
 import { stripInherited } from "../shell/inherited.js"
 import { type Ack, type Call } from "../shell/reports.js"
 import { answeredCard } from "../shipping/held.js"
@@ -56,10 +57,12 @@ import { type CloseAnswer } from "./closes.js"
 import { coalesced } from "./coalesce.js"
 import { expectedAgent } from "./commands.js"
 import { Companion, type Checkout } from "./companion.js"
+import { carriedBy } from "./context-notice.js"
 import { Controls } from "./controls.js"
 import { conversationDetail } from "./conversation.js"
 import { Murmur } from "./descriptions.js"
 import { agentWorking } from "./doorbell-host.js"
+import { EarlyReports } from "./early-reports.js"
 import {
   closing,
   shutdownTreeGraceMs,
@@ -79,6 +82,7 @@ import { Moves, type MoveSessions } from "./moves.js"
 import { forgetPrompts, markPrompt, murmurHost } from "./murmur-host.js"
 import { Names } from "./names.js"
 import { noNudges } from "./nudges.js"
+import { openAlone } from "./open-alone.js"
 import { OpenRequests } from "./opens.js"
 import type { TerminalOptions } from "./options.js"
 import { TerminalPeers } from "./peers-host.js"
@@ -105,7 +109,7 @@ import { scheduledUntil } from "./schedules.js"
 import { ShellCommands } from "./shell-commands.js"
 import { Sleepers } from "./sleepers.js"
 import { slicingOf } from "./slices.js"
-import { StartupWatch } from "./startup-watch.js"
+import { StartupWatch, startupDelayMs } from "./startup-watch.js"
 import { Streams } from "./streams.js"
 import { noAgent, summaryOf, type AgentSummary } from "./summary.js"
 import { openedWith, renamed as renamedTo, summaryTitle, unnamed, type Naming } from "./titles.js"
@@ -152,8 +156,11 @@ export class Terminals {
     terminal: (id) => this.record(id).terminal,
     clients: () => this.options.clients,
   })
-  /** Agents' requests for a new terminal, on their way to the client. */
-  private readonly opens = new OpenRequests(() => this.options.clients)
+  /** Agents' requests for a new terminal, on their way to the client, or made here with none. */
+  private readonly opens = new OpenRequests(
+    () => this.options.clients,
+    (request, owner) => openAlone(this, this.options.creatingIn, request, owner),
+  )
   /** Agents' requests to close a terminal, on their way to the client that asks the person. */
   private readonly confirms = new Approvals(() => this.options.clients)
   /** Samples running terminals' foreground processes. */
@@ -180,6 +187,7 @@ export class Terminals {
     stopping: () => this.stopping,
   })
   private readonly startups: StartupWatch<Record>
+  private readonly early = new EarlyReports(() => startupDelayMs(this.options.platform))
   /** Moves terminals between the sessions of their project. */
   private readonly moves: Moves
   /** Who reads the terminals: their watchers, and each one's detail and messages readers. */
@@ -285,7 +293,7 @@ export class Terminals {
   /** Agents' feedback drafts, held in memory for the app's feedback card. */
   readonly feedback: Feedback
   /** What agents messaging each other, and the runner API about their messages, are answered. */
-  private readonly peers: TerminalPeers
+  readonly peers: TerminalPeers
   /** Describes terminals with murmur; undefined without a describer. */
   private readonly murmur: Murmur | undefined
   /** The terminals closed in the last 7 days, which History lists and restores. */
@@ -302,12 +310,10 @@ export class Terminals {
 
   constructor(options: TerminalOptions = {}) {
     this.options = {
-      shell:
-        options.shell ??
-        (process.platform === "win32"
-          ? (process.env.COMSPEC ?? "cmd.exe")
-          : (process.env.SHELL ?? "/bin/sh")),
+      shell: options.shell ?? systemShell(),
       shellArgs: options.shellArgs,
+      shellChoice: options.shellChoice ?? (() => undefined),
+      shellSearch: options.shellSearch ?? (() => ({ env: this.options.env })),
       env: withLocale({
         ...(options.baseEnv ?? process.env),
         ...options.env,
@@ -330,6 +336,7 @@ export class Terminals {
       saveMs: positive(options.saveMs, 5000),
       transcriptChars: positive(options.transcriptChars, 256 * 1024),
       clients: options.clients,
+      creatingIn: options.creatingIn ?? ((_sessionId, work) => work()),
       projectFolder: options.projectFolder,
       projectOf: options.projectOf,
       worktrees: options.worktrees,
@@ -493,6 +500,14 @@ export class Terminals {
       rebound: (record) => this.reporting.rebound(record),
       turns: () => ({ inbox: this.inbox, redactor }),
       looked: (record) => this.hibernation.look(record),
+      agentMode: () => options.agentMode?.() ?? defaultAgentMode,
+      carried: (id) => {
+        const sessionId = this.records.get(id)?.summary.sessionId
+        const running = [...this.records.values()].filter((each) => each.terminal.exit === null)
+        const asleep = sessionId === undefined ? [] : this.sleepers.sleepersOf(sessionId)
+        const owned = ownedWorktrees(this.options.worktrees, id)
+        return carriedBy(id, [...running, ...asleep], owned, this.inbox.openAsks(id))
+      },
       alive,
       pollMs: this.options.processPollMs,
     })
@@ -576,7 +591,7 @@ export class Terminals {
       resumes: () =>
         this.options.shellArgs === undefined &&
         options.shellFiles !== undefined &&
-        startsCommands(this.options.shell),
+        startsCommands(this.launcher.startingShell()),
       projectOf: (sessionId) => {
         try {
           return options.projectOf?.(sessionId) ?? sessionId
@@ -1269,7 +1284,7 @@ export class Terminals {
               .directory(record.summary.cwd)
               .catch(() => this.launcher.directory(record.origin))
           const cwd = own ? await this.launcher.directory(own).catch(last) : await last()
-          const shell = await this.launcher.executable(cwd, environment)
+          const shell = await this.launcher.executable(cwd, environment, record.shell, input.resume)
           const integration = await this.launcher.shellIntegration()
           const connected = await this.launcher.connected(input.resume)
           const env = await environment
@@ -1878,7 +1893,7 @@ export class Terminals {
       record.title = title
       this.shown.screenTitled(record, child, title)
     })
-    terminal.on("cwd", (cwd, child) => this.prompted(record, child, cwd))
+    terminal.on("cwd", (cwd, child, taken) => this.prompted(record, child, cwd, taken))
     terminal.on("launched", (launch, child) => this.startups.launched(record, child, launch))
     // No marker keeps a line that is no longer the one it marked.
     terminal.on("reset", () => forgetPrompts(record))
@@ -1891,9 +1906,10 @@ export class Terminals {
    * shell resuming an agent reports its first prompt once the agent exits, so a resume
    * command still waiting by now was never taken.
    */
-  private prompted(record: Record, child: Pty, cwd: string): void {
+  private prompted(record: Record, child: Pty, cwd: string, taken: boolean): void {
     // The shell that is left of an agent stopped to rest has no program to forget.
     if (record.terminal.pty !== child || record.hibernating) return
+    if (!taken && this.early.hold(record, () => this.prompted(record, child, cwd, true))) return
     record.promptedAt = Date.now()
     // A restore still to be confirmed has failed once the shell's prompt is back.
     this.history.prompted(record)

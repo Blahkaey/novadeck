@@ -400,7 +400,7 @@ describe("an agent closing another agent's terminal", () => {
       closeNotice.confirmed("fox", "Terminal", "Codex", [{ id: "m-7", sent: "01:48" }]),
     )
     expect(notice?.text).toMatch(
-      /it is closed\. Messages waiting for it never arrive\. Its message m-7 \(sent 01:48\) to you hadn't reached you: it arrives marked as from a closed terminal/,
+      /It is closed\. Messages waiting for it never arrive\. Its message m-7 \(sent 01:48\) to you had not reached you\. The message arrives marked as from a closed terminal/,
     )
   })
 
@@ -473,13 +473,17 @@ describe("an agent closing another agent's terminal", () => {
     expect(run.notices).toEqual([{ to: "id-moth", always: true, text: closeNotice.gone("fox") }])
   })
 
-  it("refuses when no client follows the requests", async () => {
+  it("asks the person in the first window that opens, where none is open now", async () => {
     const run = setup({ moth: "claude", fox: "codex" })
-    await expect(run.close("moth", "fox")).resolves.toEqual({
-      ok: false,
-      reason: "Novadeck isn't open to ask the user, so nothing closed.",
-    })
+    await expect(run.close("moth", "fox")).resolves.toMatchObject({ ok: true, asked: true })
+    await settle()
     expect(run.steps).toEqual([])
+    const requested = person(run.approvals)
+    await settle()
+    expect(requested).toMatchObject([{ type: "request", terminalId: "id-fox" }])
+    run.approvals.answer({ requestId: requested[0]!.requestId, approved: true }, "person")
+    await settle()
+    expect(run.steps).toContain("closing fox")
   })
 
   it("refuses a second ask for a terminal already waiting for the person", async () => {

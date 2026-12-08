@@ -158,16 +158,16 @@ for (const setup of setups) {
         const held = gate()
         run.model.use(
           own(async (call) => {
-            // The stopped prompt shares the next one's turn.
-            if (!asked(call, "Hold on") || /Two|Three|Four|Five/.test(latest(call)))
-              return undefined
+            // The stopped prompt shares the next one's turn. The prompts are numbered, as a notice
+            // may hold any word, such as "Three", that a prompt's own words would match.
+            if (!asked(call, "Hold on") || /Prompt [2-5]/.test(latest(call))) return undefined
             await held.opened
             return { text: "Too late." }
           }),
-          replies("Two", "Two done."),
-          replies("Three", "Three done."),
-          replies("Four", "Four done."),
-          replies("Five", "Five done."),
+          replies("Prompt 2", "Prompt 2 done."),
+          replies("Prompt 3", "Prompt 3 done."),
+          replies("Prompt 4", "Prompt 4 done."),
+          replies("Prompt 5", "Prompt 5 done."),
         )
         const t1 = await start(run, setup)
         const given = async (words: string) => {
@@ -189,8 +189,8 @@ for (const setup of setups) {
         held.open()
         // The first may be taken for one queued behind a turn the Escape didn't stop, as it can't
         // be told from one; it costs no more than that one.
-        await given("Two")
-        expect(await given("Three")).toBe(true)
+        await given("Prompt 2")
+        expect(await given("Prompt 3")).toBe(true)
         for (const key of "/clear") {
           run.deck.terminals.write({ terminalId: t1.id, data: key }, "e2e")
           // eslint-disable-next-line no-await-in-loop -- One key after another.
@@ -199,8 +199,8 @@ for (const setup of setups) {
         await sleep(500)
         run.deck.terminals.write({ terminalId: t1.id, data: "\r" }, "e2e")
         await sleep(3_000)
-        expect(await given("Four")).toBe(true)
-        expect(await given("Five")).toBe(true)
+        expect(await given("Prompt 4")).toBe(true)
+        expect(await given("Prompt 5")).toBe(true)
       },
     )
 
@@ -772,7 +772,8 @@ for (const setup of setups) {
       await sleep(unrung)
       expect(states(t1, working.index)).not.toContain("ringing")
       held.open()
-      await t1.until("Done.")
+      // Its Stop delivers, the turn going on: not "Done." on screen, which Codex from 0.174.0 folds
+      // into the turn's "▸ Worked for" row once the turn continues (seen in CI, 2026-12-04).
       await run.model.waitFor((call) => delivered(call, "fox"), { after: calls, timeoutMs: 60_000 })
       expect(states(t1, mark)).not.toContain("ringing")
     })

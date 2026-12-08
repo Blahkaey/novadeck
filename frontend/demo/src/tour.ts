@@ -48,7 +48,7 @@ export type TourAgentPlan = {
   // Its lead asks the person's permission, as its harness's own dialog, before it goes on:
   // it waits until the person answers.
   readonly permission?: boolean | undefined
-  // The first teammate, once its lead opened it, does nothing until nudged.
+  // The first builder, Rules, once its lead opened it, does nothing until nudged.
   readonly quietMate?: boolean | undefined
   // World asks the person a question of its own while it works, and waits for the answer before
   // it polishes its work.
@@ -58,6 +58,9 @@ export type TourAgentPlan = {
   readonly shell?: boolean | undefined
   // This computer has neither Node nor Python: the lead runs no server and shows no page.
   readonly noPage?: boolean | undefined
+  // The lead's turn fails once it has bound, as Nova's model service refuses one whose ticket's
+  // calls are used: the tour can't go on.
+  readonly spent?: boolean | undefined
 }
 
 // Asks the person's leave for `from` to run a command in a new terminal, as the app's approval
@@ -122,6 +125,9 @@ export type DemoTour = Tour & {
   // Makes the next start fail, as the debug panel or a spec's `&tourStart=fails` asks: as a
   // folder of the person's own does, or (`tickets`) as Nova's model service with no free ticket left does.
   readonly failNext: (how?: "folder" | "tickets") => void
+  // Has Nova's free model out of money, as a spec's `&tourModel=spent` asks: the tour isn't
+  // worth offering (`available` says false).
+  readonly spendFreeModel: () => void
   // The terminals whose agent was rung the start line, oldest first.
   readonly briefed: Store<readonly string[]>
   // The terminals whose agent was nudged, oldest first.
@@ -138,8 +144,9 @@ export type DemoTour = Tour & {
   // Puts Nova, the tour's agent, in any state at once, as the debug panel asks.
   readonly showAgent: (state: NovaFetchState) => void
   // Pi isn't in place as the demo opens, as `&tourPi=` asks: `download` plays a download as Nova
-  // switched on does, `fails` has it fail (its retry, Nova switched on again, plays it).
-  readonly startWithout: (how: "download" | "fails") => void
+  // switched on does, `held` plays it held once some of it is in until a spec lets it go, `fails`
+  // has it fail (its retry, Nova switched on again, plays it).
+  readonly startWithout: (how: "download" | "held" | "fails") => void
   // What a spec asks of the address: `patienceMs` is what the UI waits before nudging, and
   // `screenMs` answers a held screen on its own after that long.
   readonly configure: (options: { patienceMs?: number; screenMs?: number; story?: boolean }) => void
@@ -148,14 +155,16 @@ export type DemoTour = Tour & {
   readonly story: () => boolean
   // The next run's lead asks the person's permission before it goes on.
   readonly askPermission: (ask?: boolean) => void
-  // The next run's lead opens its team only once nudged again after it described itself.
+  // The next run's lead opens its team only once nudged again after it showed its page.
   readonly goQuietTeam: (quiet?: boolean) => void
-  // The next run's first teammate does nothing until nudged.
+  // The next run's first builder, Rules, does nothing until nudged.
   readonly goQuietMate: (quiet?: boolean) => void
   // The next run's World asks the person a question of its own, and waits for it.
   readonly goMateAsks: (asks?: boolean) => void
   // The next run's lead's program ends once it has bound, its shell back.
   readonly goShell: (shell?: boolean) => void
+  // The next run's lead's turn fails once it has bound, its ticket's calls used.
+  readonly goSpent: (spent?: boolean) => void
   // The running lead's program ends, its shell back at the prompt: "What? It didn't even start.".
   readonly exitToShell: () => void
   readonly shelled: (listener: () => void) => () => void
@@ -221,6 +230,8 @@ export const demoTour = (
     })
   let workspace = initialWorkspace
   let failing: "folder" | "tickets" | undefined
+  // Whether Nova's free model has money left, as the runner asks Nova's model service.
+  let freeModelOpen = true
   let keepFails = false
   const briefed = createStore<readonly string[]>([])
   const nudged = createStore<readonly string[]>([])
@@ -237,10 +248,34 @@ export const demoTour = (
     events.add(listener)
     return () => void events.delete(listener)
   }
+  // Whether the next download asked for fails, as one with no connection does.
+  let failDownload = false
+  // A failure on its way: one at a time, and gone once anything else is asked for, so a late one
+  // never lands on the download a Try again started.
+  let failure: ReturnType<typeof setTimeout> | undefined
+  const cancelFailure = (): void => {
+    clearTimeout(failure)
+    failure = undefined
+  }
+  const playFailure = (): void => {
+    cancelFailure()
+    pi.show(true, { state: "downloading", received: 19_000_000, size: 58_977_130 })
+    failure = setTimeout(() => {
+      failure = undefined
+      pi.show(true, {
+        state: "failed",
+        error: "Couldn't reach github.com. Check your connection.",
+      })
+    }, 400)
+  }
   const tour: DemoTour = {
     failNext: (how = "folder") => {
       failing = how
     },
+    spendFreeModel: () => {
+      freeModelOpen = false
+    },
+    available: () => Promise.resolve(freeModelOpen),
     briefed,
     nudged,
     holdAt: (screen) => {
@@ -256,21 +291,34 @@ export const demoTour = (
       workspace = nextWorkspace
     },
     agent: pi.fetch,
-    showAgent: (state) => pi.show(true, state),
-    startWithout: (how) => {
-      if (how === "download") {
-        pi.show(true, { state: "off" })
-        return pi.set(true)
+    // As the runner since Nova left Experimental: the offer starts Nova's download, and tries a
+    // failed one again; one set to fail (`startWithout("fails")`) fails the next try too.
+    download: () => {
+      if (!failDownload) {
+        // The failure's "downloading" is only a show: a real one starts in its place.
+        if (failure !== undefined) {
+          cancelFailure()
+          pi.show(true, { state: "off" })
+        }
+        return pi.download()
       }
-      pi.show(true, { state: "downloading", received: 19_000_000, size: 58_977_130 })
-      setTimeout(
-        () =>
-          pi.show(true, {
-            state: "failed",
-            error: "Couldn't reach github.com. Check your connection.",
-          }),
-        400,
-      )
+      failDownload = false
+      playFailure()
+    },
+    showAgent: (state) => {
+      cancelFailure()
+      pi.show(true, state)
+    },
+    startWithout: (how) => {
+      if (how === "download" || how === "held") {
+        cancelFailure()
+        pi.show(true, { state: "off" })
+        // Held once some of it is in, until a spec lets it go (`hold`).
+        pi.hold(how === "held")
+        return pi.download()
+      }
+      failDownload = true
+      playFailure()
     },
     story: () => story,
     askPermission: (ask = true) => {
@@ -290,6 +338,9 @@ export const demoTour = (
     },
     goShell: (shell = true) => {
       plan = { ...plan, shell }
+    },
+    goSpent: (spent = true) => {
+      plan = { ...plan, spent }
     },
     exitToShell: () => events.forEach((each) => each("shell")),
     shelled: (listener) => hear((event) => event === "shell" && listener()),
@@ -615,7 +666,7 @@ export const withTourAgent = (
           },
         }),
   }
-  // The files the agents' works change, as they merge: `src/main.js`.
+  // The files the agents' works change, as they merge: `src/game.js` and `src/world.js`.
   const previewed: NonNullable<Backend["works"]> | undefined = backend.works && {
     ...backend.works,
     preview: async (projectId, path): Promise<WorkPreview> => {

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs"
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { onTestFinished } from "vitest"
@@ -45,7 +45,13 @@ const notified = (call: Call, part: string): boolean =>
 const slowMcp = (launcher: string, seconds: number): void => {
   const script = readFileSync(launcher, "utf8")
   if (!/^exec /m.test(script)) throw new Error(`No exec line in the MCP launcher:\n${script}`)
-  writeFileSync(launcher, script.replace(/^exec /m, `sleep ${seconds}\nexec `))
+  // A new file put in its place, never the launcher written over: an agent already running may be
+  // starting it just then, and Linux won't open a file being executed for writing (ETXTBSY).
+  const next = `${launcher}.slow`
+  writeFileSync(next, script.replace(/^exec /m, `sleep ${seconds}\nexec `), {
+    mode: statSync(launcher).mode & 0o777,
+  })
+  renameSync(next, launcher)
 }
 
 // The notice Novadeck puts in a terminal's first prompt, which names that terminal's
@@ -94,6 +100,30 @@ for (const setup of setups) {
       expect(t2.summary().agent).toBe(setup.agent)
       await t1.until("Started fox.")
       await t1.reached("settled", { after: mark })
+    })
+
+    it("starts an agent another asked for with no window open, which a window shows later", async ({
+      e2e: run,
+    }) => {
+      // No client follows the requests: the runner opens the terminal itself.
+      run.model.use(
+        opens("Start a helper", setup.agent, "Count the files in src."),
+        own((call) => (opened(call, "fox") ? { text: "Started fox." } : undefined)),
+        own((call) => (delivered(call, "moth") ? { text: "Counting now." } : undefined)),
+      )
+      const t1 = await start(run, setup)
+      const calls = run.model.mark()
+
+      await t1.submit("Start a helper")
+
+      const t2 = await run.deck.shown("fox")
+      // It is the opener's, led by it, with its task as its first turn, as with a window.
+      expect(t2.summary()).toMatchObject({ openedBy: t1.id, ledBy: t1.id })
+      const task = await run.model.waitFor((call) => delivered(call, "moth"), { after: calls })
+      expect(deliveries(task)).toEqual([{ from: "moth", text: "Count the files in src." }])
+      await t2.until("Counting now.")
+      expect(t2.summary().agent).toBe(setup.agent)
+      await t1.until("Started fox.")
     })
 
     gated(
@@ -234,7 +264,8 @@ for (const setup of setups) {
 
       const after = await run.model.waitFor((call) => askedToClose(call, "fox"), { after: calls })
       expect(result(after)).toMatch(/Asked the user to confirm closing @fox/)
-      await t1.until("Asked.")
+      // Not "Asked." on screen: where the notice's Stop continues the turn, Codex from 0.174.0
+      // folds the turn's reply before it into its "▸ Worked for" row (seen in CI, 2026-12-04).
       const ask = await asks.next()
       expect(ask).toMatchObject({ from: t1.id, terminalId: t2.id })
       // The person's yes comes back to the agent as a message from Novadeck.

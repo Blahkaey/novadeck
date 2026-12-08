@@ -3,7 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
 import { cancelTerminalTransition } from "../../layouts/transition"
 import { readsToScreenReader } from "../../preferences/screen-reader"
+import { watchVisibleViewport } from "../../shell/visible-viewport"
 import { currentContext, currentPresentation, currentState, shallowEqual } from "../selectors"
+import { useShownView } from "../shown-view"
 import { useUiState, useWorkspaceServices, useWorkspaceState } from "./context"
 
 // Reactions that must run after React commits, with the same timing as before the
@@ -12,10 +14,10 @@ import { useUiState, useWorkspaceServices, useWorkspaceState } from "./context"
 export const useWorkspaceEffects = (): void => {
   const { commands, backend } = useWorkspaceServices()
   const { finishRename, dropCanvasFocus } = commands
-  const { context, view, selected, terminals, presentation } = useWorkspaceState(
+  const view = useShownView()
+  const { context, selected, terminals, presentation } = useWorkspaceState(
     (workspace) => ({
       context: currentContext(workspace),
-      view: currentState(workspace).view,
       selected: currentState(workspace).selected,
       terminals: tilesOf(currentState(workspace).roster),
       presentation: currentPresentation(workspace),
@@ -38,6 +40,10 @@ export const useWorkspaceEffects = (): void => {
   }, [ligatures])
 
   useEffect(() => backend.screenReader?.(setReaderRunning), [backend])
+
+  // The workspace is as tall as the part of the page in view, which the on-screen keyboard
+  // shortens (shell/visible-viewport.ts).
+  useLayoutEffect(() => watchVisibleViewport(window, document.documentElement), [])
 
   // A terminal in focus keeps its text for a screen reader only while one may read it, by the
   // preference and the app's word (terminal-views/emulator.ts watches the attribute): keeping

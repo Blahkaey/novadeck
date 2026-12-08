@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -21,6 +22,7 @@ import { createWireClient } from "@novadeck/wire/client"
 import { WebSocket as NodeWebSocket } from "ws"
 
 import { startServer, type ServerOptions } from "./server.js"
+import { findShell, shellsOn } from "./shell/choices.js"
 import { describe, expect, it } from "./test.js"
 import { ptyOptions } from "./testing/pty.js"
 import type { Resources } from "./testing/resources.js"
@@ -42,6 +44,7 @@ const fixture = async (resources: Resources, options: ServerOptions = {}) => {
   })
   resources.defer(() => server.close())
   const url = `${server.origin.replace(/^http/, "ws")}/api/rpc`
+  const origin = server.origin
 
   const connect = async (authenticate = true) => {
     const socket = new NodeWebSocket(url)
@@ -81,7 +84,7 @@ const fixture = async (resources: Resources, options: ServerOptions = {}) => {
     return { project, session }
   }
 
-  return { server, url, directory, connect, setup }
+  return { server, url, origin, directory, connect, setup }
 }
 
 /** Input for an 80x24 terminal with a fresh id. */
@@ -301,7 +304,7 @@ describe("WebSocket authentication and protocol", () => {
     const keyed = await fixture(resources, { transcriptKeyFile: keyFile })
     const { client } = await keyed.connect()
     await expect(client.settings.get()).resolves.toMatchObject({ transcriptsAvailable: true })
-    expect(await readFile(keyFile)).toHaveLength(32)
+    expect(Buffer.from((await readFile(keyFile, "utf8")).trim(), "base64")).toHaveLength(32)
 
     const plain = await fixture(resources)
     const other = await plain.connect()
@@ -310,7 +313,22 @@ describe("WebSocket authentication and protocol", () => {
     })
   })
 
-  it("refuses to start on a key file that holds no key, and leaves it be", async ({
+  it("keeps transcripts with the key file an earlier runner made, its 32 bytes as they were", async ({
+    resources,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "novadeck-key-"))
+    resources.defer(() => rm(directory, { recursive: true, force: true }))
+    const keyFile = join(directory, "transcript-key")
+    const key = Buffer.from(Array.from({ length: 32 }, (_, index) => (index * 37 + 200) % 256))
+    await writeFile(keyFile, key, { mode: 0o600 })
+
+    const app = await fixture(resources, { transcriptKeyFile: keyFile })
+    const { client } = await app.connect()
+    await expect(client.settings.get()).resolves.toMatchObject({ transcriptsAvailable: true })
+    expect(await readFile(keyFile)).toEqual(key)
+  })
+
+  it("starts without transcripts on a key file that holds no key, and leaves it be", async ({
     resources,
   }) => {
     const directory = await mkdtemp(join(tmpdir(), "novadeck-key-"))
@@ -318,15 +336,9 @@ describe("WebSocket authentication and protocol", () => {
     const keyFile = join(directory, "transcript-key")
     await writeFile(keyFile, "not a key", { mode: 0o600 })
 
-    await expect(
-      startServer({
-        port: 0,
-        token,
-        database: join(directory, "workspace.sqlite"),
-        transcriptKeyFile: keyFile,
-        terminals: ptyOptions,
-      }),
-    ).rejects.toThrow(`The transcript key file ${keyFile} doesn't hold a key`)
+    const app = await fixture(resources, { transcriptKeyFile: keyFile })
+    const { client } = await app.connect()
+    await expect(client.settings.get()).resolves.toMatchObject({ transcriptsAvailable: false })
     expect(await readFile(keyFile, "utf8")).toBe("not a key")
   })
 })
@@ -401,6 +413,136 @@ describe("devices with credentials of their own", () => {
     await expect(owner.client.devices.list()).resolves.toEqual([
       expect.objectContaining({ id: tablet.device.id, connected: true }),
     ])
+  })
+})
+
+describe("a phone or browser signing in by a link", () => {
+  it("trades a link's code once, from the runner's page, for a device of that page alone", async ({
+    resources,
+  }) => {
+    const page = "https://vps.example.com"
+    const app = await fixture(resources, { publicUrl: "wss://vps.example.com" })
+    const owner = await app.connect()
+    // A socket from a browser page at `origin`, proving itself by a cookie or a token.
+    const from = async (
+      origin: string | undefined,
+      proof: { readonly token?: string; readonly cookie?: string } = {},
+    ) => {
+      const socket = new NodeWebSocket(app.url, {
+        ...(origin !== undefined && { origin }),
+        ...(proof.cookie !== undefined && { headers: { cookie: proof.cookie } }),
+      })
+      socket.binaryType = "arraybuffer"
+      resources.defer(() => void socket.terminate())
+      await once(socket, "open", { signal: AbortSignal.timeout(5_000) })
+      const client = createWireClient<typeof contract>(socketChannel(socket))
+      const proved = await client.wire.handshake({
+        protocolVersion: compatibility.revision,
+        ...(proof.token !== undefined && { token: proof.token }),
+      })
+      return { client, socket, proved }
+    }
+    const refused = async (origin: string) => {
+      const socket = new NodeWebSocket(app.url, { origin })
+      resources.defer(() => void socket.terminate())
+      const [error] = (await once(socket, "error")) as [Error]
+      return error.message
+    }
+    // The page posting its code to the listener, as from its own origin.
+    const signIn = async (code: string, name: string) => {
+      const response = await fetch(`${app.origin}/sign-in`, {
+        method: "POST",
+        headers: { origin: page, "content-type": "application/json" },
+        body: JSON.stringify({ code, name }),
+      })
+      return {
+        status: response.status,
+        cookie: response.headers.get("set-cookie")?.split(";")[0],
+        body: (await response.json()) as { device?: { id: string }; error?: string },
+      }
+    }
+
+    // Experimental: off until the person turns Machines on, which their frontends carry here.
+    await expect(owner.client.devices.invite()).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await owner.client.preferences.set({ key: "machines", value: "true", writer: "app" })
+    const { url, code } = await owner.client.devices.invite()
+    expect(url).toBe(`${page}/#sign-in=${code}`)
+
+    // Only the runner's own page, and its devices' pages, may open a socket at all; one that
+    // proves nothing is refused as ever.
+    expect(await refused("https://evil.example.com")).toContain("403")
+    await expect(from(page)).rejects.toMatchObject({ code: "UNAUTHORIZED" })
+    // A code is no handshake token any more: it is traded over HTTP, once.
+    await expect(from(page, { token: code })).rejects.toMatchObject({ code: "UNAUTHORIZED" })
+    const signed = await signIn(code, "Firefox on Android")
+    expect(signed).toMatchObject({ status: 200, body: { device: { name: "Firefox on Android" } } })
+    expect(await signIn(code, "Again")).toMatchObject({ status: 401, body: { error: "code" } })
+    const device = signed.body.device!
+
+    // The device is the page's: by its cookie, from it, it is in, and may run anything a
+    // device may.
+    const phone = await from(page, { cookie: signed.cookie! })
+    expect(phone.proved).toMatchObject({ device: { id: device.id, name: "Firefox on Android" } })
+    await expect(phone.client.projects.list()).resolves.toEqual([])
+    await expect(phone.client.devices.me()).resolves.toMatchObject({ id: device.id })
+    // From no page, its cookie proves nothing.
+    await expect(from(undefined, { cookie: signed.cookie! })).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    })
+    // And a device may make a link, rename and sign out any device.
+    await expect(phone.client.devices.invite()).resolves.toMatchObject({ url: expect.any(String) })
+    const laptop = await owner.client.devices.mint({ name: "Laptop" })
+    await expect(
+      phone.client.devices.rename({ id: laptop.device.id, name: "Old laptop" }),
+    ).resolves.toMatchObject({ id: laptop.device.id, name: "Old laptop" })
+    await expect(phone.client.devices.revoke({ id: laptop.device.id })).resolves.toBeUndefined()
+    await expect(owner.client.devices.list()).resolves.toEqual([
+      expect.objectContaining({ id: device.id, name: "Firefox on Android", connected: true }),
+    ])
+    await expect(owner.client.devices.me()).resolves.toBeNull()
+
+    // Turned off, no code is made or traded; the device signed in keeps working.
+    const next = await owner.client.devices.invite()
+    await owner.client.preferences.set({ key: "machines", value: null, writer: "app" })
+    expect(await signIn(next.code, "Tablet")).toMatchObject({ status: 403, body: { error: "off" } })
+    await expect(owner.client.devices.invite()).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(phone.client.projects.list()).resolves.toEqual([])
+    // A device signed out: its cookie is told so.
+    await owner.client.devices.revoke({ id: device.id })
+    await expect(from(page, { cookie: signed.cookie! })).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      data: { reason: "revoked" },
+    })
+  })
+})
+
+describe("what a device's connection may call", () => {
+  it("refuses a device adding one at the gate, telling it why, before its input is read", async ({
+    resources,
+  }) => {
+    const app = await fixture(resources)
+    const owner = await app.connect()
+    const laptop = await owner.client.devices.mint({ name: "Laptop" })
+    const device = await app.connect(false)
+    await device.client.wire.handshake({
+      protocolVersion: compatibility.revision,
+      token: laptop.credential,
+    })
+    await expect(device.client.devices.mint({ name: "Tablet" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "Only the owner's connection can add a device.",
+    })
+    // Whom it is decides before what it sent: a name too long is still FORBIDDEN.
+    await expect(device.client.devices.mint({ name: "x".repeat(1_000) })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
+    // Its connection goes on, and it may call the rest, as listing devices.
+    await expect(device.client.devices.list()).resolves.toEqual([
+      expect.objectContaining({ id: laptop.device.id, connected: true }),
+    ])
+    await expect(owner.client.devices.mint({ name: "x".repeat(1_000) })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
   })
 })
 
@@ -560,22 +702,24 @@ describe("workspace metadata API", () => {
     const a = await app.connect()
     const b = await app.connect()
     const changes = await b.client.preferences.watch()
-    expect((await changes.next()).value).toEqual({ values: {}, revision: 0, writer: null })
+    expect((await changes.next()).value).toEqual({ values: {}, revision: 0, writer: null, at: {} })
     await expect(
       a.client.preferences.set({ key: "appearance", value: '{"theme":"dusk"}', writer: "a" }),
-    ).resolves.toEqual({ revision: 1 })
+    ).resolves.toEqual({ revision: 1, at: expect.any(Number) })
     expect((await changes.next()).value).toEqual({
       values: { appearance: '{"theme":"dusk"}' },
       revision: 1,
       writer: "a",
+      at: { appearance: expect.any(Number) },
     })
-    // Each key on its own: B's change of another keeps A's.
+    // Each key on its own: B's change of another keeps A's. A forgotten key is kept as null.
     await b.client.preferences.set({ key: "chat-view", value: "true", writer: "b" })
     await a.client.preferences.set({ key: "appearance", value: null, writer: "a" })
     await expect(a.client.preferences.get()).resolves.toEqual({
-      values: { "chat-view": "true" },
+      values: { appearance: null, "chat-view": "true" },
       revision: 3,
       writer: null,
+      at: { appearance: expect.any(Number), "chat-view": expect.any(Number) },
     })
     // What a key or a value may be, and how many keys.
     await expect(
@@ -599,10 +743,88 @@ describe("workspace metadata API", () => {
     const a = await app.connect()
     const b = await app.connect()
     const settings = await b.client.settings.watch()
-    expect((await settings.next()).value).toMatchObject({ agentMode: "herd", agentModes: false })
-    await a.client.settings.set({ agentModes: true, agentMode: "solo" })
-    expect((await settings.next()).value).toMatchObject({ agentMode: "solo", agentModes: true })
+    expect((await settings.next()).value).toMatchObject({ agentMode: "herd" })
+    await a.client.settings.set({ agentMode: "solo" })
+    expect((await settings.next()).value).toMatchObject({ agentMode: "solo" })
     await settings.return?.(undefined)
+  })
+
+  // A shell this runner would find only on the PATH it's given: one /etc/shells doesn't list.
+  const unlisted = shellsOn(process.platform).find(
+    (id) => findShell(id, { env: { PATH: "" } }) === undefined,
+  )
+  it.skipIf(process.platform === "win32" || unlisted === undefined)(
+    "offers a shell only the login shell's PATH has, where the app's own PATH is minimal",
+    async ({ resources }) => {
+      // As a Dock-started app, whose PATH lacks Homebrew's folder the person's profile adds.
+      const home = await mkdtemp(join(tmpdir(), "novadeck-login-"))
+      resources.defer(() => rm(home, { recursive: true, force: true }))
+      const brew = join(home, "brew")
+      await mkdir(brew)
+      await writeFile(join(brew, unlisted!), "#!/bin/sh\n", { mode: 0o755 })
+      await writeFile(join(home, ".profile"), `export PATH="${brew}:$PATH"\n`)
+      const minimal = { ...process.env, PATH: "/usr/bin:/bin", HOME: home, SHELL: "/bin/sh" }
+      const app = await fixture(resources, {
+        terminals: { baseEnv: minimal },
+        agents: { env: minimal, home },
+      })
+      const { client } = await app.connect()
+      await expect
+        .poll(
+          async () =>
+            ((await client.settings.get()) as { shells?: { offered: string[] } }).shells?.offered,
+          { timeout: 15_000 },
+        )
+        .toContain(unlisted)
+    },
+  )
+
+  it.skipIf(process.platform === "win32" || unlisted === undefined)(
+    "tells clients of a shell installed while it runs, as the next terminal starts",
+    async ({ resources }) => {
+      const bin = await mkdtemp(join(tmpdir(), "novadeck-shells-"))
+      resources.defer(() => rm(bin, { recursive: true, force: true }))
+      const app = await fixture(resources, {
+        agents: { env: { ...process.env, PATH: bin, HOME: bin }, home: bin, login: false },
+      })
+      const { client } = await app.connect()
+      const { session } = await app.setup(client)
+      const settings = await client.settings.watch()
+      const first = (await settings.next()).value as { shells?: { offered: string[] } }
+      expect(first.shells?.offered).not.toContain(unlisted)
+
+      await writeFile(join(bin, unlisted!), "#!/bin/sh\n", { mode: 0o755 })
+      await client.terminals.create(shell(session.id))
+      const next = (await settings.next()).value as { shells?: { offered: string[] } }
+      expect(next.shells?.offered).toContain(unlisted)
+      await settings.return?.(undefined)
+    },
+  )
+
+  it("keeps the newest of the person's settings, stamped, dropping a carried older one", async ({
+    resources,
+  }) => {
+    const app = await fixture(resources)
+    const a = await app.connect()
+    // None set yet: each is the runner's default, with no stamp to hold against another's.
+    expect((await a.client.settings.get()).at).toEqual({})
+    // The person's change, stamped by their device's clock.
+    await a.client.settings.set({ agentMode: "solo", at: 5_000 })
+    // Another runner's older value, carried: dropped. A machine's own setting in it still saves.
+    await a.client.settings.set({ agentMode: "swarm", at: 4_000, carried: true, keepMain: false })
+    expect(await a.client.settings.get()).toMatchObject({
+      agentMode: "solo",
+      keepMain: false,
+      at: { agentMode: 5_000 },
+    })
+    // A newer carried one wins, at its own stamp; a change of the person here is stamped past it,
+    // even from a device whose clock is behind.
+    await a.client.settings.set({ agentMode: "swarm", at: 6_000, carried: true })
+    await a.client.settings.set({ agentMode: "herd", at: 1_000 })
+    expect(await a.client.settings.get()).toMatchObject({
+      agentMode: "herd",
+      at: { agentMode: 6_001 },
+    })
   })
 
   it("offers no Nova switch where the runner has no shell files to start it from", async ({
@@ -615,7 +837,34 @@ describe("workspace metadata API", () => {
     expect(settings).not.toHaveProperty("novaFetch")
   })
 
-  it("starts and stops Nova's fetch with its switch, telling where it stands", async ({
+  it("says whether the tour is worth offering, as Nova's model service says", async ({
+    resources,
+  }) => {
+    // Nova's model service, its free model out of money.
+    const service = createServer((request, response) => {
+      response.setHeader("content-type", "application/json")
+      response.end(JSON.stringify({ available: request.url !== "/nova/v1/status" }))
+    })
+    service.listen(0, "127.0.0.1")
+    await once(service, "listening")
+    resources.defer(() => new Promise<void>((done) => service.close(() => done())))
+    const address = service.address()
+    const port = typeof address === "object" && address ? address.port : 0
+    const before = process.env.NOVADECK_NOVA_ENDPOINT
+    process.env.NOVADECK_NOVA_ENDPOINT = `http://127.0.0.1:${port}/nova/v1`
+    resources.defer(() => {
+      if (before === undefined) delete process.env.NOVADECK_NOVA_ENDPOINT
+      else process.env.NOVADECK_NOVA_ENDPOINT = before
+    })
+    const app = await fixture(resources)
+    const { client } = await app.connect()
+    expect(await client.tour.available()).toBe(false)
+    // Out of reach, it isn't either: nothing the tour runs would reach it.
+    process.env.NOVADECK_NOVA_ENDPOINT = "http://127.0.0.1:9/nova/v1"
+    expect(await client.tour.available()).toBe(false)
+  })
+
+  it("fetches Nova as the tour asks, whatever its old switch, telling where it stands", async ({
     resources,
   }) => {
     // Archives from an empty folder: the fetch fails at once, as a release that can't be had.
@@ -633,14 +882,19 @@ describe("workspace metadata API", () => {
     })
     const app = await fixture(resources, { shell: join(empty, "shell") })
     const { client } = await app.connect()
+    // Nothing downloads until something asks for Nova.
     expect(await client.settings.get()).toMatchObject({
-      nova: false,
+      nova: true,
+      tourHelp: false,
       novaFetch: { state: "off" },
     })
     const settings = await client.settings.watch()
     await settings.next()
+    // A UI before revision 33 switching Nova off changes nothing.
+    await client.settings.set({ nova: false })
+    expect(await client.settings.get()).toMatchObject({ nova: true, novaFetch: { state: "off" } })
 
-    await client.settings.set({ nova: true })
+    await client.tour.fetch()
     // The changes in turn, until the fetch stands as `state`.
     const fetchOf = async (state: string) => {
       for (;;) {
@@ -651,12 +905,40 @@ describe("workspace metadata API", () => {
       }
     }
     const failed = await fetchOf("failed")
-    expect(failed.value).toMatchObject({ nova: true })
     expect(failed.fetch).toMatchObject({ state: "failed", error: expect.any(String) })
-
-    await client.settings.set({ nova: false })
-    expect((await fetchOf("off")).value).toMatchObject({ nova: false })
     await settings.return?.(undefined)
+  })
+
+  it("downloads Nova as a UI before revision 33 switches it on, whose tour waits for it", async ({
+    resources,
+  }) => {
+    const empty = await mkdtemp(join(tmpdir(), "novadeck-no-release-"))
+    resources.defer(() =>
+      rm(empty, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }),
+    )
+    const before = process.env.NOVADECK_NOVA_SOURCE
+    process.env.NOVADECK_NOVA_SOURCE = empty
+    resources.defer(() => {
+      if (before === undefined) delete process.env.NOVADECK_NOVA_SOURCE
+      else process.env.NOVADECK_NOVA_SOURCE = before
+    })
+    const app = await fixture(resources, { shell: join(empty, "shell") })
+    const { client } = await app.connect()
+    await client.settings.set({ nova: true })
+    await expect
+      .poll(
+        async () =>
+          ((await client.settings.get()) as { novaFetch?: { state: string } }).novaFetch?.state,
+      )
+      .toBe("failed")
+  })
+
+  it("reports the Help menu's Experimental switch, off until turned on", async ({ resources }) => {
+    const app = await fixture(resources)
+    const { client } = await app.connect()
+    expect(await client.settings.get()).toMatchObject({ tourHelp: false })
+    await client.settings.set({ tourHelp: true })
+    expect(await client.settings.get()).toMatchObject({ tourHelp: true })
   })
 
   it("reports Murmur's Experimental switch, off until turned on", async ({ resources }) => {
@@ -1705,6 +1987,23 @@ describe("voice input API", () => {
     await expect(
       client.voice.record({ clipId: randomUUID(), offset: 0, data: "" }),
     ).rejects.toMatchObject({ code: "VOICE_UNAVAILABLE", data: { reason: "unavailable" } })
+  })
+})
+
+describe("tunnel API", () => {
+  it("answers every call with CONFLICT on a runner that has no tunnel", async ({ resources }) => {
+    const app = await fixture(resources)
+    const { client } = await app.connect()
+
+    await Promise.all(
+      [
+        client.tunnel.get(),
+        client.tunnel.set({ enabled: true }),
+        client.tunnel.invite(),
+        client.tunnel.forget(),
+        client.tunnel.status(),
+      ].map((call) => expect(call).rejects.toMatchObject({ code: "CONFLICT" })),
+    )
   })
 })
 

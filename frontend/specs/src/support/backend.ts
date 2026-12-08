@@ -2,8 +2,10 @@ import type { ChatItem, Conversation, Conversations } from "@novadeck/core/conve
 import type { PortableInstall } from "@novadeck/core/desktop/portable"
 import type { SandboxState } from "@novadeck/core/desktop/sandbox"
 import type { InboxEntry, InboxSource } from "@novadeck/core/inbox"
+import type { Machine } from "@novadeck/core/machines"
 import type { Approval, Approvals, Backend, BackendSink, Notice } from "@novadeck/core/port"
 import { createStore, type Store } from "@novadeck/core/store"
+import { terminalKeyOfPath } from "@novadeck/core/types"
 import { createDemoBackend } from "@novadeck/demo"
 import { createDemoKeepAwake } from "@novadeck/demo-debug/desktop/keep-awake"
 import {
@@ -37,8 +39,12 @@ import { isDemoFiles } from "@novadeck/demo/files"
 import { isDemoInbox } from "@novadeck/demo/inbox"
 import { demoInboxEntriesAll } from "@novadeck/demo/inbox/fixtures"
 import { demoResolved, demoResolvedEntries } from "@novadeck/demo/inbox/resolved"
+import { demoLaptop, isDemoMachines } from "@novadeck/demo/machines"
+import { isDemoMessages } from "@novadeck/demo/messages"
 import { isDemoNotes } from "@novadeck/demo/notes"
+import { isDemoNova } from "@novadeck/demo/nova"
 import { demoTerminalId } from "@novadeck/demo/samples"
+import { isDemoShells } from "@novadeck/demo/shells"
 import type { SampleArtifact } from "@novadeck/demo/showcase/artifacts"
 import { createShowcaseDemo } from "@novadeck/demo/showcase/demo"
 import { isShowcase } from "@novadeck/demo/showcase/simulation"
@@ -577,6 +583,23 @@ export const worktreeDiff = {
 }
 
 /**
+ * Lets the demo's Pi download go on (`on: false`), which `&tourPi=held` holds once some of it
+ * is in, or holds it again: a spec reads its progress there, not against its few seconds.
+ */
+export const holdPiDownload = (on: boolean): void => {
+  for (const { backend } of started) if (isDemoNova(backend.nova)) backend.nova.hold(on)
+}
+
+/**
+ * The runner finds only bash installed now, as when a shell picked for new terminals is
+ * uninstalled: the debug panel's "Only the system shell".
+ */
+export const onlySystemShell = (): void => {
+  for (const { backend } of started)
+    if (isDemoShells(backend.terminalShell)) backend.terminalShell.scenario("system-only")
+}
+
+/**
  * The showcase's Build Studio agent shows `sample` in its pane, as its `show` would (the debug
  * panel's way of showing a sample): it opens at once.
  */
@@ -603,6 +626,25 @@ export const worktreeHeadsTo = (branch: string, to: string): void => {
           { projectId: work.projectId, terminalId: work.terminalId, root: work.root },
           to,
         )
+  }
+}
+
+/** The demo's agent `from` messages the one `to`, by their handles, in the session that has the
+ * receiver: it lands once the doorbell has rung it, as the demo's messages deliver. */
+export const agentWrites = (from: string, to: string, text: string): void => {
+  // StrictMode's two backends can share one demo's messages: each is written to once, or the
+  // agent would send the message twice.
+  const written = new Set<unknown>()
+  for (const { backend } of started) {
+    const { messages } = backend
+    if (!isDemoMessages(messages) || written.has(messages)) continue
+    written.add(messages)
+    const path = Object.entries(messages.state.getSnapshot().terminals).find(
+      ([, listing]) => listing.handle === to,
+    )?.[0]
+    if (!path) continue
+    const { projectId, workspaceSessionId } = terminalKeyOfPath(path)
+    messages.send({ projectId, workspaceSessionId }, from, to, text)
   }
 }
 
@@ -785,4 +827,20 @@ export const addTeammate = (lead: string): void => {
           },
         ])
       }
+}
+
+/** The backend lists `others` as the other machines a terminal can run on, beside this one,
+ * laptop (none at first, as on every runner yet). */
+export const listMachines = (others: readonly Machine[]): void => {
+  for (const { backend } of started)
+    if (isDemoMachines(backend.machines))
+      backend.machines.set(others.length ? [demoLaptop, ...others] : [])
+}
+
+/** The backend says `machine` can't be reached, and lists `projects` from its kept roster. */
+export const awayProjects = (
+  machine: string,
+  projects: readonly { readonly id: string; readonly name: string }[],
+): void => {
+  for (const { sink } of started) sink.dispatch([{ type: "machine/away", machine, projects }])
 }

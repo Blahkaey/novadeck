@@ -1,4 +1,6 @@
+import type { PageState, SignInClosed } from "@novadeck/core/page"
 import type { ConnectFailure } from "@novadeck/core/port"
+import { demoPage } from "@novadeck/demo/page"
 
 import { bootFailures, failureKey } from "./boot-failures"
 import type { DemoLaunch, DemoShell } from "./debug-demo"
@@ -32,6 +34,115 @@ const copyOf = (failure: ConnectFailure): { label: string; hint: string } =>
       : failure.reload
         ? { label: "Older page", hint: "Reload only; loads the runner's newer page" }
         : { label: "Older app", hint: "Quit only; says to update this app" }
+
+// The sign-in screen a runner's page shows a browser before the app (Experimental Machines), by
+// its states: in the previews, the page's gate shows it in place of the demo.
+const signInStates: readonly {
+  readonly state: Exclude<PageState, "signed-in">
+  readonly closed?: SignInClosed
+  // A phone's page over the tunnel, rather than a browser's on a server.
+  readonly tunnel?: boolean
+  readonly label: string
+  readonly hint: string
+}[] = [
+  {
+    state: "needs-sign-in",
+    label: "Needs sign-in",
+    hint: "The code field and Sign in, and two ways to get a code",
+  },
+  {
+    state: "checking",
+    label: "Checking",
+    hint: "Connecting, as at start or after a reconnect: a running line and no code field",
+  },
+  {
+    state: "signing-in",
+    label: "Signing in",
+    hint: "Signing in, the code kept, a running line and nothing to press",
+  },
+  {
+    state: "code-refused",
+    label: "Code refused",
+    hint: "Says the code didn't work, under the field; a code with WRONG in it is refused again",
+  },
+  {
+    state: "signed-out-here",
+    label: "Signed out here",
+    hint: "Says this browser was signed out, with Sign in again",
+  },
+  {
+    state: "unreachable",
+    label: "Can't reach",
+    hint: "Says the server can't be reached, with Try now",
+  },
+  {
+    state: "sign-in-closed",
+    closed: "off",
+    label: "Sign-in closed: Machines off",
+    hint: "Says Machines is off on that runner, with Try again",
+  },
+  {
+    state: "sign-in-closed",
+    closed: "full",
+    label: "Sign-in closed: full",
+    hint: "Says the runner has as many browsers as it takes, with Try again",
+  },
+  {
+    state: "needs-sign-in",
+    tunnel: true,
+    label: "Phone: pair",
+    hint: "Over the tunnel: Pair this phone, the code field, and Scan a QR code, which signs in",
+  },
+  {
+    state: "signing-in",
+    tunnel: true,
+    label: "Phone: pairing",
+    hint: "Over the tunnel: Pairing, the code kept, a running line and nothing to press",
+  },
+  {
+    state: "code-refused",
+    tunnel: true,
+    label: "Phone: code refused",
+    hint: "Over the tunnel: says the code didn't work, under Pair this phone's field",
+  },
+  {
+    state: "checking",
+    tunnel: true,
+    label: "Phone: waiting",
+    hint: "Over the tunnel: Connecting, waiting for your computer",
+  },
+  {
+    state: "signed-out-here",
+    tunnel: true,
+    label: "Phone: signed out",
+    hint: "Over the tunnel: says this phone was signed out, with Pair again",
+  },
+  {
+    state: "unreachable",
+    tunnel: true,
+    label: "Phone: can't reach",
+    hint: "Over the tunnel: Can't reach your computer, with Try now",
+  },
+  {
+    state: "sign-in-closed",
+    closed: "full",
+    tunnel: true,
+    label: "Phone: full",
+    hint: "Over the tunnel: says your computer has as many devices as it takes, with Try again",
+  },
+  {
+    state: "relay-outdated",
+    tunnel: true,
+    label: "Phone: relay outdated",
+    hint: "Over the tunnel: This relay needs an update, with Reload, which signs in",
+  },
+  {
+    state: "computer-outdated",
+    tunnel: true,
+    label: "Phone: computer outdated",
+    hint: "Over the tunnel: Your computer needs an update, with Reload, which signs in",
+  },
+]
 
 // The panel's groups for the shell around the demo: how it starts, how it fails to,
 // its runner, its sandbox and the guides drawn over it.
@@ -86,6 +197,11 @@ export const shellGroups = ({
           hint: "Each Markdown, plan, data, folder, 3D model and PDF pane, open or opened next, says Couldn't load this view, with Retry, which loads it",
           run: (context) => context.failViewLoads(),
         },
+        {
+          label: "Relay without the viewer frame",
+          hint: "Over the tunnel, a relay too old for this release's viewer frame: each PDF, 3D model and web page pane opened next says This relay needs an update, with Download. Reload to come back",
+          run: (context) => context.missViewerFrame(),
+        },
       ],
     },
     {
@@ -100,6 +216,15 @@ export const shellGroups = ({
           run: () => rehearsals.rehearse({ fail: failureKey(failure) }),
         }
       }),
+    },
+    {
+      section: "App",
+      title: "Sign-in page",
+      actions: signInStates.map(({ state, closed, tunnel = false, label, hint }) => ({
+        label,
+        hint: `${hint}. The debug panel goes with the app: reload to come back`,
+        run: () => demoPage.set(state, closed, tunnel),
+      })),
     },
     {
       section: "App",

@@ -14,9 +14,11 @@ sends its answer back, which reaches Claude whether it is still working or waiti
 
 Goals:
 
-- Any agent in a Novadeck terminal can message any other in its project and Novadeck
-  session, and tell reliably which terminal is meant, even after its own context was
-  compacted.
+- Any agent in a Novadeck terminal can message any other in its project, in any of its
+  Novadeck sessions, and one in another project on the same runner by its address
+  (`moth@api`, see [Across projects](#across-projects)), and tell reliably which terminal is
+  meant, even after its own context was compacted. What it lists by default stays its own
+  project and session.
 - A message reaches its recipient whether it is working or idle at its prompt.
 - Another agent's words never reach a model as the person's prompt, and never outrank
   them. An agent can direct the agents it opens, which is how a person chats with one
@@ -27,8 +29,8 @@ Goals:
 
 Non-goals: harness features such as Claude Code agent teams, native subagent messages,
 Claude Code channels or `codex queue` as the mechanism (each is harness-specific; they
-may later speed delivery up, never replace it); tmux; agents on other machines;
-broadcast rooms; and agents starting conversations nobody asked for.
+may later speed delivery up, never replace it); tmux; agents on other machines, for
+now (planned: see [Across projects](#across-projects)); broadcast rooms; and agents starting conversations nobody asked for.
 
 ## Principles
 
@@ -180,10 +182,8 @@ An agent weighs what reaches it at three levels:
 ### Herd, Solo and Swarm
 
 How far agents act on each other is the person's choice, Preferences → Agents → "Agents work
-as" (`agentMode` in `settings.get`, `"herd"` until they pick `"solo"` or `"swarm"`). Solo and
-Swarm sit behind Preferences → Experimental → "Agent modes" (`agentModes`, off by default): the
-picker shows only while it is on, and while it is off the runner serves Herd whatever
-`agentMode` holds, which stays saved for when the switch goes on again. The picker names the
+as" (`agentMode` in `settings.get`, `"herd"` until they pick `"solo"` or `"swarm"`). All three are
+offered to everyone (the Experimental "Agent modes" switch went in revision 31). The picker names the
 modes in a switch; under it, a small map (`AgentModeMap`, drawn like the sidebar's team wires and
 tab names, from their tokens) shows what the picked mode does to agents, beside what it's for
 and what it costs. In Solo and
@@ -200,17 +200,18 @@ Herd it words Novadeck's texts only; Swarm also changes what Novadeck asks the p
   the tools and what each is for, and nudges only where models are stubborn. A swarm may have
   no team, one or several, as the work needs; a team is one shape it takes, where an agent
   directs others and wants their reports back. Besides settling overlaps directly, agents open
-  agents for parts of a task that can run side by side, lead them or let them work on as peers,
+  agents for parts of a task that need a terminal of their own, lead them or let them work on as peers,
   and close the agents they opened once their work is done; an agent another agent opened
   closes its own terminal once nothing waits on it, team or none, while the terminals the person
-  opened stay theirs to close. Such a part (work that outlasts the agent's turn, needs its own worktree, holds
-  something others use, or that the person may want to watch or talk to) goes to a Novadeck
-  agent rather than a subagent, which stays the agent's own pick for what serves its own
-  context, such as a search or a check it needs the answer to before it goes on (`ownAgents`
+  opened stay theirs to close. Such a part (one that needs its own worktree, holds something
+  others use, keeps running after the agent is done, or that the person may want to watch or talk to)
+  goes to a Novadeck agent rather than a subagent; subagents the agent, the person or a skill
+  want for the rest of its task stay its own pick, as in Herd. What sends a part to a Novadeck
+  agent is what it needs, not that it runs beside the agent, as subagents do too (`ownAgents`
   in `shell/mcp.ts`; see "Agent" and "team" below). As its work starts with no team around it
   (neither a lead of its own nor terminals it leads), `describe`'s answer asks it to look once
   for such parts, each worth a brief of its own, and to open an agent for each, or carry on
-  alone (`Calls.plans`, `planning` in `shell/mcp.ts`; see "Terminal titles"). An agent joins a
+  as it normally would, subagents included (`Calls.plans`, `planning` in `shell/mcp.ts`; see "Terminal titles"). An agent joins a
   team whose work its task sits inside, leaves once its part is done and the lead has nothing
   more for it, and hands the lead to a member better placed to lead the rest. Once its own task
   is finished and reported, it looks once for the person's work still under way that it could
@@ -291,7 +292,7 @@ Four notices and two answers tell agents how work stands (`terminals/team-notice
 - **A message waits for the turn's end.** In every mode, while a root turn runs, the next
   root call that a lead's message would reach (a tool call; Antigravity's next model call) is
   told of messages that came for it since and wait for the turn's end, a peer's or the
-  user's: `@fox sent you a message while this turn runs; it arrives when the turn ends.`, a
+  user's: `@fox sent you a message while this turn runs. The message arrives when the turn ends.`, a
   `Messages` notice beside the call's result, with no action (`waitingFact`). Each message is
   told once, kept in memory only, so a restart may tell of one again; the lead's messages,
   which the call delivers, and Novadeck's notices are left out. Where a harness has no such
@@ -305,7 +306,20 @@ Four notices and two answers tell agents how work stands (`terminals/team-notice
   queued and arrives marked as from one (see "Message states"), which `messaging.test.ts` checks.
 - **How full the context is.** In every mode, once a bound agent's context reaches 70% of a known
   capacity, a `Context` notice says `Your context is 72% full.`, once; it is told again only after the
-  context fell below 50% (`Nudges.contextTold`).
+  context fell below 50% (`Nudges.contextTold`). It goes on with what the agent carries, each part
+  only where it holds one: `You lead @glint and @umbra, own the worktree on audio and have an open
+  ask to the user.` (`carriedBy`: the agents it leads, running or asleep, its worktrees' branches
+  and its open asks), which a fresh agent carrying its work on would need handed, or which end with
+  its session.
+- **Two ways on from a filling context.** In a swarm, the same notice then says how the agent can
+  go on, both its own to pick: `When the context fills, your harness compacts it into a summary,
+  and you carry on here. Or, if much of your task is left, an agent you open can carry it on with
+  a fresh context, once briefed on where things stand, and handed what you lead and own. Pick
+  whichever serves the rest of the task.`, where the hand-on names only what it leads or owns. Told
+  "N% full" alone, an agent compacts, as its harness does by itself; the second way is said as a
+  reason, never an order, and names no form of brief, so a compaction stays as good a pick and a
+  handoff follows whatever way the user's own setup has for one. Handing on is `open_agent`,
+  `hand_lead` and `give_worktree`, and the agent's own close once nothing waits on it.
 
 The rules that keep this safe:
 
@@ -520,6 +534,61 @@ others are never listed or reached.
   `send(from, …)`.
 - `open_terminal` and `open_agent` answer with the new terminal's handle and title, as `@fox · api-server`.
 
+### Across projects
+
+A bare handle reaches its terminal in any session of the caller's project: a handle is
+unique in a project, so it names one terminal there. Terminals made before that was so may
+share one across sessions: the caller's own session's comes first, and several elsewhere are
+refused as ambiguous. `agents` still lists only the caller's
+own session, and `team`, `lead`, `close_terminal` and `give_worktree` still take only
+terminals of it; sessions are how the person lays out their views, and an agent never needs
+to name one.
+
+A terminal of another project on the same runner is reached by its **address**, its handle
+and that project's **word**: `moth@api`. A project's word is its name, lowercase, each run of
+anything but letters and digits one dash ("API Server" is `api-server`), at most 64
+characters, read each time, so a
+rename counts at once and an address written before it is refused. Knowing the address is
+enough: nothing is switched on per pair of projects, and the person sees and can stop every
+thread, as within one. An address with the caller's own project's word reaches that terminal
+as its bare handle does.
+
+- **Refusals name little.** A word no project has, or that several share, is refused with
+  the other projects' words only; a handle that project's running terminals don't have, with
+  their addresses only, and a pointer to `agents` with `in` for what each works on. Neither
+  describes terminals as a wrong local handle does.
+- **Delivered,** a message from another project is signed with its sender's address,
+  `from="moth@api"`, so a reply is a send to it. Within one project the sender stays its bare
+  handle. The words are kept with the message as they were when it was sent
+  (`from_project_word`, `to_project_word`), and the runner API names a party's project word
+  where it is another project's (`project`, since revision 32), and says whether a thread's
+  peer is open (`peerOpen`), as the person's view of one session can't: the Messages pane
+  shows a peer open elsewhere at rest, and only a closed one gone.
+- **Authority:** a message across projects is always a peer's. A lead is its own session's.
+- **Listing:** `agents` ends with one line naming the other projects' words, and nothing more
+  of them. `agents` with `in`, a project's name or word, lists that project's running
+  terminals instead: the caller's own in every session, by handle; another's by address
+  (`@moth@api`), its lead marks left out, which name terminals of that project. An asleep one
+  takes its first line only. `handles` takes addresses too, to look a terminal of another
+  project up whole.
+- **Threads** keep both terminals' projects (`first_project`, `second_project`), one project
+  twice within one. Removing either project removes the thread and its messages.
+
+**On linked runners** (Experimental, `machines`; architecture/multi-runner.md, step 2), the
+same address reaches a terminal of another runner's project: `moth@api` finds `api` among this
+runner's projects and those the linked runners' rosters name, one project once by its id, a
+word two share going to this runner's own. Each runner is the only authority over its own
+agents: the sender's checks its sender's half (size, a stopped thread, the duplicate, the
+rates), the recipient's the rest, and delivers it as any message. `send` waits up to 3 s for
+the other runner's answer; one that can't be reached keeps the message, "kept: it goes once
+vps can be reached", in order, and the sender is told once if it later goes. A too-large
+message for another machine says to send it in parts, not a path. A handle that went to a new
+terminal there is guarded as one here: the roster says when it was given and when the earlier
+holder closed (`reused`), and the first send from a session that may know the earlier one is
+refused, naming both; listing that project (`in: "api"`) shows its terminals. `agents` names
+the linked runners' projects among "Other projects". See [Machines](backend-api.md#machines) for the
+procedures. A project on both runners (hosting) and its shared handles come later.
+
 ### Messages
 
 A message has an id, the sender's handle and agent session, the recipient's handle and
@@ -555,7 +624,8 @@ agent session; never a name the model passes.
 - **Retention.** A message stays while either of its terminals exists, running or kept;
   once neither does, it is deleted when its latest activity (sent or delivered) is a
   day old, with the threads only it kept. Removing a project deletes its messages and
-  threads at once, with the project.
+  threads at once, with the project, and a thread with a terminal of it, though the other
+  is in another project.
 
 ## Agent interface
 
@@ -940,9 +1010,10 @@ stayed subagents: "use the code-reviewer agent", "three Explore agents", "a coup
 sentence, opened Novadeck terminals for it in 6 and Antigravity's own team once).
 
 In Swarm that own-task sentence gives way to its swarm form (`ownAgents`, `agentsHere` keyed by
-mode): a part of the agent's task that can go on beside it goes to a Novadeck agent it leads,
-and a subagent stays its pick for its own work and context, and where the person or a skill asks
-for one. Left to the own-task sentence, a bare Claude Code (Sonnet, no user settings, skills or
+mode): a part of the agent's task that needs a terminal of its own (its own worktree, something
+others use, running on after the agent is done, or the person's eye) goes to a Novadeck agent it
+leads, and subagents the agent, the person or a skill want for the rest stay its pick, as in Herd.
+Left to the own-task sentence, a bare Claude Code (Sonnet, no user settings, skills or
 hooks; 2026-11-27) told "build a multiplayer browser game … you can spawn other agents if you
 need to" in Swarm took two subagents and opened no Novadeck agent in about 35 minutes, as an Opus
 session with the person's own skills had for a card game (three subagents); told "… in their own
@@ -1349,8 +1420,10 @@ agent of it.
   completed at once, its record of the interruption keeps it interrupted, and with
   neither within `escapeVerdictMs` (1.5 s from the key) the Stop stands as the end.
   Antigravity fires no Stop for a turn it stopped, so its Stop is the end at once. With no
-  Stop in the window the turn stays interrupted, and a Stop after it ends the turn as any
-  other. A turn taken as completed is corrected to interrupted by its harness's record of
+  Stop in the window the turn stays interrupted, unless its transcript holds a reply since
+  the prompt and its screen shows no "Interrupted" line under it (a reply that won fired
+  no Stop on Windows and macOS: dev-docs/harness-coverage.md), and a Stop after it ends
+  the turn as any other. A turn taken as completed is corrected to interrupted by its harness's record of
   the interruption told within the window, and a Stop Novadeck continued after the Escape
   continues the turn as it would have. A Stop that reached the runner before the key is a
   plain finish, which Codex's `Interrupt` can then turn interrupted; clients hold a finish
@@ -1704,7 +1777,12 @@ and no request pending, the doorbell reads its screen (the same calm check as a 
 ms still, no resize meanwhile; the calm reads the screen without what the harness redraws by itself while background work runs, `BoxProfile.still`: Claude Code's background agent's elapsed time, Antigravity's panel of running subagents, which a paste's check reads without too) with its harness's own box reader (the one the prompts
 use: Claude Code's ruled box, Codex's `›` box, Antigravity's `>` box). A box that reads
 as taking a prompt and holding nothing, with no queued prompt shown, makes the terminal
-Ready (the `emptied` event), unless the person pressed a key since the read; the ring's
+Ready (the `emptied` event), unless the person pressed a key the read may not show: one since
+the calm began, less than 3 s ago (`keyGraceMs`), as some keys show late or never (Claude
+Code's image paste reads the clipboard in a child process, 2 s or more on Windows; opencode's
+leader key waits about 2 s for its chord, drawing nothing). A key that drew something started
+the calm over, so the read shows it; one that changed nothing, as a click on a TUI that tracks
+the mouse, holds the box for its grace, not for good. The ring's
 own gate then runs as for any Ready terminal, its settle window counted from there. Any
 other reading rings nothing, ever types nothing, and says why (`Waits`): `working`, its
 activity says a turn runs; `queued`, the harness shows a prompt queued in it; `shell`, its
@@ -2266,8 +2344,9 @@ terminal whose session resumes: its Live is `resting`, see `Sessions.rest`). The
 to it, or the person looking at it, wakes it on the same session. Every harness, every OS: the
 rule is the same because it reads only the activity, the messaging state and the processes.
 `terminals/hibernation.ts` looks at every terminal each minute (`vetoOf`), after the setting
-"Stop idle agents after" (`hibernateAfterMinutes` in `settings.get`, an hour by default,
-`null` for off; kept in the settings table, so no schema change). An agent rests only if all hold:
+"Stop idle agents after" (`hibernateAfterMinutes` in `settings.get`, an hour by default; kept in
+the settings table, so no schema change). People can't turn it off, only change the wait: an off
+an older build saved (`null`) reads as the default, and one an older UI sends is ignored. An agent rests only if all hold:
 
 - it is a bound agent whose harness resumes the session it reported, the saved row and the
   project keep it, and a shell here can run the resume (`Sleepers.restable`): a person's plain
@@ -2497,6 +2576,28 @@ agent, a page or the user wrote is quoted in "double quotes", one clipped line; 
 one. An event notice keeps only what changed, plus at most one action if something is due:
 the standing rules, such as a lead's messages being instructions, are the delivery rules'.
 
+**How a notice reads.** Notices follow VOICE.md's plain rules, adjusted for a reader that is a
+model and takes every word as meant. This leaves out Nyx herself: no asides, no attitude, no jokes.
+
+- **Short sentences.** One idea a sentence, split rather than chained with commas, semicolons
+  and colons. A split sentence names its subject again ("The ask…", "Novadeck…"), so no "it",
+  "that" or "they" is left to guess. Splitting is never a reason to drop a word of meaning.
+- **Facts stay facts.** What Novadeck does, what a tool is for and what holds are said as
+  facts. An action line is the only place for an order, and only where there is something to
+  do. Rewording never turns a fact into an order: "Restarting the agent lets it use worktrees",
+  never "Restart the agent". An order is never turned into a fact either.
+- **Quantifiers and conditions stay word for word.** "Always", "every", "only", "never",
+  "unless", "whether or not", "until" and "still" carry the rule. Each one stays where it was,
+  attached to the same thing.
+- **"You" is the agent.** The person is "the user", and "they" once a notice has named them;
+  another agent is named by its handle, and Novadeck is "Novadeck".
+- **Plain words, no hype.** No idioms, no "please", "note that", "simply" or "just". Tool
+  names and parameters keep their exact spelling (`ask`, `open`, `show`), and so do parsed
+  leads such as `pageTroubleLead` and `worktreesOffLead`.
+- **Same meaning, measured.** A wording change to a notice that steers behaviour (the standing
+  notices, and any event notice with an action) goes through a blind A/B probe on every
+  harness, old text against new, before it ships.
+
 The kinds (`noticeKinds`) are what the header names. A kind is a family, named for what the
 notice is about rather than for the code that sends it: a new source of the same sort of news
 joins its family (another shared resource under `Resources`, another shown item's problems
@@ -2695,7 +2796,9 @@ text in `record.terminal.screen` (`@xterm/headless`), with its paste mode. The r
    the background, no request is pending; or Ready: a new session at its own prompt, with
    no turn yet; or Fresh, Drafting or Unknown, or Working on background work only (its
    harness's box takes a prompt then), with its box read empty off the screen, which
-   makes it Ready first, that work running on. Messages wait for its root session.
+   makes it Ready first, that work running on: a key of the person's that changed
+   nothing on the screen holds it for 3 s (see [States](#states), "Idle but not Ready").
+   Messages wait for its root session.
 2. **Untouched.** The prompt is known empty (see [What counts](#what-counts)): the
    person sent no input since their last submission, a confirmed ring, the command-line
    prompt or the session binding, where Left, Home and End count as input as well
@@ -3469,7 +3572,8 @@ in `terminals/describe-request.ts` and `Calls.describe` (`terminals/calls.ts`), 
   In Swarm, a title the agent hasn't given before (its first, or another subject's) is where
   its work starts: when no team is around it, neither a lead of its own nor terminals it
   leads, the answer goes on to ask it to look once for parts that can go on side by side,
-  each worth a brief, and to open an agent for each, or carry on alone
+  each worth a brief, and to open an agent for each, or carry on as it normally would,
+  subagents included
   (`DescribeAnswer.plan`, `Calls.plans`, `planning` in `shell/mcp.ts`). A teammate gets no
   such line, as its lead's brief already split the work; nor does Herd or Solo.
   Its optional `waitingFor`, one line of up to 200 characters, is the exception to "no
@@ -3658,12 +3762,14 @@ again on each call.
     Antigravity, the folder only) is told the on notice; any other, and one whose start
     couldn't be read, is told `worktreesEarlyNotice` instead, held as the on notice is: agent
     worktrees are on, but the session's process began before the folder was there or before
-    they were turned on, so keep working in the terminal's own checkout; restarting the
-    agent (exit and resume it, or start a new one) lets it use worktrees, `/clear` doesn't.
+    they were turned on, so until it restarts its changes go in the terminal's own checkout;
+    restarting the agent (exiting and resuming it, or starting a new one) lets it use worktrees,
+    `/clear` doesn't.
     A resume or a wake from hibernation starts a new process and is judged anew at its first
     turn. A folder that can't be made is told the same way, and tried again at each turn.
-  - **Off.** A session last told the notice "on" hears `worktreesOffNotice` once at its next
-    turn: "agent worktrees are off now: work in your terminal's own checkout; worktrees you
+  - **Off.** A session last told the on or gitless notice, or any notice in an earlier
+    wording (told before an update, which may have offered the tools), hears
+    `worktreesOffNotice` once at its next turn: "agent worktrees are off now: work in your terminal's own checkout; worktrees you
     already have stay as they are." A session never told hears nothing. A notice that
     doesn't fit, or misses the hook's deadline, isn't spent.
 
@@ -4164,7 +4270,7 @@ resume probes sent it one prompt:
 | A worker and its lead only acknowledge each other                                              | Held as a loop like any pair; pausing holds them too                                                                                                                                                                                                                                                                                                                                                                 |
 | The lead's message is queued, then its terminal closes                                         | It still arrives marked as the lead's: authority was fixed when it was sent                                                                                                                                                                                                                                                                                                                                          |
 | The lead's terminal closes, or either agent runs `/clear`                                      | Closed: the worker has no running lead and finishes its work. `/clear`: the lead stays                                                                                                                                                                                                                                                                                                                               |
-| An agent calls `lead(to, message)` on an agent already running                                 | Refused at once if it can't be (itself, no agent there, already led, another lead, a cycle, an approval waiting, nobody to ask); else the person is asked and the call answers `asked`. On a yes, everything is checked again, `ledBy` is set, the worker is noticed, and the brief goes marked as the lead's; a no, a vanished terminal or a changed agent is a notice to the caller                                |
+| An agent calls `lead(to, message)` on an agent already running                                 | Refused at once if it can't be (itself, no agent there, already led, another lead, a cycle, an approval waiting); else the person is asked and the call answers `asked`. On a yes, everything is checked again, `ledBy` is set, the worker is noticed, and the brief goes marked as the lead's; a no, a vanished terminal or a changed agent is a notice to the caller                                               |
 | The lead calls `release(to)`                                                                   | `ledBy` is cleared and the worker noticed; the lead's messages already queued still arrive marked, as sent. Anyone but the running lead is refused                                                                                                                                                                                                                                                                   |
 | The person releases a teammate (`terminals.release`)                                           | As the lead's release, and the lead's messages to it not yet delivered, queued, held or leased and lapsing, are dropped and their sender told the user released it; both are noticed                                                                                                                                                                                                                                 |
 | The person moves a terminal to another session (`terminals.move`)                              | A lead takes its team, whose `ledBy` ids stay as they are; a teammate moved alone leaves its lead, as a release does (the lead's undelivered messages dropped, the lead noticed). Running members are told changed handles; a pending brief refuses the move. It sees the new session's agents at once                                                                                                               |

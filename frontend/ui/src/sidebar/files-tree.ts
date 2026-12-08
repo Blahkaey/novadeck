@@ -46,8 +46,10 @@ export type FilesNode = {
   readonly writing: readonly string[]
   // A file an agent changed, or a folder with one inside.
   readonly changed: boolean
-  // A folder's reading: not yet, read, or it couldn't be. Files have none.
-  readonly read: "unread" | "read" | "failed" | undefined
+  // A folder's reading: not yet, read, or it couldn't be. Files have none. A folder only agents'
+  // work has, as one an agent made in its own worktree, isn't in the project's folder to read:
+  // it is "absent" rather than failed, and lists only what they changed.
+  readonly read: "unread" | "read" | "failed" | "absent" | undefined
   // The folder holds more than it lists.
   readonly truncated: boolean
   readonly children: readonly FilesNode[]
@@ -127,12 +129,14 @@ export const buildTree = (
   for (const [handle, path] of Object.entries(writingBy))
     writing.set(path, [...(writing.get(path) ?? []), handle])
 
+  // `listed`: the folder above lists it. `onDisk`: it lists it, or may (it is cut short).
   const make = (
     path: string,
     name: string,
     folder: boolean,
     hidden: boolean,
     listed: boolean,
+    onDisk: boolean,
   ): FilesNode => {
     if (!folder) {
       const change = changes[path]
@@ -163,7 +167,14 @@ export const buildTree = (
       touched: latestPerAgent(inside),
       writing: [...new Set(inside.flatMap((child) => child.writing))],
       changed: inside.some((child) => child.changed),
-      read: listing === undefined ? "unread" : listing === "failed" ? "failed" : "read",
+      read:
+        listing === undefined
+          ? "unread"
+          : listing === "failed"
+            ? onDisk
+              ? "failed"
+              : "absent"
+            : "read",
       truncated: typeof listing === "object" && listing.truncated,
       children: inside,
     }
@@ -171,6 +182,8 @@ export const buildTree = (
   const childrenOf = (folder: string, hidden: boolean): readonly FilesNode[] => {
     const listing = listings.get(folder)
     // A name both listed and changed is one node; a path with something below it is a folder.
+    // A name only changes have is on disk all the same where the listing is cut short.
+    const cut = typeof listing === "object" && listing.truncated
     const names = new Map<string, { folder: boolean; ignored: boolean; listed: boolean }>()
     for (const entry of typeof listing === "object" ? listing.entries : [])
       names.set(entry.name, { folder: entry.folder, ignored: entry.ignored, listed: true })
@@ -185,7 +198,14 @@ export const buildTree = (
     return [...names]
       .filter(([name]) => !hides(childOf(folder, name)))
       .map(([name, entry]) =>
-        make(childOf(folder, name), name, entry.folder, hidden || entry.ignored, entry.listed),
+        make(
+          childOf(folder, name),
+          name,
+          entry.folder,
+          hidden || entry.ignored,
+          entry.listed,
+          entry.listed || cut,
+        ),
       )
       .toSorted(byOrder)
   }
@@ -355,10 +375,9 @@ export type Chips = {
   readonly everyone: readonly string[]
 }
 
-// The agents a row names: the lit agents first (the kept ones, else the selected terminal's),
-// then any writing this row now, then the most recent writer; past two, the rest fold into a
-// count. Only what is kept or selected ranks, never the agent under the pointer, or the chips
-// would shuffle beneath it.
+// The agents a row names: the kept agents first, then any writing this row now, then the most
+// recent writer; past two, the rest fold into a count. Only what is kept ranks, never the agent
+// under the pointer, or the chips would shuffle beneath it.
 export const chipsOf = (
   touched: Readonly<Record<string, number>>,
   writing: readonly string[],

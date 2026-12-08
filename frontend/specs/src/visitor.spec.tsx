@@ -3,6 +3,7 @@ import { page, userEvent } from "vitest/browser"
 
 import { taskbarIcon } from "./support/companions"
 import { pressShortcut, terminalCount } from "./support/keyboard"
+import { focusView } from "./support/layouts"
 import { workspaceSwitcher } from "./support/sessions"
 import {
   chooseView,
@@ -18,7 +19,6 @@ import {
   terminalText,
   typeInto,
   view,
-  viewSwitcher,
 } from "./support/workspace"
 import { describe, expect, it } from "./test"
 
@@ -194,7 +194,7 @@ describe("the visitor build", () => {
       await openEmbedded()
       await page.viewport(390, 800)
       await expectStaysAbsent(panel())
-      await expect.element(viewSwitcher()).toBeInTheDocument()
+      await expect.element(focusView()).toBeVisible()
     })
 
     it("adds nothing to the page's Back button as the person moves around", async () => {

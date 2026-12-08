@@ -106,10 +106,6 @@ export const FilesSection = ({ files }: { readonly files: ProjectFiles }): React
   )
   // Where the panel's paths are copied from.
   const directory = useWorkspaceState((workspace) => activeProject(workspace)!.directory)
-  const selectedHandle = useWorkspaceState((workspace) => {
-    const { roster, selected } = currentState(workspace)
-    return roster.terminals.find((terminal) => terminal.id === selected)?.handle
-  })
   // The agents strip's order and squads, by handle (a terminal with none has no agent here).
   const roster = useWorkspaceState(
     (workspace) =>
@@ -192,7 +188,6 @@ export const FilesSection = ({ files }: { readonly files: ProjectFiles }): React
       onOpenFile={onOpenFile}
       onOpenFolder={onOpenFolder}
       onLit={onLit}
-      selectedHandle={selectedHandle}
       roster={roster}
       squads={squads}
       active={active}

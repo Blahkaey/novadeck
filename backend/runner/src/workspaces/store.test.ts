@@ -28,7 +28,6 @@ import { describe, expect, it as base } from "../test.js"
 import { fakeClock } from "../testing/clock.js"
 import { sealed as sealedText } from "../testing/sealing.js"
 import type { ClosedRecord } from "./closed.js"
-import { effectiveAgentMode } from "./settings.js"
 import {
   EarlierWorkspaceError,
   refusedByTable,
@@ -260,7 +259,7 @@ describe("workspace metadata", () => {
     expect(first.id).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
     const database = new DatabaseSync(path)
     try {
-      expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(24)
+      expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(31)
       expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([])
       expect(() =>
         database
@@ -373,8 +372,8 @@ describe("workspace metadata", () => {
     const otherGiven = workspace.giveHandle(other.id)
     const thread: Thread = {
       id: "t-1",
-      projectId: removed.id,
       between: ["a", "b"],
+      projects: [removed.id, removed.id],
       hops: 1,
       heldFrom: null,
       heldFor: null,
@@ -382,7 +381,7 @@ describe("workspace metadata", () => {
       stoppedAt: null,
     }
     workspace.saveThread(thread)
-    workspace.saveThread({ ...thread, id: "t-2", projectId: kept.id })
+    workspace.saveThread({ ...thread, id: "t-2", projects: [kept.id, kept.id] })
     workspace.saveMessage(message("m-1", "queued"))
     workspace.saveMessage({ ...message("m-2", "queued"), projectId: kept.id, thread: "t-2" })
     // The person's and Novadeck's messages belong to their project, with no thread.
@@ -497,13 +496,13 @@ describe("workspace metadata", () => {
     const path = join(directory(), "workspace.sqlite")
     const future = new DatabaseSync(path)
     future.exec(
-      "CREATE TABLE future_data (value TEXT); INSERT INTO future_data VALUES ('saved'); PRAGMA user_version = 25",
+      "CREATE TABLE future_data (value TEXT); INSERT INTO future_data VALUES ('saved'); PRAGMA user_version = 32",
     )
     future.close()
     expect(() => new WorkspaceStore(path)).toThrow(/newer/)
     const database = new DatabaseSync(path)
     try {
-      expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(25)
+      expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(32)
       expect(database.prepare("SELECT value FROM future_data").get()?.value).toBe("saved")
     } finally {
       database.close()
@@ -555,7 +554,7 @@ describe("workspace metadata", () => {
     new WorkspaceStore(path).close()
     const database = new DatabaseSync(path)
     try {
-      expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(24)
+      expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(31)
       expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([])
       // Every old table is gone, and so are the old names.
       expect(Object.keys(rowsOf(database)).toSorted()).toEqual(
@@ -563,10 +562,13 @@ describe("workspace metadata", () => {
           "closed_terminals",
           "companion_items",
           "companion_windows",
+          "device_sign_ins",
           "devices",
           "inbox_entries",
+          "links",
           "message_threads",
           "messages",
+          "preferences",
           "project_handles",
           "projects",
           "report_log",
@@ -780,13 +782,14 @@ describe("workspace metadata", () => {
       expect(rows("SELECT key, value FROM settings")).toEqual([{ key: "example", value: "1" }])
       expect(
         rows(
-          `SELECT id, project_id, first_terminal, second_terminal, hops, held_from, held_for,
-            last_at, stopped_at FROM message_threads`,
+          `SELECT id, first_project, second_project, first_terminal, second_terminal, hops,
+            held_from, held_for, last_at, stopped_at FROM message_threads`,
         ),
       ).toEqual([
         {
           id: "th",
-          project_id: "p",
+          first_project: "p",
+          second_project: "p",
           first_terminal: "t",
           second_terminal: "u",
           hops: 3,
@@ -1290,8 +1293,8 @@ describe("workspace metadata", () => {
     workspace.saveTerminal(numbered("a", "moth"))
     workspace.saveThread({
       id: "th",
-      projectId: "p",
       between: ["a", "b"],
+      projects: ["p", "p"],
       hops: 1,
       heldFrom: null,
       heldFor: null,
@@ -1348,11 +1351,19 @@ describe("workspace metadata", () => {
       expect(run(message({ ...person }))).toThrow(/CHECK/)
       expect(run(message({ ...person, response: "'{}'" }))).toThrow(/CHECK/)
       expect(run(message({ ...person, response: `'{"askId":5}'` }))).toThrow(/CHECK/)
-      // The thread and project are known, and the same.
+      // The thread and project are known.
       expect(run(message({ thread_id: "'nope'" }))).toThrow(/FOREIGN KEY/)
       expect(run(message({ project_id: "'nope'" }))).toThrow(/FOREIGN KEY/)
-      expect(run("INSERT INTO projects (id, name, cwd) VALUES ('q', 'Other', '/')")).not.toThrow()
-      expect(run(message({ project_id: "'q'" }))).toThrow(/FOREIGN KEY/)
+      // An address across projects names both of them, and only an agent's message has one.
+      const across = { id: "'w'", from_project_word: "'api'", to_project_word: "'web'" }
+      expect(run(message({ ...across, from_project_word: "NULL" }))).toThrow(/CHECK/)
+      expect(run(message({ ...across, to_project_word: "NULL" }))).toThrow(/CHECK/)
+      expect(run(message({ ...across, ...person, ...asked }))).toThrow(/CHECK/)
+      expect(run(message(across))).not.toThrow()
+      // A message has a linked runner at one end at most: this runner is always the other.
+      const runners = { id: "'v'", from_runner: "'r'", to_runner: "'s'" }
+      expect(run(message(runners))).toThrow(/CHECK/)
+      expect(run(message({ ...runners, from_runner: "NULL" }))).not.toThrow()
       // Nothing else without its parent.
       expect(run("INSERT INTO sessions (id, project_id, name) VALUES ('t', 'nope', 'S')")).toThrow(
         /FOREIGN KEY/,
@@ -1369,7 +1380,14 @@ describe("workspace metadata", () => {
         ),
       ).toThrow(/FOREIGN KEY/)
       expect(
-        run("INSERT INTO message_threads VALUES ('t2', 'nope', 'a', 'b', 1, NULL, NULL, 1, NULL)"),
+        run(
+          "INSERT INTO message_threads VALUES ('t2', 'a', 'b', 'nope', 'p', 1, NULL, NULL, 1, NULL, NULL, NULL, NULL, NULL, NULL)",
+        ),
+      ).toThrow(/FOREIGN KEY/)
+      expect(
+        run(
+          "INSERT INTO message_threads VALUES ('t2', 'a', 'b', 'p', 'nope', 1, NULL, NULL, 1, NULL, NULL, NULL, NULL, NULL, NULL)",
+        ),
       ).toThrow(/FOREIGN KEY/)
       expect(run("INSERT INTO inbox_entries VALUES ('e', 'nope', 'a', 1, '{}')")).toThrow(
         /FOREIGN KEY/,
@@ -1949,8 +1967,8 @@ describe("workspace metadata", () => {
       // and adds a step in store.ts's migrations, from schemas/<version before>.sql, which
       // is added for it. Then record the new digest here.
       expect({ version, digest }).toEqual({
-        version: 24,
-        digest: "f53afc6a491ec6932496bfad652dd288de4c06ce766fd0d92be46e24bb73f2c1",
+        version: 31,
+        digest: "096ecbd33e40ba208b1305edeb6ef8799018f459f151c7bde6b7392ebd36e602",
       })
     } finally {
       database.close()
@@ -2257,7 +2275,14 @@ main...feature', 'changes', '/p',
       createdAt: 1,
     })
     expect(migrated.devices.active()).toEqual([
-      { id: "a".repeat(22), name: "Phone", createdAt: 1, lastSeenAt: null },
+      {
+        id: "a".repeat(22),
+        name: "Phone",
+        createdAt: 1,
+        lastSeenAt: null,
+        origin: null,
+        from: null,
+      },
     ])
     migrated.close()
     const fresh = join(directory(), "fresh.sqlite")
@@ -2271,6 +2296,529 @@ main...feature', 'changes', '/p',
       }
     })
     expect(carried).toEqual(created)
+  })
+
+  it("gives each thread both its projects in the step from 24, keeping every message", ({
+    directory,
+  }) => {
+    const path = join(directory(), "workspace.sqlite")
+    const old = new DatabaseSync(path)
+    old.exec(`${readFileSync(new URL("schemas/24.sql", import.meta.url), "utf8")}
+      PRAGMA user_version = 24;
+      INSERT INTO projects (position, id, name, cwd) VALUES (1, 'p', 'P', '/p');
+      INSERT INTO message_threads (id, project_id, first_terminal, second_terminal, hops,
+        held_from, held_for, last_at, stopped_at)
+        VALUES ('t-1', 'p', 'a', 'b', 2, 2, 'loop', 20, NULL);
+      INSERT INTO messages (id, project_id, thread_id, hop, from_kind, from_terminal, from_handle,
+        from_agent, from_agent_session, to_terminal, to_handle, to_agent, to_agent_session, text,
+        sent_at, state, delivered_at, notified, stopped, from_lead, to_lead, response)
+        VALUES ('m-1', 'p', 't-1', 1, 'agent', 'a', 'moth', 'claude', 's-a', 'b', 'fox', 'codex',
+          's-b', 'hello', 10, 'delivered', 11, 0, 0, 0, 0, NULL),
+        ('m-2', 'p', NULL, 0, 'person', NULL, NULL, NULL, NULL, 'b', 'fox', 'codex', 's-b',
+          'yes', 12, 'queued', NULL, 0, 0, 0, 0, '{"askId":"ask-1","subject":"Go?"}');`)
+    old.close()
+    const migrated = new WorkspaceStore(path)
+    expect(migrated.threads()).toEqual([
+      {
+        id: "t-1",
+        between: ["a", "b"],
+        projects: ["p", "p"],
+        hops: 2,
+        heldFrom: 2,
+        heldFor: "loop",
+        lastAt: 20,
+        stoppedAt: null,
+      },
+    ])
+    const messages = migrated.messages()
+    expect(messages.map(({ id, projectId, from, to }) => ({ id, projectId, from, to }))).toEqual([
+      {
+        id: "m-1",
+        projectId: "p",
+        from: { kind: "agent", terminalId: "a", handle: "moth", agent: "claude", sessionId: "s-a" },
+        to: { terminalId: "b", handle: "fox", agent: "codex", sessionId: "s-b" },
+      },
+      {
+        id: "m-2",
+        projectId: "p",
+        from: { kind: "person" },
+        to: { terminalId: "b", handle: "fox", agent: "codex", sessionId: "s-b" },
+      },
+    ])
+    migrated.close()
+    const fresh = join(directory(), "fresh.sqlite")
+    new WorkspaceStore(fresh).close()
+    const [carried, created] = [path, fresh].map((file) => {
+      const database = new DatabaseSync(file)
+      try {
+        return normalisedSchemaOf(database)
+      } finally {
+        database.close()
+      }
+    })
+    expect(carried).toEqual(created)
+  })
+
+  it("adds links in the step from 25, which starts with none and keeps the devices", ({
+    directory,
+  }) => {
+    const path = join(directory(), "workspace.sqlite")
+    const old = new DatabaseSync(path)
+    old.exec(`${readFileSync(new URL("schemas/25.sql", import.meta.url), "utf8")}
+      PRAGMA user_version = 25;
+      INSERT INTO projects (position, id, name, cwd) VALUES (1, 'p', 'P', '/p');
+      INSERT INTO devices (id, name, secret_hash, created_at)
+        VALUES ('${"a".repeat(22)}', 'Phone', zeroblob(32), 1);`)
+    old.close()
+    const migrated = new WorkspaceStore(path)
+    expect(migrated.projects().map(({ id }) => id)).toEqual(["p"])
+    expect(migrated.devices.active()).toEqual([
+      {
+        id: "a".repeat(22),
+        name: "Phone",
+        createdAt: 1,
+        lastSeenAt: null,
+        origin: null,
+        from: null,
+      },
+    ])
+    expect(migrated.links.all()).toEqual([])
+    const link = {
+      runnerId: randomUUID(),
+      name: "ubuntu",
+      word: "ubuntu",
+      reach: { dials: false, keyId: "k".repeat(22), secretHash: new Uint8Array(32) },
+      createdAt: 2,
+    } as const
+    migrated.links.add(link)
+    expect(migrated.links.all()).toEqual([link])
+    migrated.close()
+    const fresh = join(directory(), "fresh.sqlite")
+    new WorkspaceStore(fresh).close()
+    const [carried, created] = [path, fresh].map((file) => {
+      const database = new DatabaseSync(file)
+      try {
+        return normalisedSchemaOf(database)
+      } finally {
+        database.close()
+      }
+    })
+    expect(carried).toEqual(created)
+  })
+
+  it("adds what linked runners' messages keep in the step from 26, leaving what was there", ({
+    directory,
+  }) => {
+    const path = join(directory(), "workspace.sqlite")
+    const runner = randomUUID()
+    const old = new DatabaseSync(path)
+    old.exec(`${readFileSync(new URL("schemas/26.sql", import.meta.url), "utf8")}
+      PRAGMA user_version = 26;
+      INSERT INTO projects (position, id, name, cwd) VALUES (1, 'p', 'P', '/p');
+      INSERT INTO links (runner_id, name, word, url, outbound, key_id, secret_hash, created_at)
+        VALUES ('${runner}', 'vps', 'vps', NULL, NULL, '${"k".repeat(22)}', zeroblob(32), 1);
+      INSERT INTO message_threads (id, first_terminal, second_terminal, first_project,
+        second_project, hops, held_from, held_for, last_at, stopped_at)
+        VALUES ('t-1', 'a', 'b', 'p', 'p', 1, NULL, NULL, 10, NULL);
+      INSERT INTO messages (id, project_id, thread_id, hop, from_kind, from_terminal, from_handle,
+        from_agent, from_agent_session, to_terminal, to_handle, to_agent, to_agent_session, text, sent_at,
+        state, delivered_at, notified, stopped, from_lead, to_lead)
+        VALUES ('m-1', 'p', 't-1', 1, 'agent', 'a', 'moth', 'claude', 's-a', 'b', 'fox', 'codex',
+          's-b', 'hello', 10, 'queued', NULL, 0, 0, 0, 0);`)
+    old.close()
+    const migrated = new WorkspaceStore(path)
+    expect(migrated.threads().map(({ id, link }) => [id, link])).toEqual([["t-1", undefined]])
+    expect(migrated.messages().map(({ id, state, handed }) => [id, state, handed])).toEqual([
+      ["m-1", "queued", undefined],
+    ])
+    expect(migrated.links.roster(runner)).toBeNull()
+    migrated.links.keepRoster(runner, '{"agents":[],"projects":[]}')
+    expect(migrated.links.roster(runner)).toBe('{"agents":[],"projects":[]}')
+    const shared = "s".repeat(24)
+    migrated.saveThread({
+      id: "t-2",
+      between: ["a", "c"],
+      projects: ["p", "p"],
+      hops: 1,
+      heldFrom: null,
+      heldFor: null,
+      lastAt: 20,
+      stoppedAt: null,
+      link: { thread: shared, runner, project: randomUUID(), word: "api", pending: ["stop"] },
+    })
+    const handed = {
+      id: `m-${"x".repeat(24)}`,
+      projectId: "p",
+      thread: "t-2",
+      hop: 1,
+      from: {
+        kind: "agent",
+        terminalId: "a",
+        handle: "moth",
+        agent: "claude",
+        sessionId: "s-a",
+        project: "p",
+      },
+      to: {
+        terminalId: "c",
+        handle: "owl",
+        agent: "codex",
+        sessionId: null,
+        project: "api",
+        runner,
+      },
+      text: "over there",
+      sentAt: 20,
+      state: "remote",
+      handed: { acceptedAt: 21, state: "delivered", gone: null },
+      deliveredAt: 22,
+      notified: false,
+      stopped: false,
+      fromLead: false,
+      toLead: false,
+    } as const
+    migrated.saveMessage(handed)
+    expect(migrated.threads().find(({ id }) => id === "t-2")?.link).toEqual({
+      thread: shared,
+      runner,
+      project: expect.any(String),
+      word: "api",
+      pending: ["stop"],
+    })
+    expect(migrated.messages().find(({ id }) => id === handed.id)).toEqual(handed)
+    // One that runner hasn't accepted yet, for an agent this build doesn't know; one gone
+    // there, with why; and one from an agent there, to one here.
+    const unaccepted = {
+      ...handed,
+      id: `m-${"y".repeat(24)}`,
+      to: { ...handed.to, agent: "newer" },
+      handed: { acceptedAt: null, state: null, gone: null },
+      deliveredAt: null,
+    } as const
+    const gone = {
+      ...handed,
+      id: `m-${"z".repeat(24)}`,
+      handed: { acceptedAt: 21, state: "gone", gone: "@owl@api closed." },
+      deliveredAt: null,
+    } as const
+    const arrived = {
+      id: `m-${"w".repeat(24)}`,
+      projectId: "p",
+      thread: "t-2",
+      hop: 2,
+      from: { ...handed.from, terminalId: "c", handle: "owl", agent: "codex", runner },
+      to: { terminalId: "a", handle: "moth", agent: "claude", sessionId: "s-a", project: "api" },
+      text: "back here",
+      sentAt: 23,
+      state: "queued",
+      deliveredAt: null,
+      notified: false,
+      stopped: false,
+      fromLead: false,
+      toLead: false,
+    } as const
+    for (const each of [unaccepted, gone, arrived]) migrated.saveMessage(each)
+    const read = (id: string) => migrated.messages().find((each) => each.id === id)
+    expect(read(unaccepted.id)).toEqual(unaccepted)
+    expect(read(gone.id)).toEqual(gone)
+    expect(read(arrived.id)).toEqual(arrived)
+    migrated.close()
+    const fresh = join(directory(), "fresh.sqlite")
+    new WorkspaceStore(fresh).close()
+    const [carried, created] = [path, fresh].map((file) => {
+      const database = new DatabaseSync(file)
+      try {
+        return normalisedSchemaOf(database)
+      } finally {
+        database.close()
+      }
+    })
+    expect(carried).toEqual(created)
+  })
+
+  it("carries a workspace from 27, its preferences moved to their own table and stamped as before stamps", ({
+    directory,
+  }) => {
+    const path = join(directory(), "workspace.sqlite")
+    const runner = randomUUID()
+    const old = new DatabaseSync(path)
+    old.exec(`${readFileSync(new URL("schemas/27.sql", import.meta.url), "utf8")}
+      PRAGMA user_version = 27;
+      INSERT INTO settings (key, value) VALUES ('person:appearance', '{"theme":"dusk"}');
+      INSERT INTO settings (key, value) VALUES ('person:chat-view', 'true');
+      INSERT INTO settings (key, value) VALUES ('person.revision', '4');
+      INSERT INTO settings (key, value) VALUES ('agentMode', '"swarm"');
+      INSERT INTO devices (id, name, secret_hash, created_at)
+        VALUES ('${"d".repeat(22)}', 'Phone', zeroblob(32), 1);
+      INSERT INTO links (runner_id, name, word, url, outbound, key_id, secret_hash, created_at)
+        VALUES ('${runner}', 'vps', 'vps', NULL, NULL, '${"k".repeat(22)}', zeroblob(32), 1);`)
+    old.close()
+    const migrated = new WorkspaceStore(path)
+    expect(migrated.settings.preferences()).toEqual({
+      values: { appearance: '{"theme":"dusk"}', "chat-view": "true" },
+      at: { appearance: 0, "chat-view": 0 },
+      revision: 4,
+    })
+    // A setting from before stamps counts as 0, and is still read; one never set has none.
+    expect(migrated.settings.runner().agentMode).toBe("swarm")
+    expect(migrated.settings.personStamps()).toEqual({ agentMode: 0 })
+    // The person's change of it is stamped now; a carried one before that is dropped.
+    migrated.settings.saveRunner({ agentMode: "solo" }, { at: 50, now: 60 })
+    migrated.settings.saveRunner({ agentMode: "herd" }, { at: 40, carried: true, now: 60 })
+    expect(migrated.settings.runner().agentMode).toBe("solo")
+    expect(migrated.settings.personStamps().agentMode).toBe(50)
+    // The device from before keeps its row, a device of this runner's own.
+    expect(migrated.devices.find("d".repeat(22))).toMatchObject({ name: "Phone", via: null })
+    expect(migrated.links.revokes(runner)).toEqual([])
+    migrated.links.keepRevokes(runner, ["d".repeat(22)])
+    expect(migrated.links.revokes(runner)).toEqual(["d".repeat(22)])
+    migrated.close()
+    const fresh = join(directory(), "fresh.sqlite")
+    new WorkspaceStore(fresh).close()
+    const [carried, created] = [path, fresh].map((file) => {
+      const database = new DatabaseSync(file)
+      try {
+        return normalisedSchemaOf(database)
+      } finally {
+        database.close()
+      }
+    })
+    expect(carried).toEqual(created)
+  })
+
+  it("carries a workspace from 28, its links machines still and one removed kept until told", ({
+    directory,
+  }) => {
+    const path = join(directory(), "workspace.sqlite")
+    const runner = randomUUID()
+    const old = new DatabaseSync(path)
+    old.exec(`${readFileSync(new URL("schemas/28.sql", import.meta.url), "utf8")}
+      PRAGMA user_version = 28;
+      INSERT INTO links (runner_id, name, word, url, outbound, key_id, secret_hash, created_at)
+        VALUES ('${runner}', 'vps', 'vps', NULL, NULL, '${"k".repeat(22)}', zeroblob(32), 1);`)
+    old.close()
+    const migrated = new WorkspaceStore(path)
+    expect(migrated.links.find(runner)).toMatchObject({ word: "vps" })
+    expect(migrated.links.find(runner)?.removedAt).toBeUndefined()
+    // Removed: it goes by its runner id until told, which frees its word.
+    expect(migrated.links.leave(runner, 5)).toBe(true)
+    expect(migrated.links.find(runner)).toMatchObject({ word: runner, removedAt: 5 })
+    expect(migrated.links.words().has("vps")).toBe(false)
+    expect(migrated.links.relink(runner, "vps")).toBe(true)
+    expect(migrated.links.find(runner)?.removedAt).toBeUndefined()
+    migrated.close()
+    const fresh = join(directory(), "fresh.sqlite")
+    new WorkspaceStore(fresh).close()
+    const [carried, created] = [path, fresh].map((file) => {
+      const database = new DatabaseSync(file)
+      try {
+        return normalisedSchemaOf(database)
+      } finally {
+        database.close()
+      }
+    })
+    expect(carried).toEqual(created)
+  })
+
+  it("carries a version 29 database forward, its devices bound to no page", ({ directory }) => {
+    const path = join(directory(), "workspace.sqlite")
+    const old = new DatabaseSync(path)
+    old.exec(`${readFileSync(new URL("schemas/29.sql", import.meta.url), "utf8")}
+      PRAGMA user_version = 29;
+      INSERT INTO devices (id, name, secret_hash, created_at)
+        VALUES ('${"d".repeat(22)}', 'Phone', zeroblob(32), 1);`)
+    old.close()
+    const migrated = new WorkspaceStore(path)
+    expect(migrated.devices.find("d".repeat(22))).toMatchObject({ name: "Phone", origin: null })
+    expect(migrated.devices.origins()).toEqual([])
+    migrated.devices.add({
+      id: "p".repeat(22),
+      name: "Firefox on Android",
+      secretHash: new Uint8Array(32),
+      createdAt: 2,
+      origin: "https://vps.example.com",
+    })
+    expect(migrated.devices.find("p".repeat(22))?.origin).toBe("https://vps.example.com")
+    expect(migrated.devices.origins()).toEqual(["https://vps.example.com"])
+    // Sign-ins are told from now on, the newest kept.
+    expect(migrated.devices.signIns()).toEqual([])
+    const notice = (id: string, at: number) => ({
+      id,
+      device: { id: "p".repeat(22), name: "Firefox on Android" },
+      at,
+      read: false,
+    })
+    migrated.devices.addSignIn(notice("one", 2), 2)
+    migrated.devices.addSignIn(notice("two", 3), 2)
+    migrated.devices.addSignIn(notice("three", 4), 2)
+    expect(migrated.devices.signIns().map(({ id }) => id)).toEqual(["three", "two"])
+    expect(migrated.devices.readSignIns({ device: "p".repeat(22) })).toBe(2)
+    expect(migrated.devices.signIns().every(({ read }) => read)).toBe(true)
+    migrated.close()
+    const fresh = join(directory(), "fresh.sqlite")
+    new WorkspaceStore(fresh).close()
+    const [carried, created] = [path, fresh].map((file) => {
+      const database = new DatabaseSync(file)
+      try {
+        return normalisedSchemaOf(database)
+      } finally {
+        database.close()
+      }
+    })
+    expect(carried).toEqual(created)
+  })
+
+  it("carries a version 30 database forward, every device the credential's it was", ({
+    directory,
+  }) => {
+    const path = join(directory(), "workspace.sqlite")
+    const old = new DatabaseSync(path)
+    const runner = "8ba4a381-0d5e-4c4a-9f1e-2b7c3d4e5f60"
+    // One of each kind a version 30 runner keeps: the owner's minted device (bound to no page), a
+    // page's, one minted for a frontend of a linked runner, one revoked and one expired, with a
+    // sign-in still to tell of.
+    old.exec(`${readFileSync(new URL("schemas/30.sql", import.meta.url), "utf8")}
+      PRAGMA user_version = 30;
+      INSERT INTO devices (id, name, secret_hash, created_at, last_seen_at)
+        VALUES ('${"m".repeat(22)}', 'Laptop', randomblob(32), 1, 9);
+      INSERT INTO devices (id, name, secret_hash, created_at, origin)
+        VALUES ('${"d".repeat(22)}', 'Phone', zeroblob(32), 1, 'https://vps.example.com');
+      INSERT INTO devices (id, name, secret_hash, created_at, via_runner, via_device)
+        VALUES ('${"v".repeat(22)}', 'Tablet', zeroblob(32), 1, '${runner}', '${"t".repeat(22)}');
+      INSERT INTO devices (id, name, secret_hash, created_at, revoked_at)
+        VALUES ('${"r".repeat(22)}', 'Old', zeroblob(32), 2, 3);
+      INSERT INTO devices (id, name, secret_hash, created_at, expires_at)
+        VALUES ('${"e".repeat(22)}', 'Spent', zeroblob(32), 2, 4);
+      INSERT INTO device_sign_ins (id, device_id, name, at)
+        VALUES ('s1', '${"d".repeat(22)}', 'Phone', 1);`)
+    const before = old.prepare("SELECT * FROM devices ORDER BY rowid").all()
+    old.close()
+    const migrated = new WorkspaceStore(path)
+    expect(migrated.devices.find("m".repeat(22))).toMatchObject({ lastSeenAt: 9, publicKey: null })
+    expect(migrated.devices.find("d".repeat(22))).toMatchObject({
+      name: "Phone",
+      origin: "https://vps.example.com",
+      publicKey: null,
+    })
+    expect(migrated.devices.findVia({ runner, device: "t".repeat(22) })?.id).toBe("v".repeat(22))
+    expect(migrated.devices.find("r".repeat(22))?.revokedAt).toBe(3)
+    expect(migrated.devices.find("e".repeat(22))?.expiresAt).toBe(4)
+    expect(migrated.devices.signIns()).toMatchObject([{ device: { id: "d".repeat(22) } }])
+    migrated.close()
+    // Every row and column as it was, the new column empty, in the same order.
+    const after = new DatabaseSync(path)
+    try {
+      expect(
+        after
+          .prepare("SELECT * FROM devices ORDER BY rowid")
+          .all()
+          .map(({ public_key: key, ...row }) => {
+            expect(key).toBeNull()
+            return row
+          }),
+      ).toEqual(before)
+    } finally {
+      after.close()
+    }
+    const reopened = new WorkspaceStore(path)
+    expect(reopened.devices.find("d".repeat(22))?.secretHash).toHaveLength(32)
+    // A phone's key on the tunnel is a device too, with no secret.
+    const key = new Uint8Array(65).fill(4)
+    reopened.devices.add({
+      id: "k".repeat(22),
+      name: "Pixel",
+      publicKey: key,
+      createdAt: 4,
+      origin: "https://slot.novadeck.link",
+    })
+    expect(reopened.devices.find("k".repeat(22))).toMatchObject({ secretHash: null })
+    reopened.close()
+    // A row is one kind or the other, never both or neither.
+    const raw = new DatabaseSync(path)
+    try {
+      expect(() =>
+        raw.exec(`INSERT INTO devices (id, name, created_at) VALUES ('${"n".repeat(22)}', 'N', 5)`),
+      ).toThrow(/CHECK/)
+      expect(() =>
+        raw.exec(`INSERT INTO devices (id, name, secret_hash, public_key, created_at)
+          VALUES ('${"b".repeat(22)}', 'B', zeroblob(32), zeroblob(65), 5)`),
+      ).toThrow(/CHECK/)
+    } finally {
+      raw.close()
+    }
+    const fresh = join(directory(), "fresh.sqlite")
+    new WorkspaceStore(fresh).close()
+    const [carried, created] = [path, fresh].map((file) => {
+      const database = new DatabaseSync(file)
+      try {
+        return normalisedSchemaOf(database)
+      } finally {
+        database.close()
+      }
+    })
+    expect(carried).toEqual(created)
+  })
+
+  it("keeps a thread across two projects until either goes, with its messages' address words", async ({
+    directory,
+    store: open,
+  }) => {
+    const path = join(directory(), "workspace.sqlite")
+    const store = open(path)
+    const api = await store.createProject({ id: randomUUID(), name: "Api", cwd: directory() })
+    const web = await store.createProject({ id: randomUUID(), name: "Web", cwd: directory() })
+    store.saveThread({
+      id: "t-1",
+      between: ["a", "b"],
+      projects: [api.id, web.id],
+      hops: 1,
+      heldFrom: null,
+      heldFor: null,
+      lastAt: 10,
+      stoppedAt: null,
+    })
+    store.saveMessage({
+      id: "m-1",
+      projectId: api.id,
+      thread: "t-1",
+      hop: 1,
+      from: {
+        kind: "agent",
+        terminalId: "a",
+        handle: "moth",
+        agent: "claude",
+        sessionId: "s-a",
+        project: "api",
+      },
+      to: { terminalId: "b", handle: "fox", agent: "codex", sessionId: "s-b", project: "web" },
+      text: "hello",
+      sentAt: 10,
+      state: "queued",
+      deliveredAt: null,
+      notified: false,
+      stopped: false,
+      fromLead: false,
+      toLead: false,
+    })
+    expect(store.threads().map(({ projects }) => projects)).toEqual([[api.id, web.id]])
+    expect(store.messages().map(({ from, to }) => [from, to])).toEqual([
+      [
+        {
+          kind: "agent",
+          terminalId: "a",
+          handle: "moth",
+          agent: "claude",
+          sessionId: "s-a",
+          project: "api",
+        },
+        { terminalId: "b", handle: "fox", agent: "codex", sessionId: "s-b", project: "web" },
+      ],
+    ])
+    // The recipient's project goes: the thread and its message go with it, though the
+    // message's own project stays.
+    store.removeProject(web.id)
+    expect(store.threads()).toEqual([])
+    expect(store.messages()).toEqual([])
   })
 
   it("raises a session's revision with every change, and changes its state in part", async ({
@@ -2595,6 +3143,16 @@ describe("closed terminals", () => {
     expect(listed[0]).toMatchObject({ agent: null, closedBy: "fox", projectId: "p" })
     expect(workspace.closed("q").map(({ id }) => id)).toEqual(["d"])
     expect(workspace.closed("nobody")).toEqual([])
+  })
+
+  it("tell the folders of every project's closed terminals an agent ran in", ({ kept }) => {
+    const workspace = kept()
+    expect(workspace.closedAgentFolders()).toEqual([])
+    workspace.insertClosed(closedRecord("a", { agent: null, cwd: "/plain" }))
+    expect(workspace.closedAgentFolders()).toEqual([])
+    workspace.insertClosed(closedRecord("b", { agent: "codex", cwd: "/shop" }))
+    workspace.insertClosed(closedRecord("c", { agent: "pi", cwd: "/shop" }))
+    expect(workspace.closedAgentFolders()).toEqual(["/shop"])
   })
 
   it("read one row whole, with its transcript, and replace one of the same id", ({ kept }) => {
@@ -3008,8 +3566,8 @@ describe("saved terminals", () => {
           const sent = { ...message(id, "queued"), projectId: project.id, thread: id }
           workspace.saveThread({
             id,
-            projectId: project.id,
             between: ["a", "b"],
+            projects: [project.id, project.id],
             hops: 1,
             heldFrom: null,
             heldFor: null,
@@ -3026,8 +3584,8 @@ describe("saved terminals", () => {
         () => {
           const between = ["a", "b"] as const
           const thread = {
-            projectId: project.id,
             between,
+            projects: [project.id, project.id] as const,
             hops: 1,
             heldFrom: null,
             heldFor: null,
@@ -3598,11 +4156,13 @@ describe("saved terminals", () => {
       hibernateAfterMinutes: 60,
       worktrees: true,
       keepMain: true,
-      agentModes: false,
+      agentModes: true,
       agentMode: "herd",
       shippingGate: false,
-      nova: false,
+      nova: true,
+      tourHelp: false,
       murmur: false,
+      shell: "system",
     })
     workspace.settings.saveRunner({ transcripts: false })
     workspace.settings.saveRunner({ welcomed: true })
@@ -3615,23 +4175,29 @@ describe("saved terminals", () => {
       hibernateAfterMinutes: 60,
       worktrees: true,
       keepMain: true,
-      agentModes: false,
+      agentModes: true,
       agentMode: "herd",
       shippingGate: false,
-      nova: false,
+      nova: true,
+      tourHelp: false,
       murmur: false,
+      shell: "system",
     })
   })
 
-  it("keep how long idle agents wait before they are stopped, and never when turned off", ({
+  it("keep how long idle agents wait before they are stopped, and the default for an old off", ({
     kept,
   }) => {
     const workspace = kept()
     expect(workspace.settings.runner().hibernateAfterMinutes).toBe(60)
     workspace.settings.saveRunner({ hibernateAfterMinutes: 240 })
     expect(workspace.settings.runner().hibernateAfterMinutes).toBe(240)
+    // Off, as an older UI still sends it, is no longer a choice: the wait chosen stays.
     workspace.settings.saveRunner({ hibernateAfterMinutes: null })
-    expect(workspace.settings.runner().hibernateAfterMinutes).toBeNull()
+    expect(workspace.settings.runner().hibernateAfterMinutes).toBe(240)
+    // Off, as an older build saved it, reads as the default.
+    workspace.settings["saveSetting"]("hibernateAfterMinutes", "null")
+    expect(workspace.settings.runner().hibernateAfterMinutes).toBe(60)
     // A value that can't be read is the default, not off.
     workspace.settings.saveRunner({ hibernateAfterMinutes: 0 })
     expect(workspace.settings.runner().hibernateAfterMinutes).toBe(60)
@@ -3651,21 +4217,28 @@ describe("saved terminals", () => {
     expect(workspace.settings.runner().agentMode).toBe("herd")
   })
 
-  it("keep whether Solo and Swarm may be picked, off until turned on, and what then counts", ({
+  it("keep the shell new terminals start in, the system's until another is picked", ({ kept }) => {
+    const workspace = kept()
+    expect(workspace.settings.runner().shell).toBe("system")
+    workspace.settings.saveRunner({ shell: "fish" })
+    expect(workspace.settings.runner().shell).toBe("fish")
+    workspace.settings.saveRunner({ shell: "system" })
+    expect(workspace.settings.runner().shell).toBe("system")
+    // A shell a newer build saved, which this one doesn't know, reads as the system's.
+    workspace.settings.saveRunner({ shell: "nu" as "system" })
+    expect(workspace.settings.runner().shell).toBe("system")
+    // This computer's own: never stamped to follow the person to another runner.
+    workspace.settings.saveRunner({ shell: "zsh" }, { at: 10, now: 20 })
+    expect(workspace.settings.personStamps()).not.toHaveProperty("shell")
+  })
+
+  it("serve every mode the person picks, whatever a UI before revision 31 says of its switch", ({
     kept,
   }) => {
     const workspace = kept()
-    expect(workspace.settings.runner().agentModes).toBe(false)
-    workspace.settings.saveRunner({ agentMode: "swarm" })
-    // Off, the saved pick doesn't count, but stays.
-    expect(effectiveAgentMode(workspace.settings.runner())).toBe("herd")
-    expect(workspace.settings.runner().agentMode).toBe("swarm")
-    workspace.settings.saveRunner({ agentModes: true })
     expect(workspace.settings.runner().agentModes).toBe(true)
-    expect(effectiveAgentMode(workspace.settings.runner())).toBe("swarm")
-    workspace.settings.saveRunner({ agentModes: false })
-    expect(effectiveAgentMode(workspace.settings.runner())).toBe("herd")
-    expect(workspace.settings.runner().agentMode).toBe("swarm")
+    workspace.settings.saveRunner({ agentModes: false, agentMode: "swarm" })
+    expect(workspace.settings.runner()).toMatchObject({ agentModes: true, agentMode: "swarm" })
   })
 
   it("keep whether the shipping gate is on, off until turned on", ({ kept }) => {
@@ -3677,13 +4250,17 @@ describe("saved terminals", () => {
     expect(workspace.settings.runner().shippingGate).toBe(false)
   })
 
-  it("keep whether Nova is on, off until turned on", ({ kept }) => {
+  it("report Nova always on, its old switch carried into the Help menu's", ({ kept }) => {
     const workspace = kept()
-    expect(workspace.settings.runner().nova).toBe(false)
+    expect(workspace.settings.runner()).toMatchObject({ nova: true, tourHelp: false })
+    // Nova's switch, saved on before it left Experimental, holds the Help menu on.
     workspace.settings.saveRunner({ nova: true })
-    expect(workspace.settings.runner().nova).toBe(true)
-    workspace.settings.saveRunner({ nova: false })
-    expect(workspace.settings.runner().nova).toBe(false)
+    expect(workspace.settings.runner()).toMatchObject({ nova: true, tourHelp: true })
+    // Once the person sets the Help menu's own, the old switch says nothing more.
+    workspace.settings.saveRunner({ tourHelp: false })
+    expect(workspace.settings.runner()).toMatchObject({ nova: true, tourHelp: false })
+    workspace.settings.saveRunner({ tourHelp: true })
+    expect(workspace.settings.runner().tourHelp).toBe(true)
   })
 
   it("keep whether agents get worktrees, on until turned off", ({ kept }) => {
@@ -3757,8 +4334,8 @@ describe("the messages", () => {
     const original = kept(path)
     const thread: Thread = {
       id: "t-1",
-      projectId: "p",
       between: ["a", "b"],
+      projects: ["p", "p"],
       hops: 2,
       heldFrom: null,
       heldFor: null,
@@ -3825,11 +4402,13 @@ describe("the messages", () => {
       hibernateAfterMinutes: 60,
       worktrees: true,
       keepMain: true,
-      agentModes: false,
+      agentModes: true,
       agentMode: "herd",
       shippingGate: false,
-      nova: false,
+      nova: true,
+      tourHelp: false,
       murmur: false,
+      shell: "system",
     })
     expect(reopened.terminalIdentity("a")).toMatchObject({ handle: "moth" })
     expect(reopened.terminalIdentity("b")).toBeUndefined()
@@ -3855,8 +4434,8 @@ describe("the messages", () => {
     const original = kept(path)
     original.saveThread({
       id: "t-1",
-      projectId: "p",
       between: ["a", "b"],
+      projects: ["p", "p"],
       hops: 3,
       heldFrom: null,
       heldFor: null,

@@ -1,5 +1,6 @@
 import type { Backend, BackendAction, BackendSink } from "@novadeck/core/port"
 import { workspaceFromSeed } from "@novadeck/core/seed"
+import type { TerminalShell, TerminalShells } from "@novadeck/core/shells"
 import { createTerminalState, workspaceReducer, type WorkspaceAction } from "@novadeck/core/state"
 import type { CanvasLayout, Workspace } from "@novadeck/core/types"
 import type {
@@ -8,6 +9,7 @@ import type {
   ForgeIntegration,
   InboxEntry,
   PreferenceChange,
+  Project,
   RunnerSettingsState,
   TerminalRequest,
   TerminalSummary,
@@ -16,7 +18,7 @@ import type { CompanionWatchItem, Runner, TerminalWatchItem } from "@novadeck/ru
 import { noTheme } from "@novadeck/terminal-views/theme"
 import type { WireStatus } from "@novadeck/wire/client"
 
-import { runnerBackend, type RunnerApi } from "../backend"
+import { runnerBackend, type RunnerApi, type RunnerBackendOptions } from "../backend"
 import { startingTerminal, type ListedCompanions, type RunnerListing } from "../sessions/seed"
 import { encodeSession } from "../sessions/state"
 import { channel } from "./channel"
@@ -135,9 +137,55 @@ const terminalsOf = (
       }),
   )
 
-// A runner the test scripts: each session's saved terminals, what the runner still
-// lists. Every call that could start a shell is noted.
-export const scripted = ({
+type ScriptedParams = Parameters<typeof scriptedRunner>[0]
+
+// A runner the test scripts, under a backend over it alone that has started: each session's
+// saved terminals, what the runner still lists. Every call that could start a shell is noted.
+export const scripted = (params: ScriptedParams) => {
+  const { api, listing, options, probes } = scriptedRunner(params)
+  const { apply = false, workspace: initial, open = () => {}, startFirst = false } = params
+  const received: BackendAction[] = []
+  const created = runnerBackend(api, listing, options)
+  let workspace =
+    initial ??
+    workspaceFromSeed(created.backend.seed, {
+      view: "grid",
+      windowedView: "grid",
+      now: 1,
+    })
+  // Commits as the store would, with the backend seeing each commit.
+  const commit = (...actions: WorkspaceAction[]): Workspace => {
+    workspace = actions.reduce(workspaceReducer, workspace)
+    created.backend.commit(workspace, actions)
+    return workspace
+  }
+  const begin = () =>
+    created.backend.start!({
+      dispatch: (actions) => {
+        received.push(...actions)
+        if (apply) commit(...actions)
+      },
+      open,
+    })
+  const early = startFirst ? begin() : undefined
+  created.backend.commit(workspace, [])
+  const stop = early ?? begin()
+  probes.statuses.push({ state: "connected", epoch: "runner-1" })
+  return {
+    ...created,
+    ...probes,
+    received,
+    stop,
+    listing,
+    commit,
+    workspace: () => workspace,
+  }
+}
+
+// A runner the test scripts, and what a backend over it takes: its api, listing and options,
+// and what the test pushes through it and reads of it. Its one project is `project`.
+export const scriptedRunner = ({
+  project = "p",
   shown,
   background = [],
   listed = [],
@@ -157,7 +205,6 @@ export const scripted = ({
   respond = async () => undefined,
   content = () => channel<never>().iterator,
   createSession = unused,
-  apply = false,
   transcriptsAvailable = true,
   forges,
   inboxOrder,
@@ -166,25 +213,49 @@ export const scripted = ({
   feedback,
   feedbackCalls = {},
   requests = channel<never>().iterator,
-  open = () => {},
   answerRequest = async () => {},
   createProject = unused,
   move = () => new Promise<never>(() => {}),
   follows = false,
   nova,
+  tourHelp,
   tour,
   murmur,
   keepMain,
+  shells,
+  records,
+  late,
+  runnerProjects,
 }: {
+  // The id of the runner's one project.
+  project?: string
+  // Whether the backend starts before the page's first commit, as a composite may start it
+  // (`scripted` reads it).
+  startFirst?: boolean
+  // The projects the runner lists (`projects.list`), each with no session, terminal or item;
+  // unused where absent.
+  runnerProjects?: readonly Project[]
+  // Which projects' records the backend writes, as a slice of a page over several runners
+  // does; every project where absent.
+  records?: (projectId: string) => boolean
+  // Whether the backend joins a page that already rendered `workspace`, rather than seeding it.
+  late?: boolean
+  // The workspace the page holds as the backend starts; its own seed's where absent.
+  workspace?: Workspace
   // Whether the runner has a tour; absent, as a runner without one.
   tour?: boolean
   shown: readonly Saved[]
   // Whether Nova is on, as a runner from revision 26 says; absent, as one before it.
   nova?: boolean
+  // Whether the Help menu is on, as a runner from revision 33 says; absent, as one before it.
+  tourHelp?: boolean
   // Whether Murmur's Experimental switch is on, as a runner from revision 20 says; absent, as one before it.
   murmur?: boolean
   // Whether Keep main current is on, as a runner from revision 24 says; absent, as one before it.
   keepMain?: boolean
+  // The shell picked for new terminals and those offered, as a runner from revision 44 says;
+  // absent, as one before it.
+  shells?: { readonly shell: TerminalShell; readonly shells: TerminalShells }
   background?: readonly Saved[]
   listed?: readonly TerminalSummary[]
   restart?: () => Promise<TerminalSummary>
@@ -241,11 +312,12 @@ export const scripted = ({
   const inbox = channel<InboxEntry[]>()
   // Each `feedback.watch` opens its own stream, the last of which the test pushes drafts to.
   const watches: ReturnType<typeof channel<FeedbackDraft[]>>[] = []
-  const received: BackendAction[] = []
   const statuses = channel<WireStatus>()
   const calls: Call[] = []
   // The terminals whose messages are followed, in order.
   const followed: string[] = []
+  // What the backend saved of its sessions' views (`sessions.save`).
+  const sessionSaves: unknown[] = []
   const note =
     <T>(call: string, answer: (input: unknown) => Promise<T>) =>
     (...input: unknown[]) => {
@@ -263,17 +335,20 @@ export const scripted = ({
       watch: () => preferenceChanges.iterator,
     },
     projects: {
-      list: unused,
+      list: runnerProjects ? async () => runnerProjects : unused,
       create: note("create project", createProject),
       rename: unused,
-      remove: unused,
+      remove: note("remove project", async () => {}),
       arrange: unused,
     },
     sessions: {
-      list: unused,
+      list: runnerProjects ? async () => [] : unused,
       create: note("create session", createSession),
-      rename: unused,
-      save: async () => {},
+      rename: note("rename session", async () => {}),
+      remove: note("remove session", async () => {}),
+      arrange: note("arrange sessions", async () => {}),
+      // Kept apart from `calls`, which the tests read as what a terminal or item asked for.
+      save: async (input: unknown) => void sessionSaves.push(input),
     },
     settings: {
       get: unused,
@@ -306,6 +381,7 @@ export const scripted = ({
     ...(tour === true && {
       tour: {
         prepare: unused,
+        fetch: note("tour.fetch", () => Promise.resolve()),
         brief: unused,
         nudge: unused,
         artist: unused,
@@ -320,7 +396,7 @@ export const scripted = ({
       }) as never,
     },
     terminals: {
-      list: unused,
+      list: runnerProjects ? async () => [] : unused,
       watch: () => changes.iterator,
       requests: () => requests,
       answerRequest: note("answer request", answerRequest),
@@ -329,6 +405,8 @@ export const scripted = ({
       close: note("close", async () => {}),
       rename: note("rename", async () => {}),
       seen: note("seen", async () => {}),
+      // Which project the page shows, which the runner hands its agents' requests by.
+      showing: note("showing", async () => {}),
       move: note("move", move),
       restart: note("restart", restart),
       attach: () => new Promise(() => {}),
@@ -355,7 +433,7 @@ export const scripted = ({
       ask: note("ask feedback", async () => {}),
     },
     companions: {
-      list: unused,
+      list: runnerProjects ? async () => ({ items: [], windows: [] }) : unused,
       watch: () => items.iterator,
       content: (...input: Parameters<typeof content>) => {
         calls.push({ call: "content", input })
@@ -381,12 +459,12 @@ export const scripted = ({
   } as unknown as RunnerApi
   const listing: RunnerListing = [
     {
-      project: { id: "p", name: "P", cwd: "/tmp", pinned: false },
+      project: { id: project, name: project.toUpperCase(), cwd: "/tmp", pinned: false },
       sessions: [
         {
           session: {
             id: id(8),
-            projectId: "p",
+            projectId: project,
             name: "Shown",
             visitedAt: 5,
             state: encodeSession(savedSession(shown, 5, id(8))),
@@ -397,7 +475,7 @@ export const scripted = ({
         {
           session: {
             id: id(9),
-            projectId: "p",
+            projectId: project,
             name: "Background",
             visitedAt: 1,
             state: encodeSession(savedSession(background, 1, id(9))),
@@ -407,13 +485,12 @@ export const scripted = ({
       ],
     },
   ]
-  const created = runnerBackend(api, listing, {
+  const options: RunnerBackendOptions = {
     theme: noTheme,
     saveDelay: 10,
     transcripts: true,
     transcriptsAvailable,
     hibernateAfterMinutes: 60,
-    agentModes: false,
     agentMode: "herd",
     shippingGate: false,
     worktrees: true,
@@ -421,8 +498,10 @@ export const scripted = ({
       nova,
       novaFetch: { state: nova ? ("ready" as const) : ("off" as const) },
     }),
+    ...(tourHelp !== undefined && { tourHelp }),
     ...(murmur !== undefined && { murmur }),
     ...(keepMain !== undefined && { keepMain }),
+    ...(shells && { shell: shells.shell, shells: shells.shells }),
     ...(forges ? { forges } : {}),
     agents: [
       { agent: "claude", available: true, connected: false },
@@ -433,52 +512,38 @@ export const scripted = ({
     ...(inboxSnoozed ? { inboxSnoozed } : {}),
     ...(inboxHistory ? { inboxHistory } : {}),
     ...(feedback ? { feedback } : {}),
-  })
-  let workspace = workspaceFromSeed(created.backend.seed, {
-    view: "grid",
-    windowedView: "grid",
-    now: 1,
-  })
-  created.backend.commit(workspace, [])
-  // Commits as the store would, with the backend seeing each commit.
-  const commit = (...actions: WorkspaceAction[]): Workspace => {
-    workspace = actions.reduce(workspaceReducer, workspace)
-    created.backend.commit(workspace, actions)
-    return workspace
+    ...(records ? { records } : {}),
+    ...(late ? { late } : {}),
   }
-  const stop = created.backend.start!({
-    dispatch: (actions) => {
-      received.push(...actions)
-      if (apply) commit(...actions)
-    },
-    open,
-  })
-  statuses.push({ state: "connected", epoch: "runner-1" })
   const of = (call: string) => calls.filter((item) => item.call === call).map((item) => item.input)
-  const key = (terminalId: string) => ({ projectId: "p", workspaceSessionId: id(8), terminalId })
+  const key = (terminalId: string) => ({
+    projectId: project,
+    workspaceSessionId: id(8),
+    terminalId,
+  })
   return {
-    ...created,
-    changes,
-    items,
-    inbox,
-    statuses,
-    settingsChanges,
-    // What the test pushes as `agents.watch` (with `follows`).
-    agentChanges,
-    preferenceChanges,
-    // Changes how the runner answers `preferences.set` from now on.
-    answerPreference: (answer: () => Promise<number>) => {
-      answers.preference = answer
-    },
-    watches,
-    received,
-    calls,
-    followed,
-    of,
-    stop,
-    key,
+    api,
     listing,
-    commit,
-    workspace: () => workspace,
+    options,
+    probes: {
+      changes,
+      items,
+      inbox,
+      statuses,
+      settingsChanges,
+      // What the test pushes as `agents.watch` (with `follows`).
+      agentChanges,
+      preferenceChanges,
+      // Changes how the runner answers `preferences.set` from now on.
+      answerPreference: (answer: () => Promise<number>) => {
+        answers.preference = answer
+      },
+      watches,
+      calls,
+      sessionSaves,
+      followed,
+      of,
+      key,
+    },
   }
 }

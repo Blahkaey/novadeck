@@ -9,9 +9,10 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react"
 import { Link } from "react-router"
 
 import { shortcutBindings } from "../interaction/shortcuts"
+import type { OpenOn } from "../projects/OpenOnMachineDialog"
 import type { ProjectArrangement } from "../projects/project-arrangement"
 import type { ProjectStatus } from "../projects/project-status"
-import { WorkspaceSwitcher } from "../projects/WorkspaceSwitcher"
+import { WorkspaceSwitcher, type AwayRow } from "../projects/WorkspaceSwitcher"
 
 // The side of the header the window's own controls sit at, where the desktop app puts them there
 // (the root's `data-window-controls`, set by its entry before the first paint).
@@ -43,6 +44,7 @@ export const WorkspaceHeader = ({
   view,
   enabledViews,
   projects,
+  away,
   project,
   statuses,
   asks,
@@ -52,6 +54,8 @@ export const WorkspaceHeader = ({
   onProjectTogglePin,
   onProjectSelect,
   onOpenFolder,
+  openOn,
+  onOpenOn,
   onProjectRemove,
   dotIgnores,
   onViewChange,
@@ -62,8 +66,10 @@ export const WorkspaceHeader = ({
 }: {
   hidden?: boolean
   view: ViewMode
-  enabledViews: ViewMode[]
+  enabledViews: readonly ViewMode[]
   projects: Project[]
+  // Projects on machines that can't be reached, listed greyed under the others.
+  away?: readonly AwayRow[] | undefined
   project: Project
   // What each project's terminals show, by its id, where they show anything, and what they
   // ask of the person, where they ask anything, for the switcher's dot.
@@ -77,6 +83,9 @@ export const WorkspaceHeader = ({
   onProjectSelect: (id: string) => void
   // Absent where no folder can be opened; the switcher then shows it disabled.
   onOpenFolder?: (() => void) | undefined
+  // The other machines a folder can be opened on, and opening one there (WorkspaceSwitcher).
+  openOn?: readonly OpenOn[] | undefined
+  onOpenOn?: ((machine: string, directory: string) => Promise<void>) | undefined
   onProjectRemove?: ((id: string) => void) | undefined
   // The pinned projects the bar shows, which the switcher's dot leaves out.
   dotIgnores: readonly string[]
@@ -129,6 +138,7 @@ export const WorkspaceHeader = ({
         )}
         <WorkspaceSwitcher
           projects={projects}
+          away={away}
           current={project}
           statuses={statuses}
           asks={asks}
@@ -138,6 +148,8 @@ export const WorkspaceHeader = ({
           onStep={onProjectStep}
           onTogglePin={onProjectTogglePin}
           onOpenFolder={onOpenFolder}
+          openOn={openOn}
+          onOpenOn={onOpenOn}
           onRemove={onProjectRemove}
           dotIgnores={dotIgnores}
         />

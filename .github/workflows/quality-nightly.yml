@@ -1,11 +1,11 @@
 name: Nightly Quality
 
-# Every check Quality runs on a pull request, run whole on main each night: format, lint,
+# Every check Quality runs on a pull request, run whole on main for a night: format, lint,
 # typecheck, the installer's shell check, both builds and the whole test suite on Linux,
 # Windows and macOS. Quality runs only on pull requests, so this is what tests main after a
 # merge, and what still runs a test a pull request is allowed to skip. Its last job starts
 # E2E on main against the pinned harnesses, the versions pull requests test, as E2E's own
-# nightly runs the latest ones to catch drift. A failed night of either opens or updates its
+# night runs the latest ones to catch drift. A failed night of either opens or updates its
 # issue (Nightly Report, scripts/nightly), and a release is promoted only once both passed
 # at or after its commit.
 #
@@ -13,16 +13,11 @@ name: Nightly Quality
 # pull request that changes this workflow or the setup action runs it too, so an edit proves
 # itself before it merges; those runs start no E2E, and nothing counts them as a night.
 on:
-  schedule:
-    # Set for the delay GitHub measurably adds to this repository's scheduled runs, so the night
-    # really starts at night, when no pull request waits for the Macs: about 00:30 to 02:00
-    # UTC. Each day from 11-01 to 11-10 GitHub created E2E's 03:17 run at 10:10 to 11:32 and
-    # Timing's 02:41 run at 09:14 to 10:25, 6.5 to 8.3 hours late. Started on time, it runs in
-    # the early evening, beside pull requests: slower, as its macOS jobs wait for Macs, but not
-    # wrong. A night is a run, never a date: the report, the promotion check and the
-    # scoreboard count runs, whenever they start, and the scoreboard shows each night's
-    # scheduled and actual start, so a change in the delay shows.
-    - cron: "23 17 * * *"
+  # Started by hand on main when the Macs are free, as before a promotion:
+  # `gh workflow run quality-nightly.yml --ref main`. It had a cron until 12-04, when GitHub
+  # started it 12 to 25 hours late, in the day, beside the pull requests waiting for the same
+  # three Macs. A night is a run, never a date: the report, the promotion check and the
+  # scoreboard count runs, whenever they start.
   workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -63,11 +58,14 @@ jobs:
           - name: Shell
             os: ubuntu-latest
             command: shellcheck -s sh scripts/install/install.sh
-          # The parts and limits Quality gives them (see its comments for why). The browser
-          # parts on Linux and Windows run the specs a second time as a Mac, so they have longer.
+          # The parts and limits Quality gives them (see its comments for why), and never less
+          # (scripts/quality/plan's test holds each row to Quality's): a night cut short by a
+          # limit Quality has since raised reports nothing. Every part on Linux and Windows runs
+          # a third of the specs, with their second pass as a Mac, so each has a browser and longer.
           - name: Test (Linux, 1/3)
             os: ubuntu-latest
             browser: true
+            node: runner
             shard: 1
             timeout: 32
             step: 22
@@ -75,17 +73,23 @@ jobs:
           - name: Test (Linux, 2/3)
             os: ubuntu-latest
             browser: true
+            node: runner
             shard: 2
             timeout: 32
             step: 22
             command: npm run test:shard2
           - name: Test (Linux, 3/3)
             os: ubuntu-latest
+            browser: true
+            node: runner
             shard: 3
+            timeout: 32
+            step: 22
             command: npm run test:shard3
           - name: Test (macOS, 1/3)
             os: macos-latest
             browser: true
+            node: runner
             shard: 1
             whole: true
             # The whole suite, on purpose, though Quality's macOS job runs only the system
@@ -104,36 +108,46 @@ jobs:
             browser: true
             shard: 2
             # Half of the specs, on one worker: two starved each other on the 3-vCPU Macs, and
-            # one worker took 59m17 (3,550 s) for all of them, so each half takes about 30.
-            timeout: 55
-            step: 45
+            # one worker took 59m17 (3,550 s) for all of them. Vitest halves them by file, not
+            # time, and this half held the tour's story (about 690 s; three files since #1496,
+            # two of them here): 33 to 45 minutes on the nights and pull requests of 11-27 to
+            # 12-03, against 26 to 37 for 3/3.
+            timeout: 65
+            step: 55
             command: npm run test:macos2
           - name: Test (macOS, 3/3)
             os: macos-latest
             browser: true
             shard: 3
-            # The other half of the specs, as 2/3. Shard 3 here is the specs, not the runner's
-            # tests as on Linux and Windows, so it builds no relay and starts no Electron.
-            timeout: 55
-            step: 45
+            # The other half of the specs, as 2/3. Shard 3 here is only the specs, not thirds of
+            # the serial packages and the runner with the small frontend ones as on Linux and
+            # Windows; like theirs, it builds no relay and starts no Electron.
+            timeout: 65
+            step: 55
             command: npm run test:macos3
           - name: Test (Windows, 1/3)
             os: windows-latest
             browser: true
+            node: runner
             shard: 1
-            timeout: 32
-            step: 22
+            timeout: 37
+            step: 27
             command: npm run test:shard1
           - name: Test (Windows, 2/3)
             os: windows-latest
             browser: true
+            node: runner
             shard: 2
-            timeout: 32
-            step: 22
+            timeout: 37
+            step: 27
             command: npm run test:shard2
           - name: Test (Windows, 3/3)
             os: windows-latest
+            browser: true
+            node: runner
             shard: 3
+            timeout: 37
+            step: 27
             command: npm run test:shard3
           - name: Build
             os: ubuntu-latest
@@ -152,14 +166,16 @@ jobs:
           persist-credentials: false
 
       # The relay's build is only restored: Warm Caches is the one writer of its key on main.
+      # The rows that run the runner's tests (`node: runner`) run on its Node, as in Quality.
       - name: Set Up
         id: setup
         uses: ./.github/actions/setup
         with:
+          node: ${{ matrix.node || 'tools' }}
           rust: true
           browser: ${{ matrix.browser || false }}
           electron: ${{ matrix.shard == 2 && runner.os != 'macOS' || matrix.whole || false }}
-          fish: ${{ matrix.shard == 1 }}
+          fish: ${{ matrix.shard >= 1 }}
 
       # The relay's tests compile here, alone, before the tests run in parallel: compiled cold
       # beside them they took the CPU the native PTY tests wait on (Windows, 1/3).
