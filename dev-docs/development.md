@@ -1964,9 +1964,9 @@ the terminal reads "Open in another window".
 An observing screen (`libraries/terminal/src/view`, shared by Focus, Grid and Canvas) is sized to the
 pty from `snapshot` and `resized`, never refits to its frame and never sends a size. It is drawn
 scaled down to fit the frame, never above 1:1, anchored top left (`scale.ts`; the layout size is
-measured, so Canvas's zoom doesn't change it), and the 120-column cap doesn't apply. A slim strip
-above it (`TerminalControlStrip`) reads "Typing in another window" with a Take over button. Becoming
-the controller fits the frame and sends the size as before. Focus, clicks, selection and scrolling
+measured, so Canvas's zoom doesn't change it). A slim strip above it (`TerminalControlStrip`)
+reads "Typing in another window" with a Take over button. Becoming the controller fits the frame
+and sends the size as before. Focus, clicks, selection and scrolling
 (arrow keys the emulator makes of the wheel included) never take control; input does, by its class
 (`takeover.ts`, applied in `follow.ts`): typed text and a paste take control (`take` with
 `ifIdleMs: 2000`) and are delivered, while Enter, Esc, Tab, Backspace, arrows and Ctrl or Alt chords take

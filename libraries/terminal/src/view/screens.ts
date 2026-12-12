@@ -6,7 +6,7 @@ import {
   type ViewRenderer,
 } from "@novadeck/emulator/browser"
 
-import { measureCols, sizeBounds } from "../size.js"
+import { sizeBounds } from "../size.js"
 import { copyOnSelect, readClipboard, takeClipboardWrites } from "./copy.js"
 import { followTerminal, type FollowedTerminal, type FollowOptions, type Screen } from "./follow.js"
 import { frameInput } from "./frame-input.js"
@@ -436,11 +436,9 @@ export const createTerminalScreens = <K, P = unknown>(
       resize: ({ cols, rows }) => {
         if (xterm.cols !== cols || xterm.rows !== rows) xterm.resize(cols, rows)
       },
-      // The frame's size, held to the measure: a wider frame leaves the rest of its width
-      // empty, as a short line does.
       fit: () => {
         const size = view.fit()
-        return size && clampSize({ cols: Math.min(size.cols, measureCols), rows: size.rows })
+        return size && clampSize(size)
       },
     }
     // The state a person sees, with the lock recomputed in the same step as the change that
