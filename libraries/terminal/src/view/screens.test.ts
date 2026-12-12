@@ -1,7 +1,6 @@
 import type { Terminal } from "@novadeck/emulator/browser"
 import { describe, expect, it, vi } from "vitest"
 
-import { measureCols } from "../size.js"
 import {
   closeScreens,
   emulatorPrototype,
@@ -489,30 +488,26 @@ describe("a mount's hold on a screen", () => {
   })
 })
 
-describe("the measure", () => {
-  it("fits a frame wider than the measure to it", async () => {
+describe("fitting the terminal to its frame", () => {
+  it("widens the screen and sends the new width to the host when the frame grows", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "requestAnimationFrame"] })
     try {
-      const { show, resized } = capped(2)
-      layOut({ cols: measureCols + 80, rows: 40 })
-      show("wide")
-      await vi.advanceTimersByTimeAsync(0)
-      expect(resized).toHaveBeenLastCalledWith("wide", { cols: measureCols, rows: 40 })
-    } finally {
-      closeScreens()
-      vi.useRealTimers()
-      vi.restoreAllMocks()
-    }
-  })
+      const proposed = { cols: 100, rows: 40 }
+      layOut(proposed)
+      const host = streamOf([snapshot("")])
+      const screens = screensOf(
+        optionsOf({ attach: async () => host.attached, markup: { containerClass: "screen" } }),
+      )
+      const opened = openedTerminals()
+      const { hold, element } = shown(screens, "terminal")
+      await vi.advanceTimersByTimeAsync(100)
+      expect(opened[0]?.cols).toBe(100)
+      expect(host.resized).toEqual(["100x40"])
 
-  it("fits a frame within the measure to the frame", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "requestAnimationFrame"] })
-    try {
-      const { show, resized } = capped(2)
-      layOut({ cols: measureCols, rows: 40 })
-      show("narrow")
-      await vi.advanceTimersByTimeAsync(0)
-      expect(resized).toHaveBeenLastCalledWith("narrow", { cols: measureCols, rows: 40 })
+      proposed.cols = 200
+      hold.place(element)
+      expect(opened[0]?.cols).toBe(200)
+      expect(host.resized).toEqual(["100x40", "200x40"])
     } finally {
       closeScreens()
       vi.useRealTimers()
