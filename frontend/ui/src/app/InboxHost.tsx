@@ -2,7 +2,7 @@ import type { InboxEntry } from "@novadeck/core/inbox"
 import { useCallback, useEffect, useMemo, type ReactNode } from "react"
 
 import { AgentContextProvider } from "../inbox/agent-context"
-import { InboxProvider, useInboxOpener } from "../inbox/InboxProvider"
+import { InboxProvider, useInboxOpener, type BesideOpener } from "../inbox/InboxProvider"
 import { InboxSheet } from "../inbox/InboxSheet"
 import {
   InboxToasts,
@@ -18,6 +18,7 @@ import { focusTerminalInput } from "../interaction/dom"
 import { anyAgentWorking } from "../projects/project-status"
 import { useDesktop } from "../shell/desktop"
 import { landingNoticePrefix } from "../sidebar/files-sync"
+import { terminalTabOf } from "../terminals/tab-mark"
 import { useUiState, useWorkspaceServices, useWorkspaceState } from "./controller/context"
 import { dingOf } from "./ding"
 import { clickNotice, noticeBoard, entryOfNotice } from "./inbox-pings"
@@ -27,7 +28,9 @@ import { watchMoveToasts } from "./move-toasts"
 import { usePanelPage, usePanelPlace } from "./panels-shown"
 import { currentState, mainWindowFocused, modalOpen } from "./selectors"
 import { focusWhenReady, watchShowToasts } from "./show-toasts"
+import { openBesideTab } from "./toast-beside"
 import { watchToldToasts } from "./told-toasts"
+import { toastBesideOn } from "./ui-store"
 import { watchRefusedWindows } from "./window-toasts"
 
 // The Inbox: the backend's, as it lands (see `inbox-landing.ts`), or, where the backend has
@@ -94,8 +97,7 @@ const HandedPlaces = (): null => {
 
 // Gives the app below it the backend's Inbox: its list, and the sheets that open beside
 // it, which read the context of an entry's agent from the backend's conversations and
-// messages. The list is a sidebar panel (`InboxSection.tsx`); on a phone it and
-// a sheet take the screen in turn, so the sidebar's drawer is shut while a sheet is open.
+// messages. On a phone the open row holds its sheet, taking the list whole.
 export const InboxHost = ({
   active,
   children,
@@ -112,16 +114,22 @@ export const InboxHost = ({
   // Where the Inbox is, and the document it is drawn in, where its sheet opens.
   const place = usePanelPlace("inbox")
   const page = usePanelPage("inbox")
+  const terminalsPage = usePanelPage("terminals")
   // Whether the person looks at the Inbox, for an update's row in sight to count as seen: at the app's
   // own window, with no dialog over it, or at the Inbox's window of its own.
   const onPage = useUiState((state) => mainWindowFocused(state) && !modalOpen(state))
   const inOwnWindow = useUiState((state) => state.ownWindowFocused === "inbox")
   const looking = place === "window" ? inOwnWindow : onPage
-  const { hideSidebar, reveal, select, showInbox, peekInbox } = commands
-  const phone = useMemo(
-    () => (desktop ? undefined : { hideList: hideSidebar, showList: showInbox }),
-    [desktop, hideSidebar, showInbox],
+  const sidebarOpen = useUiState((state) => state.shell.sidebar)
+  // On a phone the open row goes when the panel is covered or leaves the screen.
+  const inline = !desktop && place !== "window"
+  const elsewhere = inline && (!active || (place === "stage" && sidebarOpen))
+  // The panel the sidebar shows, or none, which a sheet beside a mark in it goes with.
+  const panel = useUiState((state) =>
+    state.shell.sidebar ? state.location.route.panel : undefined,
   )
+  const { reveal, select, showInbox, peekInbox, showTerminals } = commands
+  const phone = useMemo(() => (inline ? { showList: showInbox } : undefined), [inline, showInbox])
   // Only a backend that shows notices has a ping to take an entry held as the person leaves.
   const pings = backend.notices !== undefined
   const follow = useCallback(
@@ -171,6 +179,34 @@ export const InboxHost = ({
   )
   // An entry about a project another window shows opens its sheet there.
   const { handOffEntry } = commands
+  // A click on a toast goes to its terminal's tab and opens the entry beside it, unless the
+  // person turned that off; a phone has no room beside a tab, and shows the Inbox.
+  const besideTab = useUiState(toastBesideOn)
+  const openAtTab = useCallback(
+    (entry: InboxEntry, beside: BesideOpener, fallback: () => void) =>
+      openBesideTab(
+        entry,
+        {
+          handOffEntry,
+          // Anywhere it is: a terminal moved to another session keeps its entries.
+          open: (terminalId) =>
+            workspace
+              .getSnapshot()
+              .projects.some((project) =>
+                project.history.some((session) =>
+                  session.state.roster.terminals.some((each) => each.id === terminalId),
+                ),
+              ),
+          here: (terminalId) => ui.getSnapshot().location.route.terminal === terminalId,
+          reveal,
+          showTerminals,
+          beside,
+          tabOf: (id) => terminalTabOf(id, terminalsPage),
+        },
+        fallback,
+      ),
+    [handOffEntry, workspace, ui, reveal, showTerminals, terminalsPage],
+  )
   const routeAway = useCallback(
     (entry: InboxEntry) => handOffEntry({ id: entry.id, terminalId: entry.source.terminalId }),
     [handOffEntry],
@@ -203,14 +239,21 @@ export const InboxHost = ({
         looking={looking}
         page={page}
       >
-        {children}
-        <NoticeClicks />
-        <HandedPlaces />
+        {/* A plan's text, for its sheet and, on a phone, for the list's row that holds it. */}
         <PlanTextProvider workspace={workspace} companions={backend.companions}>
-          {/* Drawn anew where the Inbox moves, in the document it is in now. */}
-          <InboxSheet key={place} active={active} over={place === "sidebar"} />
+          {children}
+          <NoticeClicks />
+          <HandedPlaces />
+          <InboxSheet
+            key={place}
+            active={active}
+            over={place === "sidebar"}
+            panel={panel}
+            elsewhere={elsewhere}
+          />
         </PlanTextProvider>
         <InboxToasts
+          banner={!desktop}
           follow={follow}
           followShows={followShows}
           followMoves={followMoves}
@@ -220,6 +263,7 @@ export const InboxHost = ({
           showInbox={showInbox}
           peekInbox={peekInbox}
           showTerminal={showTerminal}
+          openAtTab={besideTab && desktop ? openAtTab : undefined}
         />
       </InboxProvider>
     </AgentContextProvider>

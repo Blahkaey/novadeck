@@ -1,14 +1,21 @@
 // Two runners linking, each a whole standalone runner on this machine: one listens with a
 // public address and makes invites, the other joins and dials it.
+import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { lookup as systemLookup } from "node:dns"
 import { once } from "node:events"
-import { mkdtemp, rm } from "node:fs/promises"
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { createServer, type LookupFunction } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Readable } from "node:stream"
 
 import { compatibility, contract, type Machine } from "@novadeck/protocol"
+import {
+  forgetDescription,
+  promiseText,
+  takeOverDescription,
+} from "@novadeck/protocol/tunnel-words"
 import { connectRunner, type Runner } from "@novadeck/runner-client"
 import { socketChannel } from "@novadeck/wire"
 import { connect, createWireClient, websocket } from "@novadeck/wire/client"
@@ -16,7 +23,14 @@ import { dial } from "@novadeck/wire/server"
 import { vi } from "vitest"
 import { WebSocket } from "ws"
 
-import { runLinkCommand } from "../link-command.js"
+import {
+  deviceNamed,
+  forgetWords,
+  printInvite,
+  runLinkCommand,
+  signOutWord,
+  takeOverWords,
+} from "../link-command.js"
 import { logs, useLogger } from "../log.js"
 import { startServer, type ServerOptions } from "../server.js"
 import { describe, expect, it } from "../test.js"
@@ -127,9 +141,9 @@ const pairingWith = async (resources: Resources, invite: { url: string; invite: 
 const states = async (client: Runner) =>
   (await client.machines.list()).map(({ name, state }) => ({ name, state }))
 
-const linked = async (resources: Resources, host?: string) => {
+const linked = async (resources: Resources, host?: string, vps: ServerOptions = {}) => {
   const a = await listener(resources, "laptop", host)
-  const b = await runner(resources, "vps")
+  const b = await runner(resources, "vps", vps)
   const invite = await a.client.machines.invite()
   const joined = await b.client.machines.join(invite.url, invite.invite)
   await vi.waitFor(
@@ -696,12 +710,13 @@ describe("a page signed in on one machine, following another", () => {
       timeout: 10_000,
       interval: 50,
     })
+    // Signed out by itself, not the owner: its sign-in is still news for the person.
     await expect(
       a.client.devices
         .signIns()
         .next()
         .then(({ value }) => value![0]!.read),
-    ).resolves.toBe(true)
+    ).resolves.toBe(false)
   })
 
   it("signs a browser in again as one device, on its own machine and the other", async ({
@@ -838,6 +853,50 @@ describe("a page signed in on one machine, following another", () => {
     )
   })
 
+  // A server install is Linux's; its command here is a sh script.
+  it.skipIf(process.platform === "win32")(
+    "tells a server's updates over the link, and a runner that isn't one as null",
+    async ({ resources }) => {
+      // vps is a server install at 1.2.3 whose command finds 1.3.0 the newest.
+      const home = await mkdtemp(join(tmpdir(), "novadeck-links-server-"))
+      resources.defer(() => rm(home, { recursive: true, force: true }))
+      const command = join(home, "novadeck-server")
+      await writeFile(command, "#!/bin/sh\nprintf 'channel=stable\\nnewest=1.3.0\\n'\n")
+      await chmod(command, 0o755)
+      const { a, b } = await linked(resources, undefined, {
+        server: { home, command, service: true, version: "1.2.3" },
+      })
+
+      await expect(a.client.server.state()).resolves.toBeNull()
+      await vi.waitFor(
+        async () =>
+          expect(await b.client.server.state()).toMatchObject({
+            version: "1.2.3",
+            available: true,
+          }),
+        { timeout: 10_000, interval: 50 },
+      )
+      const servers = async (client: Runner) =>
+        (await client.machines.list()).map(({ server }) => server)
+      await vi.waitFor(
+        async () =>
+          expect(await servers(a.client)).toMatchObject([
+            { version: "1.2.3", newest: { version: "1.3.0" }, available: true },
+          ]),
+        { timeout: 10_000, interval: 50 },
+      )
+      await vi.waitFor(async () => expect(await servers(b.client)).toEqual([null]), {
+        timeout: 10_000,
+        interval: 50,
+      })
+      // A runner that isn't a server install refuses to update.
+      await expect(a.client.server.update()).resolves.toMatchObject({
+        ok: false,
+        refused: "not-a-server",
+      })
+    },
+  )
+
   it("trades a code only from the runner's own page or a trusted one, and says why not", async ({
     resources,
   }) => {
@@ -929,6 +988,213 @@ describe("the runner's link commands", () => {
     expect(said.at(-1)).toMatch(link)
   })
 
+  it("tells who signed in lately, and marks them read as the owner", async ({ resources }) => {
+    const a = await listener(resources, "vps")
+    const said: string[] = []
+    const ask = async () => {
+      said.length = 0
+      return runLinkCommand(["sign-ins"], { token, port: a.port }, (line) => said.push(line))
+    }
+    expect(await ask()).toBe(0)
+    expect(said).toEqual(["No phone or browser has signed in here lately."])
+    const page = `http://127.0.0.1:${a.port}`
+    await a.client.preferences.set("machines", "true", "app")
+    const { code } = await a.client.devices.invite()
+    await pagePost(a.port, "/sign-in", page, { code, name: "Firefox on Android" })
+    expect(await ask()).toBe(0)
+    // A new one ends with how to sign it out, by its name.
+    expect(said).toEqual([
+      expect.stringMatching(/ {2}Firefox on Android {2}\(new\)$/),
+      "",
+      "Not you? Sign it out: novadeck-server sign-out Firefox on Android",
+    ])
+    // Read now, for every frontend.
+    const feed = a.client.devices.signIns()
+    const [first] = (await feed.next()).value!
+    await feed.return?.(undefined)
+    expect(first).toMatchObject({ device: { name: "Firefox on Android" }, read: true })
+    expect(await ask()).toBe(0)
+    expect(said).toEqual([expect.stringMatching(/ {2}Firefox on Android$/)])
+    // One renamed since is named as it is now, quoted for the shell; one signed out since, not
+    // at all.
+    const signIn = async (name: string) => {
+      const link = await a.client.devices.invite()
+      return pagePost(a.port, "/sign-in", page, { code: link.code, name })
+    }
+    await signIn("Safari on iPhone")
+    await signIn("Chrome on Linux")
+    const [, safari, chrome] = await a.client.devices.list()
+    await a.client.devices.rename(safari!.id, "Kasia's iPhone")
+    await a.client.devices.revoke(chrome!.id)
+    expect(await ask()).toBe(0)
+    const hint = "Not you? Sign it out: novadeck-server sign-out "
+    expect(said.slice(3)).toEqual(["", `${hint}'Kasia'\\''s iPhone'`])
+    // Pasted into a shell, it signs that one out: the server's is POSIX, which Windows lacks.
+    const words =
+      process.platform === "win32"
+        ? ["Kasia's iPhone"]
+        : execFileSync("sh", ["-c", `printf '%s\\n' ${said.at(-1)!.slice(hint.length)}`], {
+            encoding: "utf8",
+          })
+            .trimEnd()
+            .split("\n")
+    expect(await runLinkCommand(["sign-out", ...words], { token, port: a.port }, () => {})).toBe(0)
+    expect(await deviceNames(a.client)).toEqual(["Firefox on Android"])
+  })
+
+  it("signs one device out by the name sign-ins gives, and its open tab ends at once", async ({
+    resources,
+  }) => {
+    const a = await listener(resources, "vps")
+    const said: string[] = []
+    const ask = async (args: string[]) => {
+      said.length = 0
+      return runLinkCommand(args, { token, port: a.port }, (line) => said.push(line))
+    }
+    expect(await ask(["sign-out"])).toBe(1)
+    expect(said).toEqual([
+      "Usage: sign-out <device>, by the name sign-ins prints, or the start of its id.",
+    ])
+    expect(await ask(["sign-out", "Firefox"])).toBe(1)
+    expect(said).toEqual(["No phone or browser is signed in here."])
+    const page = `http://127.0.0.1:${a.port}`
+    await a.client.preferences.set("machines", "true", "app")
+    const signIn = async (name: string) => {
+      const { code } = await a.client.devices.invite()
+      return (await pagePost(a.port, "/sign-in", page, { code, name })).cookie!
+    }
+    const firefox = await signIn("Firefox on Android")
+    await signIn("Safari on iPhone")
+    await signIn("Safari on iPhone")
+    // The tab open now, signed in by its cookie.
+    const tab = await pageClient(resources, a.port, page, { cookie: firefox })
+    await expect(tab.devices.me()).resolves.toMatchObject({ name: "Firefox on Android" })
+    // Two share a name: each new one is named by the start of its id instead.
+    expect(await ask(["sign-ins"])).toBe(0)
+    const [safari, otherSafari] = (await a.client.devices.list()).filter(
+      ({ name }) => name === "Safari on iPhone",
+    )
+    expect(said.slice(3)).toEqual([
+      "",
+      // Newest first, as the list is.
+      `Not you? Sign it out: novadeck-server sign-out ${otherSafari!.id.slice(0, 8)}`,
+      `Not you? Sign it out: novadeck-server sign-out ${safari!.id.slice(0, 8)}`,
+      "Not you? Sign it out: novadeck-server sign-out Firefox on Android",
+    ])
+    // Its name as several words, as a shell hands them over unquoted.
+    expect(await ask(["sign-out", "Firefox", "on", "Android"])).toBe(0)
+    expect(said).toEqual(["Signed out Firefox on Android. Any tab it has open ends now."])
+    await expect(tab.devices.me()).rejects.toThrow()
+    expect(await pageOn(resources, a.port, page, { cookie: firefox })).toEqual({
+      refused: "revoked",
+    })
+    expect(await deviceNames(a.client)).toEqual(["Safari on iPhone", "Safari on iPhone"])
+    // A name two share signs neither out, and says how to tell them apart.
+    expect(await ask(["sign-out", "safari on iphone"])).toBe(1)
+    expect(said).toEqual([
+      "2 devices go by safari on iphone. Sign one out by the start of its id:",
+      expect.stringMatching(
+        new RegExp(`^${safari!.id.slice(0, 8)} {2}Safari on iPhone, signed in `),
+      ),
+      expect.stringMatching(
+        new RegExp(`^${otherSafari!.id.slice(0, 8)} {2}Safari on iPhone, signed in `),
+      ),
+    ])
+    expect(await ask(["sign-out", safari!.id.slice(0, 8)])).toBe(0)
+    expect(said).toEqual(["Signed out Safari on iPhone. Any tab it has open ends now."])
+    expect((await a.client.devices.list()).map(({ id }) => id)).toEqual([otherSafari!.id])
+    expect(await ask(["sign-out", "Chrome"])).toBe(1)
+    expect(said).toEqual(["No device here is called Chrome. Signed in now: Safari on iPhone."])
+  })
+
+  it("runs the tunnel as its owner: status, on, invite, forget, secret, take-over, off", async ({
+    resources,
+  }) => {
+    // A relay on a closed port, never Novadeck's: nothing here reaches a real one. And a library
+    // folder with none in it, so the runner has no channel library whatever is installed.
+    const a = await runner(resources, "vps", {
+      tunnelUrl: "http://127.0.0.1:9",
+      linkClient: join(tmpdir(), `novadeck-no-link-${randomUUID()}`),
+    })
+    const said: string[] = []
+    const ask = async (args: string[], input = Readable.from([])) => {
+      said.length = 0
+      return runLinkCommand(
+        ["tunnel", ...args],
+        { token, port: a.port },
+        (line) => said.push(line),
+        input,
+      )
+    }
+    // This test's runner has no channel library, which it says with the tunnel off too, once its
+    // try at loading one has settled (a slow machine reads the status before that).
+    await vi.waitFor(
+      async () => {
+        expect(await ask([])).toBe(0)
+        expect(said).toEqual([
+          "Tunnel: off",
+          "Relay: http://127.0.0.1:9",
+          "Connected: no; relay unknown",
+          "This build of Novadeck can't reach a relay.",
+          "Phones paired: 0",
+        ])
+      },
+      { timeout: 10_000, interval: 50 },
+    )
+    expect(await ask(["sideways"])).toBe(1)
+    expect(said[0]).toMatch(/^Usage: tunnel on, off, status, invite, forget, secret/)
+    expect(await ask(["off", "now"])).toBe(1)
+    expect(said[0]).toMatch(/^Usage: tunnel /)
+    // Nothing to do while it was never on.
+    expect(await ask(["off"])).toBe(0)
+    expect(said).toEqual(["The tunnel is off already."])
+    expect(await ask(["forget"])).toBe(0)
+    expect(said).toEqual(["Nothing to forget: the tunnel was never on."])
+    // On, with no relay there: it says why and fails, rather than waiting the 10 s out.
+    expect(await ask(["on"])).toBe(1)
+    expect(said[0]).toBe("The tunnel is on.")
+    expect(said).toContain("This build of Novadeck can't reach a relay.")
+    expect(said.some((line) => /^Slot: [a-z2-7]{26}$/.test(line))).toBe(true)
+    // No link before the relay admits this computer.
+    expect(await ask(["invite"])).toBe(1)
+    expect(said).toEqual(["Novadeck isn't connected to the relay yet."])
+    // The secret comes from the input, never the command line.
+    expect(await ask(["secret"], Readable.from(["s".repeat(32), "\nignored\n"]))).toBe(0)
+    expect(said).toEqual(["The relay's secret is set; it's tried at the next admission."])
+    expect(await ask(["secret"], Readable.from(["short\n"]))).toBe(1)
+    // A take-over says what it does, and does nothing unconfirmed.
+    expect(await ask(["take-over"])).toBe(1)
+    // This test's relay serves no other computer, so it claims none.
+    expect(said).toEqual([
+      takeOverWords({ binding: null }),
+      "Run it again with --yes to take it over.",
+    ])
+    const tty = (line: string) => Object.assign(Readable.from([line]), { isTTY: true })
+    expect(await ask(["take-over"], tty("n\n"))).toBe(1)
+    expect(said.slice(1)).toEqual(["Take it over? (y/N)", "Nothing changed."])
+    expect(await ask(["take-over", "--no"])).toBe(1)
+    expect(said[0]).toMatch(/^Usage: tunnel /)
+    // Confirmed, it asks; with no relay to admit it, it fails with the reason.
+    expect(await ask(["take-over"], tty("y\n"))).toBe(1)
+    expect(said).toContain("This computer takes the relay over.")
+    expect(said).toContain("This build of Novadeck can't reach a relay.")
+    expect(await ask(["take-over", "--yes"])).toBe(1)
+    expect(said).toContain("This computer takes the relay over.")
+    const slotLine = () => said.find((line) => line.startsWith("Slot: "))
+    await ask(["status"])
+    const slot = slotLine()
+    expect(await ask(["forget"])).toBe(0)
+    // This test's relay was never reached, so its layout isn't known: nothing said of addresses.
+    expect(said).toEqual(["Every phone was forgotten (0 signed out). The slot is new: pair again."])
+    await ask(["status"])
+    expect(slotLine()).toMatch(/^Slot: [a-z2-7]{26}$/)
+    expect(slotLine()).not.toBe(slot)
+    expect(await ask(["off"])).toBe(0)
+    expect(said).toEqual(["The tunnel is off; every phone's connection ended."])
+    await ask(["status"])
+    expect(said[0]).toBe("Tunnel: off")
+  })
+
   it("says what is wrong rather than linking", async ({ resources }) => {
     const b = await runner(resources, "vps")
     const said: string[] = []
@@ -940,6 +1206,89 @@ describe("the runner's link commands", () => {
     expect(said.join("\n")).toMatch(
       /isn't an invite code[\s\S]*NOVADECK_TOKEN[\s\S]*NOVADECK_PUBLIC_URL/,
     )
+  })
+})
+
+describe("how the sign-out command names a device", () => {
+  const device = (id: string, name: string) => ({
+    id: id.padEnd(22, "A"),
+    name,
+    createdAt: 0,
+    lastSeenAt: null,
+    connected: false,
+    origin: null,
+  })
+
+  it("names one by its name, quoting what the shell would read, else by the start of its id", () => {
+    const phone = device("phone", "Firefox on Android")
+    const own = device("own", "Kasia's iPhone")
+    const twin = device("twin", "firefox on android")
+    expect(signOutWord(phone, [phone, own])).toBe("Firefox on Android")
+    expect(signOutWord(own, [phone, own])).toBe("'Kasia'\\''s iPhone'")
+    expect(signOutWord(device("x", "Two  spaces"), [])).toBe("'Two  spaces'")
+    expect(signOutWord(device("x", "=cmd x"), [])).toBe("'=cmd x'")
+    expect(signOutWord(phone, [phone, twin])).toBe("phoneAAA")
+  })
+
+  it("finds one by its exact name, then the start of its id, then its name in any case", () => {
+    const phone = device("phone", "Firefox on Android")
+    const twin = device("twin", "firefox on android")
+    expect(deviceNamed("firefox on android", [phone, twin])).toEqual({ device: twin })
+    expect(deviceNamed("FIREFOX ON ANDROID", [phone])).toEqual({ device: phone })
+    expect(deviceNamed("twin", [phone, twin])).toEqual({ device: twin })
+    // A start of an id, as a hint gives where names repeat, before a name only its case differs from.
+    const named = device("other", "phoneaaa")
+    expect(deviceNamed("phoneAAA", [phone, named])).toEqual({ device: phone })
+    // Too short a start names nothing, lest one letter sign a device out.
+    expect(deviceNamed("t", [phone, twin])).toMatchObject({
+      said: [expect.stringMatching(/^No device/)],
+    })
+  })
+})
+
+describe("what the tunnel's command says before forget and take-over", () => {
+  it("says Forget as Preferences does, by the relay's layout, and nothing where it isn't known", () => {
+    // A relay that serves each computer at its own address: a new one.
+    expect(forgetWords({ origin: "https://abc.relay.example", binding: null, phones: 2 })).toBe(
+      forgetDescription(2, true),
+    )
+    expect(forgetDescription(2, true)).not.toMatch(/hacked/)
+    // A one-computer relay keeps its address, and says what a hacked computer calls for.
+    for (const binding of ["this", "other", "none"] as const) {
+      const said = forgetWords({ origin: "https://relay.example", binding, phones: 1 })
+      expect(said).toBe(forgetDescription(1, false))
+      expect(said).toMatch(/hacked/)
+      expect(said).not.toMatch(/new keys and a new address/)
+    }
+    expect(forgetWords({ origin: null, binding: null, phones: 1 })).toBeUndefined()
+  })
+
+  it("says Take over as Preferences does only where the relay serves another computer", () => {
+    expect(takeOverWords({ binding: "other" })).toBe(takeOverDescription)
+    expect(takeOverDescription).toMatch(/hacked/)
+    for (const binding of ["this", "none", null] as const)
+      expect(takeOverWords({ binding })).not.toMatch(/that's another one/)
+  })
+})
+
+describe("a pairing link as the tunnel's command prints it", () => {
+  const link = { url: "https://abc.relay.example/#pair=2.ABCD", expiresAt: 0 }
+  const printed = (relay: string | null): string[] => {
+    const lines: string[] = []
+    printInvite(link, relay, (line) => lines.push(line))
+    return lines
+  }
+
+  it("ends with Preferences' words under a code: it's a password, and whom the page trusts", () => {
+    expect(printed(null).slice(-2)).toEqual([
+      "Whoever uses it first gets this computer's terminals. Treat it like a password.",
+      promiseText(null),
+    ])
+    expect(promiseText(null)).toMatch(/^The relay only passes encrypted data along/)
+    expect(printed("https://relay.example.com").at(-1)).toMatch(
+      /whoever runs relay\.example\.com could change that page/,
+    )
+    expect(printed(null)).toContain(link.url)
   })
 })
 

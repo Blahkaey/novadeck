@@ -58,6 +58,7 @@ import {
   demoTerminalId,
   terminalSlot,
 } from "./samples"
+import { createDemoServerUpdates } from "./server-update"
 import { createDemoShells } from "./shells"
 import { createShowcase } from "./showcase/simulation"
 import { checkoutPlan, storefrontArtifacts } from "./showcase/storefront"
@@ -147,6 +148,13 @@ export const demoBackend = (
   )
   let latest: Workspace | undefined
   const machines = createDemoMachines()
+  // This computer's door opens while its listener is on, as a desktop app's runner's does.
+  const machineLinks = createDemoMachineLinks((url) =>
+    machines.setDoors({
+      ...machines.browsers!.doors.getSnapshot(),
+      [machines.here]: url === null ? { reason: "desktop" } : { url },
+    }),
+  )
   const backend: Backend = {
     seed,
     // Every backend built here is the demo's, which shows features still being designed.
@@ -213,13 +221,11 @@ export const demoBackend = (
     // New terminals' shell, as a runner on Linux or macOS offers it.
     terminalShell: createDemoShells(),
     machines,
-    // This computer's door opens while its listener is on, as a desktop app's runner's does.
-    machineLinks: createDemoMachineLinks((url) =>
-      machines.setDoors({
-        ...machines.browsers!.doors.getSnapshot(),
-        [machines.here]: url === null ? { reason: "desktop" } : { url },
-      }),
-    ),
+    machineLinks,
+    serverUpdates: createDemoServerUpdates({
+      getSnapshot: machineLinks.list.getSnapshot,
+      set: machineLinks.set,
+    }),
     agents: {
       state: agents,
       set: (agent, connected) =>
@@ -243,6 +249,12 @@ export const demoTerminalsLife = (
 ): { readonly start: () => void; readonly stop: () => void } | undefined => {
   const terminals = terminalsOf.get(backend.mountTerminal)
   return terminals && { start: terminals.start, stop: terminals.stop }
+}
+
+// Closes the screens of the terminals of a backend `demoBackend` made, however wrapped, which
+// outlive the mounts that showed them; for a page that is going. Nothing for any other backend.
+export const closeDemoScreens = (backend: Backend): void => {
+  terminalsOf.get(backend.mountTerminal)?.close()
 }
 
 // A window's name handed back: the name of what it shows, as a runner gives it. Nothing

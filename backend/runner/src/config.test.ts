@@ -95,9 +95,37 @@ describe("server configuration", () => {
     expect(readConfig({})).not.toHaveProperty("relay")
   })
 
+  it("names the command it is run by from NOVADECK_SERVER_COMMAND's file, for its page", () => {
+    expect(
+      readConfig({ NOVADECK_SERVER_COMMAND: " /srv/novadeck/current/bin/novadeck-server " })
+        .command,
+    ).toBe("novadeck-server")
+    expect(readConfig({ NOVADECK_SERVER_COMMAND: " " })).not.toHaveProperty("command")
+    expect(readConfig({})).not.toHaveProperty("command")
+  })
+
   it("takes the build's version from NOVADECK_VERSION, for its runner.json", () => {
     expect(readConfig({ NOVADECK_VERSION: " 1.2.3 " }).version).toBe("1.2.3")
     expect(readConfig({})).not.toHaveProperty("version")
+  })
+
+  it("takes a server install from what its command tells, with its version", () => {
+    const told = {
+      NOVADECK_VERSION: "1.2.3",
+      NOVADECK_SERVER_HOME: " /home/me/.local/share/novadeck-server ",
+      NOVADECK_SERVER_COMMAND: "/home/me/.local/share/novadeck-server/current/bin/novadeck-server",
+    }
+
+    expect(readConfig({ ...told, NOVADECK_SERVER_SERVICE: "1" }).server).toEqual({
+      home: resolve("/home/me/.local/share/novadeck-server"),
+      command: resolve("/home/me/.local/share/novadeck-server/current/bin/novadeck-server"),
+      service: true,
+      version: "1.2.3",
+    })
+    expect(readConfig({ ...told, NOVADECK_SERVER_SERVICE: "" }).server?.service).toBe(false)
+    // A dev run or a desktop app: none.
+    expect(readConfig({ ...told, NOVADECK_VERSION: "" })).not.toHaveProperty("server")
+    expect(readConfig({ NOVADECK_VERSION: "1.2.3" })).not.toHaveProperty("server")
   })
 
   it("takes the tour's seed and library from NOVADECK_TOUR, or leaves them to the repository", () => {
@@ -113,6 +141,17 @@ describe("server configuration", () => {
     expect(readConfig({ NOVADECK_RUNNER_NAME: " vps " }).name).toBe("vps")
     expect(readConfig({ NOVADECK_RUNNER_NAME: " " })).not.toHaveProperty("name")
     expect(readConfig({})).not.toHaveProperty("name")
+  })
+
+  it("takes the tunnel's default relay and a channel library's copy, where set", () => {
+    const config = readConfig({
+      NOVADECK_TUNNEL_URL: " http://127.0.0.1:8788 ",
+      NOVADECK_LINK_CLIENT: "client/dist",
+    })
+    expect(config.tunnelUrl).toBe("http://127.0.0.1:8788")
+    expect(config.linkClient).toBe(resolve("client/dist"))
+    expect(readConfig({ NOVADECK_TUNNEL_URL: "" })).not.toHaveProperty("tunnelUrl")
+    expect(readConfig({})).not.toHaveProperty("linkClient")
   })
 
   it("takes where other runners reach this one from NOVADECK_PUBLIC_URL, a URL or nothing", () => {

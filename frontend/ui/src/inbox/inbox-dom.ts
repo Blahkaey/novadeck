@@ -32,7 +32,7 @@ export const focusSheet = (page: Document): boolean => {
 // does nothing, so a key pressed twice on a row answers nothing; Tab goes on to the controls.
 export const focusSheetSoon = (page: Document, frames = 12): void => {
   ;(page.defaultView ?? window).requestAnimationFrame(() => {
-    const title = page.querySelector<HTMLElement>(".inbox-sheet-title")
+    const title = page.querySelector<HTMLElement>(".inbox-row-fold, .inbox-sheet-title")
     if (title) title.focus()
     else if (frames > 0) focusSheetSoon(page, frames - 1)
   })
@@ -46,6 +46,17 @@ export const focusPanelClose = (page: Document): void => {
     page.querySelector<HTMLElement>("#inbox-panel :is(.sidebar-close, .sidebar-return)") ??
     page.getElementById("inbox-panel-title")
   )?.focus()
+}
+
+// The id of a phone's open row's page, which its lines control.
+export const foldId = (id: string): string => `inbox-fold-${id}`
+
+// Focus for a row once it is drawn: on a phone a row may show only after the change that
+// sends the keyboard to it.
+export const focusRowSoon = (id: string, page: Document): void => {
+  ;(page.defaultView ?? window).requestAnimationFrame(() =>
+    rowOf(id, page)?.querySelector<HTMLElement>(".inbox-row-select")?.focus(),
+  )
 }
 
 // The select button of the row after a row's; none where it is the last.

@@ -20,6 +20,7 @@ import type { Machines } from "./machines"
 import type { Messages } from "./messages"
 import type { Notes } from "./notes"
 import type { ProjectSeed, WorkspaceSeed } from "./seed"
+import type { ServerUpdates } from "./server-update"
 import type { TerminalShell, TerminalShells } from "./shells"
 import type { NoticeSound } from "./sounds"
 import type { WorkspaceAction } from "./state"
@@ -476,6 +477,10 @@ export type BackendFields = {
   // Experimental switch is on (machine-links.ts). Absent where the backend links none, as a
   // runner before revision 35.
   readonly machineLinks?: MachineLinks
+  // Optional. Updating a Novadeck server from the app (server-update.ts): this app's own runner
+  // where it's a server, and the linked machines that are. Absent where the backend can't, as a
+  // runner before revision 49.
+  readonly serverUpdates?: ServerUpdates
   // Optional. The forges whose pull requests the Worktrees panel shows on works, every one on
   // (a runner from before them reports each as it was switched). Absent where the backend has none.
   readonly forges?: Forges
@@ -757,6 +762,9 @@ export type BackendFields = {
   // the person to read them or attach them to a bug report. Absent in a browser and in a
   // desktop app that keeps none.
   readonly openLogs?: () => void
+  // Optional. The phone this page runs on, over the tunnel (architecture/tunnel-design.md, §6):
+  // Preferences' "This phone". Absent elsewhere.
+  readonly thisPhone?: ThisPhone
   // Optional. Whether the desktop app runs in Electron's security sandbox, asked once at
   // startup since the answer holds for the whole run. Absent in a browser and in a desktop app
   // that does not say.
@@ -798,6 +806,17 @@ export type BackendFields = {
   // previews have, never the runner. Features still being designed show only here: today the
   // sidebar's Files panel and feedback.
   readonly demo?: true
+}
+
+/** A phone's page over the tunnel, as Preferences shows it. */
+export type ThisPhone = {
+  // What the phone calls itself, as it paired ("Safari on iPhone").
+  readonly name: string
+  // The computer it reaches, by the name that computer gives, where it said one.
+  readonly computer: string | undefined
+  // Signs the phone out: the computer is told where it can be, and the phone's key goes either way,
+  // after which the page shows its pairing screen. Rejects only where the key couldn't go.
+  readonly signOut: () => Promise<void>
 }
 
 export type Backend = BackendFields & TerminalPort

@@ -1,4 +1,10 @@
 import type { Page, PageState, SignInClosed } from "@novadeck/core/page"
+import { serverUpdateGoneMs } from "@novadeck/core/server-update"
+import {
+  forgetServerUpdatePresses,
+  ownServerUpdateKey,
+  setServerUpdatePress,
+} from "@novadeck/core/server-update-press"
 import { createStore } from "@novadeck/core/store"
 import { render, type Rendered } from "@novadeck/test-kit/render"
 import { act, createElement } from "react"
@@ -12,24 +18,38 @@ import { PageGate } from "./PageGate"
 const mounted: Rendered[] = []
 afterEach(() => mounted.splice(0).forEach((page) => page.unmount()))
 
-const fakePage = (initial: PageState, why: SignInClosed = "full", tunnel = false) => {
+const fakePage = (
+  initial: PageState,
+  why: SignInClosed = "full",
+  tunnel = false,
+  command: string | null = "novadeck-server",
+) => {
+  const unchecked = createStore(false)
   const state = createStore<PageState>(initial)
   const closed = createStore<SignInClosed | null>(initial === "sign-in-closed" ? why : null)
   const session = createStore(0)
   const page: Page = {
     state,
     closed,
+    command: createStore(command),
     signIn: vi.fn<(code: string) => void>(),
     signInAgain: vi.fn<() => void>(),
     retry: vi.fn<() => void>(),
     signOut: vi.fn<() => Promise<void>>(async () => {}),
-    ...(tunnel && { tunnel: { pair: vi.fn<() => void>() } }),
+    ...(tunnel && {
+      tunnel: { pair: vi.fn<() => void>(), unheard: createStore(false), unchecked },
+    }),
   }
-  return { page, state, session }
+  return { page, state, session, unchecked }
 }
 
-const show = (initial: PageState, why?: SignInClosed, tunnel?: boolean) => {
-  const fake = fakePage(initial, why, tunnel)
+const show = (
+  initial: PageState,
+  why?: SignInClosed,
+  tunnel?: boolean,
+  command?: string | null,
+) => {
+  const fake = fakePage(initial, why, tunnel, command)
   const app = vi.fn<() => React.ReactElement>(() => createElement("p", null, "The app"))
   mounted.push(render(createElement(PageGate, { page: fake.page, session: fake.session, app })))
   return { ...fake, app }
@@ -61,7 +81,8 @@ describe("the page's gate", () => {
       const { page } = show("needs-sign-in")
       expect(text()).not.toContain("The app")
       expect(text()).toContain("Preferences > Machines > Sign in a browser")
-      expect(text()).toContain("novadeck-runner sign-in")
+      expect(text()).toContain("Or on the server itself")
+      expect(text()).toContain("Run novadeck-server sign-in.")
       type(field()!, "k7qm2d9x")
       expect(field()!.value).toBe("K7QM-2D9X")
       expect(button("Sign in")!.disabled).toBe(true)
@@ -115,8 +136,26 @@ describe("the page's gate", () => {
   it("offers to try again where the runner can't be reached", () => {
     const { page } = show("unreachable")
     expect(text()).toContain("Can't reach")
+    // A server's page signs out from the app's Machines page, not here.
+    expect(button("Sign out this phone")).toBeUndefined()
     act(() => button("Try now")!.click())
     expect(page.retry).toHaveBeenCalled()
+  })
+
+  it("says a server is away for the update this tab started, then when it's been too long", () => {
+    vi.useFakeTimers()
+    try {
+      setServerUpdatePress(ownServerUpdateKey, { from: "1.21.2", at: Date.now(), lastAt: null })
+      show("unreachable")
+      expect(text()).toContain("It's restarting for its update. Novadeck reconnects on its own.")
+      act(() => vi.advanceTimersByTime(serverUpdateGoneMs + 5_000))
+      expect(text()).toContain(
+        "This server hasn't answered since its update restarted it. Check its service there: journalctl --user -u novadeck-server.",
+      )
+    } finally {
+      forgetServerUpdatePresses()
+      vi.useRealTimers()
+    }
   })
 
   it("says why a runner takes no sign-in now, and tries the code again when asked", () => {
@@ -138,7 +177,21 @@ describe("the page's gate", () => {
   it("says where to turn Machines on where it's off there", () => {
     show("sign-in-closed", "off")
     expect(text()).toContain("Machines is off on this server")
-    expect(text()).toContain("Preferences > Experimental")
+    expect(text()).toContain(
+      "Turn it on in Preferences > Experimental where you use Novadeck, or run novadeck-server sign-in on the server. Then try again.",
+    )
+  })
+
+  it("names no command where its runner says none, as a desktop app's or a bare runner's", () => {
+    show("needs-sign-in", undefined, false, null)
+    expect(text()).toContain("Preferences > Machines > Sign in a browser")
+    expect(text()).not.toContain("Or on the server itself")
+    expect(text()).not.toContain("sign-in.")
+    mounted.splice(0).forEach((page) => page.unmount())
+    show("sign-in-closed", "off", false, null)
+    expect(text()).toContain(
+      "Turn it on in Preferences > Experimental where you use Novadeck. Then try again.",
+    )
   })
 
   context("a phone's page over the tunnel", () => {
@@ -147,7 +200,7 @@ describe("the page's gate", () => {
       expect(text()).toContain("Pair this phone")
       // A browser's ways to a code are a server's: none of them pairs a phone.
       expect(text()).not.toContain("Sign in a browser")
-      expect(text()).not.toContain("novadeck-runner sign-in")
+      expect(text()).not.toContain("novadeck-server sign-in")
       type(field()!, "k7qm2d9xpr4thv8n")
       act(() => button("Pair")!.click())
       expect(page.signIn).toHaveBeenCalledWith("K7QM-2D9X-PR4T-HV8N")
@@ -161,12 +214,53 @@ describe("the page's gate", () => {
       expect(text()).toContain("If it's asleep, wake it.")
     })
 
+    it("says the connection didn't check out, not to wake the computer, and offers a new QR code", () => {
+      const { page, unchecked } = show("unreachable", undefined, true)
+      act(() => unchecked.update(() => true))
+      expect(text()).toContain("Couldn't check the connection to your computer")
+      expect(text()).toContain("Nothing was opened. Novadeck keeps trying.")
+      expect(text()).not.toContain("Can't reach")
+      expect(text()).not.toContain("wake it")
+      act(() => button("Scan a new QR code")!.click())
+      expect(page.tunnel!.pair).toHaveBeenCalledOnce()
+      expect(button("Try now")).toBeDefined()
+    })
+
+    it("lets a phone whose computer is gone sign itself out from Can't reach", async () => {
+      const { page } = show("unreachable", undefined, true)
+      let fail: (error: Error) => void = () => {}
+      vi.mocked(page.signOut).mockImplementationOnce(
+        () => new Promise((_, reject) => (fail = reject)),
+      )
+      expect(text()).toContain("Computer gone for good?")
+      expect(text()).toContain("Your computer lists it until you sign it out there.")
+      act(() => button("Sign out this phone")!.click())
+      expect(page.signOut).toHaveBeenCalledOnce()
+      expect(button("Signing out…")?.disabled).toBe(true)
+      expect(button("Try now")?.disabled).toBe(true)
+      await act(async () => fail(new Error("Storage is blocked.")))
+      expect(text()).toContain("Couldn't sign out this phone. Storage is blocked. Try again.")
+      expect(button("Sign out this phone")?.disabled).toBe(false)
+    })
+
     it("says the relay needs an update, and loads the page again from Reload", () => {
       const { page } = show("relay-outdated", undefined, true)
       expect(text()).toContain("This relay needs an update")
       expect(field()).toBeNull()
       act(() => button("Reload")!.click())
       expect(page.retry).toHaveBeenCalledOnce()
+    })
+
+    it("says the computer still lists a phone that signed out while it couldn't be told", () => {
+      const { page } = show("needs-sign-in", undefined, true)
+      expect(text()).not.toContain("still lists this phone")
+      act(() =>
+        (page.tunnel!.unheard as ReturnType<typeof createStore<boolean>>).update(() => true),
+      )
+      expect(text()).toContain("Pair this phone")
+      expect(text()).toContain(
+        "Your computer didn't hear you sign out. It lists this phone until you sign it out there.",
+      )
     })
 
     it("says the computer needs an update, and loads the page again from Reload", () => {

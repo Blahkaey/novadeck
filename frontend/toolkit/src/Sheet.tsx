@@ -18,8 +18,9 @@ export type SheetProps = {
   // what the anchor is part of is drawn (a panel in a window of its own). A click outside it is
   // one in that document.
   readonly page: Document
-  // Where its anchor is now, read each time the sheet places itself.
-  readonly anchor: () => HTMLElement | null
+  // Where its anchor is now, read each time the sheet places itself: an element, or a box of the
+  // viewport's, in CSS pixels, as a row's width at the height of a mark in it.
+  readonly anchor: () => HTMLElement | SheetBounds | null
   // What it stays within: the area it slides along to fit, an element's box or a box of the
   // viewport's, in CSS pixels; null for none of its own, where it stays within its page's body.
   readonly boundary: () => HTMLElement | SheetBounds | null
@@ -94,7 +95,7 @@ export const Sheet = ({
 // The anchor's box moved up or down only as far as it takes to stand within the boundary, as
 // the boundary's top or bottom edge; a box within it is as it is. The boundary may be an element
 // of another window's document, so it is told apart by what it has, not by its class.
-const within = (rect: DOMRect, boundary: HTMLElement | SheetBounds): SheetBounds => {
+const within = (rect: SheetBounds, boundary: HTMLElement | SheetBounds): SheetBounds => {
   const box = "getBoundingClientRect" in boundary ? boundary.getBoundingClientRect() : boundary
   const { x, width, height } = rect
   const top = box.y
@@ -128,7 +129,7 @@ const Placed = ({
   readonly placeKey: string | undefined
   readonly className: string | undefined
 }): React.JSX.Element => {
-  const last = useRef<DOMRect | null>(null)
+  const last = useRef<SheetBounds | null>(null)
   const positioning = useMemo(
     () => ({
       placement: "right-start" as const,
@@ -145,7 +146,9 @@ const Placed = ({
       // past the boundary's edge stands at that edge, so the sheet stays whole within it
       // rather than following its row off the page.
       getAnchorRect: () => {
-        const rect = reads.current.anchor()?.getBoundingClientRect()
+        const anchor = reads.current.anchor()
+        const rect =
+          anchor && ("getBoundingClientRect" in anchor ? anchor.getBoundingClientRect() : anchor)
         if (rect) last.current = rect
         return last.current && within(last.current, reads.current.boundary())
       },

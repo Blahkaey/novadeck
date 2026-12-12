@@ -1,9 +1,8 @@
 import { createStore, type MutableStore } from "@novadeck/core/store"
 import { createContext } from "react"
 
-// The Terminals list's element, as the Terminals panel mounts it: the list is a new element in
-// each session, and what draws over it (TeamWire.tsx) follows the one there is. The workspace
-// provides one.
+// The Terminals panel's list can mount in a sidebar, at home on a phone, or in a panel
+// window of its own. The workspace provides its current element to TeamWire and the Inbox.
 export type TabListStore = MutableStore<HTMLElement | null>
 
 export const createTabListStore = (): TabListStore => createStore<HTMLElement | null>(null)

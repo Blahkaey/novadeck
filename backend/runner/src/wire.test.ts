@@ -14,6 +14,7 @@ import {
   type contract,
   type ItemContent,
   type TerminalEvent,
+  type TunnelStatus,
   type WireClient,
 } from "@novadeck/protocol"
 import { command, ptyTrace } from "@novadeck/terminal/testing"
@@ -1991,19 +1992,51 @@ describe("voice input API", () => {
 })
 
 describe("tunnel API", () => {
-  it("answers every call with CONFLICT on a runner that has no tunnel", async ({ resources }) => {
+  it("is off until its owner turns it on, and makes no pairing link while off", async ({
+    resources,
+  }) => {
     const app = await fixture(resources)
     const { client } = await app.connect()
 
-    await Promise.all(
-      [
-        client.tunnel.get(),
-        client.tunnel.set({ enabled: true }),
-        client.tunnel.invite(),
-        client.tunnel.forget(),
-        client.tunnel.status(),
-      ].map((call) => expect(call).rejects.toMatchObject({ code: "CONFLICT" })),
-    )
+    expect(await client.tunnel.get()).toEqual({ relay: null, enabled: false, secret: false })
+    expect(await client.tunnel.status()).toMatchObject({
+      enabled: false,
+      slot: null,
+      origin: null,
+      connected: false,
+      phones: 0,
+    })
+    await expect(client.tunnel.invite()).rejects.toMatchObject({ code: "CONFLICT" })
+    // Never turned on: nothing to forget.
+    expect(await client.tunnel.forget()).toEqual({ phones: 0 })
+    // A relay address that isn't one is refused before anything is kept.
+    await expect(client.tunnel.set({ relay: "ftp://relay.example.com" })).rejects.toMatchObject({
+      code: "CONFLICT",
+    })
+    expect(await client.tunnel.get()).toEqual({ relay: null, enabled: false, secret: false })
+  })
+
+  it("tells its owner how it stands, then each change (revision 47)", async ({ resources }) => {
+    const app = await fixture(resources)
+    const { client } = await app.connect()
+    const changes = await client.tunnel.watch()
+    // The statuses told until one is as `wanted` says (the library's load may be told between).
+    const told = async (wanted: (status: TunnelStatus) => boolean): Promise<TunnelStatus> => {
+      for (;;) {
+        // eslint-disable-next-line no-await-in-loop -- Each status in turn.
+        const { value, done } = await changes.next()
+        if (done === true) throw new Error("The watch ended.")
+        if (wanted(value)) return value
+      }
+    }
+    expect(await told(() => true)).toMatchObject({ enabled: false, connected: false })
+    // On, at a relay nothing answers at: told as on, and not connected.
+    await client.tunnel.set({ relay: "http://127.0.0.1:9", enabled: true })
+    expect(await told((status) => status.enabled)).toMatchObject({
+      relay: "http://127.0.0.1:9",
+      connected: false,
+    })
+    await client.tunnel.set({ enabled: false })
   })
 })
 

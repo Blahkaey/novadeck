@@ -6,7 +6,8 @@
    the person searches, `.preferences-result`s stand in for the pages.
    `.preferences-main`: the open page beside it, behind the divider: `.preferences-heading`, the
    page's title (a `.modal-header`), over `.preferences-panels`, the settings ground the
-   sections sit on; each `.preferences-panel` (a page) shows its focus inside its edge.
+   sections sit on; each `.preferences-panel` (a page) shows its focus inside its edge. On a
+   phone every page stands in one scroll, each a `.preferences-page` under a hairline.
    `.settings-badge`: the Experimental mark beside a setting's name (the badge recipe).
    A section's title is a `.section-label` (the label recipe).
    `.settings-description`: the muted text under a title or beside a setting.
@@ -166,6 +167,11 @@
   user-select: all;
 }
 
+/* A link to read whole: broken anywhere rather than scrolled. */
+.settings-command[data-wrap] {
+  overflow-wrap: anywhere;
+}
+
 .card.settings-card {
   --_shadow: var(--settings-card-shadow, var(--card-shadow, var(--shadow-control)));
   list-style: none;
@@ -303,6 +309,17 @@
   text-decoration: underline;
 }
 
+/* `.addon-spin`: an addon's progress wheel while it works, as a server updating: one turn a
+   second. Reduced motion holds it still (accessibility.css). */
+.addon-spin {
+  animation: addon-spin 1s linear infinite;
+}
+@keyframes addon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .settings-row-tile {
   border-radius: var(--radius-control);
 }
@@ -433,4 +450,55 @@
     margin-left: 0;
     padding-left: 0;
   }
+}
+/* Taking the whole screen, on a phone or under 640px, Preferences draws no card around it. */
+@media (width < 640px) {
+  .modal.preferences-dialog {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+:where([data-layout="phone"]) .modal.preferences-dialog {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* In the one scroll, a hairline parts each page from the one before it. */
+.preferences-page + .preferences-page {
+  border-top: var(--border-width) solid var(--separator-bg, var(--color-line));
+}
+/* Preferences > Machines > From anywhere: a pairing code as a QR, dark on white in every theme so
+   a phone's camera reads it, beside the promise; a spent code keeps its place with words. */
+.tunnel-pairing {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+}
+.tunnel-qr {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  box-sizing: border-box;
+  width: 176px;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background-color: var(--qr-code-bg);
+}
+.tunnel-qr[data-spent] {
+  padding: 16px;
+  background-color: var(--color-soft);
+  text-align: center;
+}
+.tunnel-qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.tunnel-qr rect {
+  fill: var(--qr-code-bg);
+}
+.tunnel-qr path {
+  fill: var(--qr-code-ink);
 }

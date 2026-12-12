@@ -1,9 +1,10 @@
 import { MURMUR_NAME } from "@novadeck/core/addons/murmur"
 import type { ForgeName } from "@novadeck/core/forges"
 import type { AgentName } from "@novadeck/core/harnesses"
-import type { MachineLinks, MachineListener } from "@novadeck/core/machine-links"
+import type { MachineLinks, MachineListener, MachineTunnel } from "@novadeck/core/machine-links"
 import type { Machines } from "@novadeck/core/machines"
-import type { AgentMode } from "@novadeck/core/port"
+import type { AgentMode, ThisPhone as ThisPhoneValue } from "@novadeck/core/port"
+import type { ServerUpdates } from "@novadeck/core/server-update"
 import {
   shellChoices,
   shellDescription,
@@ -39,6 +40,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  PanelLeft,
   PawPrint,
   Scaling,
   ScrollText,
@@ -55,6 +57,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -79,6 +82,7 @@ import { LinkedMachines, MachineLinking, ReloadToFollow } from "./MachinesPage"
 import { murmurDescription } from "./murmur-addon"
 import { MurmurAddon, type MurmurAddonValue } from "./MurmurAddon"
 import { matchRows, rowsOf, type PreferenceRow } from "./preferences-search"
+import { ThisServer } from "./ServerUpdate"
 import {
   fallbackTab,
   preferencesTabs,
@@ -94,6 +98,8 @@ import { TerminalSample } from "./SettingsSamples"
 import { SizeStepper } from "./SizeStepper"
 import { useThemeMonoFamily } from "./theme-font"
 import { ThisComputer, useListener } from "./ThisComputer"
+import { ThisPhone } from "./ThisPhone"
+import { Tunnel, useTunnel } from "./Tunnel"
 import { UninstallApp, type UninstallValue } from "./UninstallApp"
 import { useInstalledFonts } from "./useInstalledFonts"
 import { VoiceInput, type VoiceAddon } from "./VoiceInput"
@@ -144,6 +150,70 @@ const panelClasses =
 // A page's name in the menu, by its id.
 const pageLabel = (id: string): string | undefined =>
   preferencesTabs.find((page) => page.id === id)?.label
+
+// Every page in one scroll (`flowing`, on a phone or under 640px): each under its own title,
+// one after another, the menu marking the one scrolled to.
+const flowingPageClasses =
+  "preferences-panel flex min-w-0 flex-col gap-7 px-8 pt-6 pb-8 max-[640px]:px-4 max-[640px]:pt-5"
+
+// One page: a tab's panel, or, flowing, a section in the one scroll, titled, with what the
+// page's heading says of it (`intro`) under its title. A page Preferences hides isn't there.
+const Page = ({
+  id,
+  flowing,
+  hidden = false,
+  intro,
+  children,
+}: {
+  readonly id: PreferencesTab
+  readonly flowing: boolean
+  readonly hidden?: boolean
+  readonly intro?: ReactNode
+  readonly children: ReactNode
+}): React.JSX.Element | null => {
+  if (!flowing)
+    return (
+      <TabPanel value={id} className={panelClasses}>
+        {children}
+      </TabPanel>
+    )
+  if (hidden) return null
+  return (
+    <section
+      id={`preferences-section-${id}`}
+      className={`preferences-page ${flowingPageClasses}`}
+      data-page={id}
+      aria-labelledby={`preferences-page-${id}`}
+      tabIndex={-1}
+    >
+      <div>
+        <h2 id={`preferences-page-${id}`} className="section-label m-0 text-control font-medium">
+          {pageLabel(id)}
+        </h2>
+        {intro}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+// What the Experimental page says of itself, under its title.
+const experimentalIntro = "Features still being built, each with the page where you'll find it."
+
+// How far below the top of the scroll a page starts to count as the one being read, in pixels.
+const readingLine = 48
+// The page being read in the one scroll: the last whose top has passed the reading line, or
+// the last page once the scroll can go no further, which may be too short to reach the line.
+const pageInView = (scroller: HTMLElement): PreferencesTab | undefined => {
+  const pages = [...scroller.querySelectorAll<HTMLElement>("[data-page]")]
+  if (pages.length === 0) return undefined
+  const bottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2
+  const top = scroller.getBoundingClientRect().top + readingLine
+  const read = bottom
+    ? pages.at(-1)
+    : (pages.findLast((page) => page.getBoundingClientRect().top <= top) ?? pages[0])
+  return read?.dataset.page as PreferencesTab | undefined
+}
 
 // A setting search found: its row, on its page.
 type Found = PreferenceRow<{ readonly page: string; readonly row: HTMLElement }>
@@ -402,10 +472,61 @@ const ThisComputerSection = ({
   )
 }
 
+// Preferences > Machines' first section on a server's own page: Novadeck on the server, and its
+// update. Absent where the app's own runner is no server.
+const ThisServerSection = ({
+  updates,
+}: {
+  readonly updates: ServerUpdates
+}): React.JSX.Element | null => {
+  const here = useSyncExternalStore(updates.here.subscribe, updates.here.getSnapshot)
+  if (!here) return null
+  return (
+    <Section title="This server">
+      <ThisServer updates={updates} />
+    </Section>
+  )
+}
+
+// A store that never changes, for a backend with no tunnel, so the hooks keep their order.
+const noStore = { subscribe: () => () => {}, getSnapshot: () => null }
+
+// Preferences > Machines' tunnel: a phone reaching this computer from anywhere through a relay.
+// Absent until read, and wherever the runner has no tunnel or this app isn't its owner. The note
+// on the host shows where the app sets this computer's listener: a desktop app's own runner.
+const FromAnywhereSection = ({
+  tunnel,
+  listener,
+}: {
+  readonly tunnel: MachineTunnel
+  readonly listener: MachineListener | undefined
+}): React.JSX.Element | null => {
+  const view = useTunnel(tunnel)
+  const listening = useListener(listener)
+  if (view === null || view === "none") return null
+  return (
+    <Section title="From anywhere">
+      <Tunnel tunnel={tunnel} view={view} host={listening?.settable === true} />
+    </Section>
+  )
+}
+
 // Preferences > Machines' browsers: the browser it is open in, where it is one, then signing in a
 // browser and every browser signed in.
-const BrowserSections = ({ machines }: { readonly machines: Machines }): React.JSX.Element => {
+const BrowserSections = ({
+  machines,
+  tunnel,
+}: {
+  readonly machines: Machines
+  readonly tunnel: MachineTunnel | undefined
+}): React.JSX.Element => {
   const own = useThisBrowser(machines)
+  // The tunnel's phones are among the browsers, by the origin they signed in from.
+  const tunnelView = useSyncExternalStore(
+    tunnel?.view.subscribe ?? noStore.subscribe,
+    tunnel?.view.getSnapshot ?? noStore.getSnapshot,
+  )
+  const phoneOrigin = typeof tunnelView === "object" ? (tunnelView?.origin ?? null) : null
   return (
     <>
       {own && (
@@ -417,7 +538,7 @@ const BrowserSections = ({ machines }: { readonly machines: Machines }): React.J
         title="Browsers"
         description="Use your Novadeck from a browser on any computer. It comes in through this computer or one of your servers, and shows every machine linked to it."
       >
-        <BrowsersList machines={machines} />
+        <BrowsersList machines={machines} phoneOrigin={phoneOrigin} />
       </Section>
     </>
   )
@@ -550,6 +671,7 @@ export const Preferences = ({
   onExitComplete,
   tab,
   onTabChange,
+  phone = false,
   focusAgent = null,
   onFocusedAgent,
   focusFilesExclude = false,
@@ -581,14 +703,19 @@ export const Preferences = ({
   hearSound,
   chat = false,
   machineLinks,
+  serverUpdates,
   machines,
+  thisPhone,
   reload = reloadWindow,
 }: {
   open: boolean
   // The page to show; null for none named, which opens Agents where the backend has it, else
   // Appearance.
   tab: PreferencesTab | null
-  onTabChange: (tab: PreferencesTab) => void
+  // A page chosen, or, `replace`, scrolled to, which takes the address's place in history.
+  onTabChange: (tab: PreferencesTab, replace?: boolean) => void
+  // The phone's layout, where every page stands in one scroll, as in a window under 640px.
+  phone?: boolean
   // An agent whose switch to bring into view and focus once the dialog is open, where the
   // person came from a row that needs it connected; `onFocusedAgent` says it was done.
   focusAgent?: AgentName | null
@@ -727,10 +854,15 @@ export const Preferences = ({
   // The runners the backend's runner is linked to, which the Machines page manages while its
   // Experimental switch is on; absent where the backend links none.
   machineLinks?: MachineLinks
+  // Updating Novadeck servers: this app's own runner where it's one, and the linked ones; absent
+  // where the backend can't.
+  serverUpdates?: ServerUpdates
   // The machines this app follows, by how it reaches each; absent where it follows none.
   machines?: Machines
   // Starts this window again, as Machines turned on after it opened asks (the page's reload).
   reload?: () => void
+  // The phone this page runs on, over the tunnel: About's "This phone", its own way out.
+  thisPhone?: ThisPhoneValue
 }): React.JSX.Element => {
   const dialog = useRef<HTMLDivElement>(null)
   const hasAgents = agents !== undefined
@@ -761,18 +893,43 @@ export const Preferences = ({
     )
   }, [open, focusFilesExclude])
   const panels = useRef<HTMLDivElement>(null)
+  // The pages' scroll, held as state too: the dialog mounts it a moment after it opens.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
+  const panelsRef = useCallback((element: HTMLDivElement | null) => {
+    panels.current = element
+    setScroller(element)
+  }, [])
   const narrow = useNarrow()
+  const flowing = narrow || phone
+  // The page a chosen tab, a search or a link scrolls to, held as the menu's mark until the person
+  // scrolls themselves: the pages the scroll passes don't take the mark on the way, and a row
+  // brought to the screen's middle, below its page's top, leaves the mark on its page.
+  const heading = useRef<PreferencesTab | null>(null)
+  const pageElement = (page: string): HTMLElement | null =>
+    panels.current?.querySelector<HTMLElement>(
+      flowing ? `[data-page="${page}"]` : `[role="tabpanel"][id$="content-${page}"]`,
+    ) ?? null
+  const holdPage = (page: PreferencesTab): void => {
+    heading.current = page
+  }
   const searchField = useRef<HTMLInputElement>(null)
   const [openSelect, setOpenSelect] = useState<string | null>(null)
   // What the person searches for, and the rows that match it, read from the pages as typed.
   const [query, setQuery] = useState("")
   const [found, setFound] = useState<readonly Found[]>([])
-  const changeTab = (next: string): void => {
+  // `scroll` false leaves the one scroll where it is, for a caller that brings a row into view.
+  const changeTab = (next: string, scroll = true): void => {
     const chosen = preferencesTabs.find(({ id }) => id === next)
     if (!chosen) return
-    onTabChange(chosen.id)
     setOpenSelect(null)
-    if (panels.current) panels.current.scrollTop = 0
+    if (!flowing) {
+      onTabChange(chosen.id)
+      if (panels.current) panels.current.scrollTop = 0
+      return
+    }
+    onTabChange(chosen.id, true)
+    holdPage(chosen.id)
+    if (scroll) pageElement(chosen.id)?.scrollIntoView?.({ block: "start", behavior: "smooth" })
   }
   const search = (text: string): void => {
     setQuery(text)
@@ -784,12 +941,12 @@ export const Preferences = ({
     // Focus waits in the field while the results go, so it never falls out of the dialog.
     searchField.current?.focus({ preventScroll: true })
     search("")
-    changeTab(target.page)
+    changeTab(target.page, false)
     requestAnimationFrame(() => {
       const { row } = target
       row.scrollIntoView?.({ block: "center" })
       // A row with no control, as a shortcut's, leaves focus on its page.
-      const control = rowControl(row) ?? row.closest<HTMLElement>('[role="tabpanel"]')
+      const control = rowControl(row) ?? row.closest<HTMLElement>('[role="tabpanel"], [data-page]')
       control?.focus({ preventScroll: true })
       tint(row)
     })
@@ -802,15 +959,14 @@ export const Preferences = ({
       ?.closest('[role="dialog"]')
       ?.querySelector<HTMLElement>(`[role="tab"][data-value="${page}"]`)
       ?.focus({ preventScroll: true })
-    changeTab(page)
+    changeTab(page, false)
     requestAnimationFrame(() => {
-      const panel = panels.current?.querySelector<HTMLElement>(
-        `[role="tabpanel"][id$="content-${page}"]`,
-      )
+      const panel = pageElement(page)
       const row = id
         ? document.getElementById(`${id}-label`)?.closest<HTMLElement>(".settings-row")
         : null
-      row?.scrollIntoView?.({ block: "center" })
+      if (row) row.scrollIntoView?.({ block: "center" })
+      else if (flowing) panel?.scrollIntoView?.({ block: "start" })
       const control = (row ? rowControl(row) : null) ?? panel
       control?.focus({ preventScroll: true })
       if (row) tint(row)
@@ -851,7 +1007,8 @@ export const Preferences = ({
   const hasAddons = voice !== undefined || murmur !== undefined
   // About is the app itself: its version, updates, logs and removal; a backend with none of
   // them has no page for it.
-  const hasAbout = version !== undefined || experimental !== undefined || !!logs || !!uninstall
+  const hasAbout =
+    version !== undefined || experimental !== undefined || !!logs || !!uninstall || !!thisPhone
   // The Experimental page, and every Experimental row on the other pages, are there only while
   // its switch is on.
   const hasExperimental = experimental?.on === true
@@ -886,7 +1043,53 @@ export const Preferences = ({
   // Where no page is named, Agents opens where there is one, else Appearance.
   const shown =
     tab === null ? (hasAgentsTab ? "agents" : fallbackTab) : hidden(tab) ? fallbackTab : tab
-  const { fonts: installed } = useInstalledFonts(open && shown === "terminal")
+  // Whether a page's controls are on screen to open: its tab's, or every page in the one scroll.
+  const onPage = (page: PreferencesTab): boolean => flowing || shown === page
+  // The menu marks the page being read as the one scroll moves, and the address follows it.
+  const markedRef = useRef(shown)
+  const tabChange = useRef(onTabChange)
+  useEffect(() => {
+    markedRef.current = shown
+    tabChange.current = onTabChange
+  })
+  useEffect(() => {
+    if (!open || !flowing || !scroller) return undefined
+    const settle = (): void => {
+      if (heading.current) return
+      const read = pageInView(scroller)
+      if (read && read !== markedRef.current) tabChange.current(read, true)
+    }
+    // The person's own scroll lets go of the page a tab or a link scrolled to: a finger, a wheel,
+    // the scrollbar or a key.
+    const letGo = (): void => {
+      heading.current = null
+    }
+    const own = ["touchstart", "wheel", "pointerdown", "keydown"] as const
+    scroller.addEventListener("scroll", settle, { passive: true })
+    for (const kind of own) scroller.addEventListener(kind, letGo, { passive: true })
+    return () => {
+      scroller.removeEventListener("scroll", settle)
+      for (const kind of own) scroller.removeEventListener(kind, letGo)
+    }
+  }, [open, flowing, scroller])
+  // Opened on a page, or turned into one scroll on it, the scroll starts at that page.
+  const startedOn = useRef<string | null>(null)
+  useEffect(() => {
+    if (!open || !flowing) {
+      startedOn.current = null
+      return undefined
+    }
+    if (startedOn.current !== null) return undefined
+    const frame = requestAnimationFrame(() => {
+      startedOn.current = markedRef.current
+      const page = pageElement(markedRef.current)
+      if (!page || page === panels.current?.querySelector("[data-page]")) return
+      holdPage(markedRef.current)
+      page.scrollIntoView?.({ block: "start" })
+    })
+    return () => cancelAnimationFrame(frame)
+  })
+  const { fonts: installed } = useInstalledFonts(open && onPage("terminal"))
   const themeFamily = useThemeMonoFamily()
   const terminalFonts = fontChoices(installed, value.fontFamily ?? "", themeFamily)
   // Terminals join ligatures only in the bundled font, which they draw where it is the default
@@ -981,6 +1184,15 @@ export const Preferences = ({
   const agentsGit =
     worktrees !== undefined || keepMain !== undefined || showForges || gitToggles.length > 0
   const pageTitle = pageLabel(shown) ?? ""
+  const closeButton = (
+    <button
+      className={`icon-button shrink-0 ${flowing ? "mr-2 size-11" : "-mt-1 -mr-2 size-8"}`}
+      aria-label="Close preferences"
+      onClick={onClose}
+    >
+      <X size={flowing ? 20 : 16} />
+    </button>
+  )
   return (
     <Dialog
       open={open}
@@ -1009,7 +1221,8 @@ export const Preferences = ({
       }}
       backdropClassName="overlay fixed inset-0 z-50"
       positionerClassName="fixed inset-0 z-50 flex items-center justify-center"
-      className="modal flex h-[min(800px,calc(100dvh-64px))] w-[min(1080px,calc(100vw-64px))] flex-col overflow-clip max-[640px]:h-[calc(100dvh-24px)] max-[640px]:w-[calc(100vw-24px)]"
+      // A card over the workspace; on a phone, and in a window under 640px, the whole screen.
+      className="modal preferences-dialog flex h-[min(800px,calc(100dvh-64px))] w-[min(1080px,calc(100vw-64px))] flex-col overflow-clip max-[640px]:h-dvh max-[640px]:w-screen in-data-[layout=phone]:h-dvh in-data-[layout=phone]:w-screen"
     >
       <Tabs
         value={shown}
@@ -1019,12 +1232,16 @@ export const Preferences = ({
       >
         <TabInView tab={shown} within={dialog} />
         <div className="preferences-nav flex min-h-0 flex-col gap-3 pt-5 max-[640px]:gap-2 max-[640px]:pt-4">
-          <h2
-            id="preferences-title"
-            className="modal-title m-0 px-5 text-title font-medium max-[640px]:px-4"
-          >
-            Preferences
-          </h2>
+          {/* Stacked, the close button stands by the dialog's title, at the screen's top. */}
+          <div className="flex items-center justify-between gap-4">
+            <h2
+              id="preferences-title"
+              className="modal-title m-0 px-5 text-title font-medium max-[640px]:px-4"
+            >
+              Preferences
+            </h2>
+            {flowing && closeButton}
+          </div>
           <label className="field preferences-search mx-3 flex min-h-8 items-center gap-2 px-2.5 text-control">
             <Search aria-hidden="true" size={14} className="settings-description shrink-0" />
             <input
@@ -1098,6 +1315,8 @@ export const Preferences = ({
                   <Tab
                     key={id}
                     value={id}
+                    // In the one scroll, each tab controls its page there.
+                    {...(flowing ? { controls: `preferences-section-${id}` } : {})}
                     className={`relative flex min-h-9 shrink-0 items-center px-2 text-left text-body ${id === "about" ? "mt-auto max-[640px]:mt-0" : ""}`}
                   >
                     {label}
@@ -1107,25 +1326,23 @@ export const Preferences = ({
           </div>
         </div>
         <div className="preferences-main flex min-h-0 min-w-0 flex-col max-[640px]:flex-1">
-          <div className="modal-header preferences-heading flex shrink-0 items-start justify-between gap-4 px-8 pt-5 pb-4 max-[640px]:px-4">
-            <div className="min-w-0">
-              <h2 className="m-0 text-title font-medium">{pageTitle}</h2>
-              {shown === "experimental" && (
-                <p className={sectionDescriptionClasses}>
-                  Features still being built, each with the page where you'll find it.
-                </p>
-              )}
+          {/* In the one scroll, each page carries its own title. */}
+          {!flowing && (
+            <div className="modal-header preferences-heading flex shrink-0 items-start justify-between gap-4 px-8 pt-5 pb-4">
+              <div className="min-w-0">
+                <h2 className="m-0 text-title font-medium">{pageTitle}</h2>
+                {shown === "experimental" && (
+                  <p className={sectionDescriptionClasses}>{experimentalIntro}</p>
+                )}
+              </div>
+              {closeButton}
             </div>
-            <button
-              className="icon-button -mt-1 -mr-2 size-8 shrink-0"
-              aria-label="Close preferences"
-              onClick={onClose}
-            >
-              <X size={16} />
-            </button>
-          </div>
-          <div ref={panels} className="preferences-panels grid min-h-0 flex-1 overflow-y-auto">
-            <TabPanel value="agents" className={panelClasses}>
+          )}
+          <div
+            ref={panelsRef}
+            className={`preferences-panels min-h-0 flex-1 overflow-y-auto ${flowing ? "flex flex-col" : "grid"}`}
+          >
+            <Page id="agents" flowing={flowing} hidden={hidden("agents")}>
               {agents && (
                 <Section
                   title={
@@ -1173,7 +1390,7 @@ export const Preferences = ({
                           value={idleChoice(hibernation.minutes)}
                           placeholder={`${hibernation.minutes} minutes`}
                           onValueChange={(choice) => hibernation.onChange(Number(choice))}
-                          open={open && shown === "agents" && openSelect === "idle-agents"}
+                          open={open && onPage("agents") && openSelect === "idle-agents"}
                           onOpenChange={(expanded) =>
                             setOpenSelect(expanded ? "idle-agents" : null)
                           }
@@ -1264,8 +1481,8 @@ export const Preferences = ({
                   )}
                 </Section>
               )}
-            </TabPanel>
-            <TabPanel value="appearance" className={panelClasses}>
+            </Page>
+            <Page id="appearance" flowing={flowing} hidden={hidden("appearance")}>
               <Section title="Theme">
                 <div className={settingsStackClasses}>
                   <Select
@@ -1283,7 +1500,7 @@ export const Preferences = ({
                       if (chosen)
                         onChange({ ...value, appearance: { ...appearance, theme: chosen.id } })
                     }}
-                    open={open && shown === "appearance" && openSelect === "theme"}
+                    open={open && onPage("appearance") && openSelect === "theme"}
                     onOpenChange={(expanded) => setOpenSelect(expanded ? "theme" : null)}
                     portalContainer={dialog}
                   />
@@ -1466,7 +1683,7 @@ export const Preferences = ({
                         const appScale = appScales.find((scale) => String(scale) === next)
                         if (appScale) onChange({ ...value, appScale })
                       }}
-                      open={open && shown === "appearance" && openSelect === "scale"}
+                      open={open && onPage("appearance") && openSelect === "scale"}
                       onOpenChange={(expanded) => setOpenSelect(expanded ? "scale" : null)}
                       portalContainer={dialog}
                     />
@@ -1481,8 +1698,8 @@ export const Preferences = ({
                   {renderFilesExclude(filesExcludeField)}
                 </Section>
               )}
-            </TabPanel>
-            <TabPanel value="terminal" className={panelClasses}>
+            </Page>
+            <Page id="terminal" flowing={flowing} hidden={hidden("terminal")}>
               <Section title="Text">
                 {/* What the cards under it change, as they change it. */}
                 <TerminalSample
@@ -1513,7 +1730,7 @@ export const Preferences = ({
                     onValueChange={(choice) =>
                       onChange({ ...value, fontFamily: choice === builtInFont ? "" : choice })
                     }
-                    open={open && shown === "terminal" && openSelect === "terminal-font"}
+                    open={open && onPage("terminal") && openSelect === "terminal-font"}
                     onOpenChange={(expanded) => setOpenSelect(expanded ? "terminal-font" : null)}
                     portalContainer={dialog}
                   />
@@ -1555,7 +1772,7 @@ export const Preferences = ({
                           const picked = shellItems.find((item) => item.value === choice)
                           if (picked) terminalShell.onChange(picked.value)
                         }}
-                        open={open && shown === "terminal" && openSelect === "terminal-shell"}
+                        open={open && onPage("terminal") && openSelect === "terminal-shell"}
                         onOpenChange={(expanded) =>
                           setOpenSelect(expanded ? "terminal-shell" : null)
                         }
@@ -1632,8 +1849,8 @@ export const Preferences = ({
                   </fieldset>
                 </div>
               </Section>
-            </TabPanel>
-            <TabPanel value="notifications" className={panelClasses}>
+            </Page>
+            <Page id="notifications" flowing={flowing} hidden={hidden("notifications")}>
               <Section title="Notify me">
                 <div className={settingsStackClasses}>
                   <div className={`preference-row ${settingRowClasses}`}>
@@ -1643,8 +1860,8 @@ export const Preferences = ({
                       label="When an agent needs you"
                       description={
                         notices
-                          ? "A question, an approval, or trouble that stopped it. You get a toast while you're in Novadeck, or a desktop notification while Novadeck is in the background. Either one opens the Inbox."
-                          : "A question, an approval, or trouble that stopped it. You get a toast in the corner. It opens the Inbox."
+                          ? "A question, an approval, or trouble that stopped it. You get a toast while you're in Novadeck, or a desktop notification while Novadeck is in the background. A notification opens the Inbox."
+                          : "A question, an approval, or trouble that stopped it. You get a toast in the corner."
                       }
                       descriptionId="notify-needs-description"
                     />
@@ -1655,6 +1872,25 @@ export const Preferences = ({
                       describedBy="notify-needs-description"
                     />
                   </div>
+                  {/* A phone has no room beside a tab: its toast always opens the Inbox. */}
+                  {!phone && (
+                    <div className={`preference-row ${settingRowClasses}`}>
+                      <SettingText
+                        id="toast-beside-label"
+                        icon={PanelLeft}
+                        label="Open toasts beside their tab"
+                        description="Clicking a toast takes you to its terminal and opens it beside its tab. Off, it opens in the Inbox and you stay where you are."
+                        descriptionId="toast-beside-description"
+                      />
+                      <Switch
+                        checked={value.toastBeside !== false}
+                        onChange={(toastBeside) => onChange({ ...value, toastBeside })}
+                        labelledBy="toast-beside-label"
+                        describedBy="toast-beside-description"
+                        disabled={!value.notifyNeeds}
+                      />
+                    </div>
+                  )}
                   <div className={`preference-row ${settingRowClasses}`}>
                     <SettingText
                       id="notify-finished-label"
@@ -1709,7 +1945,7 @@ export const Preferences = ({
                             // Picking a sound plays it, as the system's own sound settings do.
                             hearSound?.(value.soundVolume, soundInEffect(chosen))
                           }}
-                          open={open && shown === "notifications" && openSelect === "sound"}
+                          open={open && onPage("notifications") && openSelect === "sound"}
                           onOpenChange={(expanded) => setOpenSelect(expanded ? "sound" : null)}
                           portalContainer={dialog}
                         />
@@ -1766,9 +2002,9 @@ export const Preferences = ({
                   </div>
                 </Section>
               )}
-            </TabPanel>
+            </Page>
             {hasAddons && (
-              <TabPanel value="addons" className={panelClasses}>
+              <Page id="addons" flowing={flowing} hidden={hidden("addons")}>
                 <Section
                   title="Voice input"
                   icon={<Mic size={16} strokeWidth={1.5} />}
@@ -1791,17 +2027,26 @@ export const Preferences = ({
                     <MurmurAddon murmur={murmur} installable={murmurSwitch?.enabled ?? true} />
                   </Section>
                 )}
-              </TabPanel>
+              </Page>
             )}
             {hasMachines && machineLinks && (
-              <TabPanel value="machines" className={panelClasses}>
+              <Page id="machines" flowing={flowing} hidden={hidden("machines")}>
+                {serverUpdates && <ThisServerSection updates={serverUpdates} />}
                 {machines?.follow === undefined && (
                   <Section title="This window">
                     <ReloadToFollow reload={reload} />
                   </Section>
                 )}
+                {machineLinks.tunnel && (
+                  <FromAnywhereSection
+                    tunnel={machineLinks.tunnel}
+                    listener={machineLinks.listener}
+                  />
+                )}
                 {machineLinks.listener && <ThisComputerSection listener={machineLinks.listener} />}
-                {machines?.browsers && <BrowserSections machines={machines} />}
+                {machines?.browsers && (
+                  <BrowserSections machines={machines} tunnel={machineLinks.tunnel} />
+                )}
                 <Section
                   title="Link a machine"
                   description="One runner others can reach makes an invite; the other joins with it. This app then shows the projects and terminals of every machine this computer links to."
@@ -1809,11 +2054,15 @@ export const Preferences = ({
                   <MachineLinking links={machineLinks} {...(machines && { machines })} />
                 </Section>
                 <Section title="Linked machines">
-                  <LinkedMachines links={machineLinks} {...(machines && { machines })} />
+                  <LinkedMachines
+                    links={machineLinks}
+                    {...(machines && { machines })}
+                    {...(serverUpdates && { servers: serverUpdates })}
+                  />
                 </Section>
-              </TabPanel>
+              </Page>
             )}
-            <TabPanel value="shortcuts" className={panelClasses}>
+            <Page id="shortcuts" flowing={flowing} hidden={hidden("shortcuts")}>
               {shortcutGroups(currentPlatform()).map(({ title, description, items }) => (
                 <Section
                   key={title}
@@ -1843,9 +2092,9 @@ export const Preferences = ({
                   </dl>
                 </Section>
               ))}
-            </TabPanel>
+            </Page>
             {hasAbout && (
-              <TabPanel value="about" className={panelClasses}>
+              <Page id="about" flowing={flowing} hidden={hidden("about")}>
                 {(version || (experimental && showExperimentalSwitch)) && (
                   // The app itself: its version, and the builds it follows.
                   <Section title="Version and updates">
@@ -1903,22 +2152,31 @@ export const Preferences = ({
                     </div>
                   </Section>
                 )}
+                {thisPhone && (
+                  <Section title="This phone">
+                    <ThisPhone phone={thisPhone} />
+                  </Section>
+                )}
                 {uninstall && (
                   <Section title="Remove">
                     <UninstallApp uninstall={uninstall} />
                   </Section>
                 )}
-              </TabPanel>
+              </Page>
             )}
             {hasExperimental && (
-              <TabPanel value="experimental" className={panelClasses}>
+              <Page
+                id="experimental"
+                flowing={flowing}
+                intro={<p className={sectionDescriptionClasses}>{experimentalIntro}</p>}
+              >
                 <ExperimentalRows
                   toggles={toggles}
                   scope="index-"
                   onGoTo={goTo}
                   shows={(page) => !hidden(page)}
                 />
-              </TabPanel>
+              </Page>
             )}
           </div>
         </div>

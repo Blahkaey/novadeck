@@ -12,8 +12,9 @@ import { describe, expect, it } from "./test"
 // them as `@novadeck/core/<file>` or `@novadeck/core/<folder>/<file>`.
 
 // The files in the core that read the protocol, each through one data-only entry: its table of
-// harnesses, the key that tells pages apart, what draws as nothing in a command, the limit on a note’s line, the notice
-// sounds, how Novadeck's own notices read, and the icons a release's highlight may name. An entry is added here when the core
+// harnesses, the key that tells pages apart, what draws as nothing in a command, the limit on a
+// note's line, notice sounds and wording, release highlight icons, and tunnel status. An entry
+// is added here when the core
 // needs one; never the wire, or the runner client, which is a package of its own.
 const protocolData: Record<string, string> = {
   "harnesses.ts": "@novadeck/protocol/harnesses",
@@ -23,6 +24,7 @@ const protocolData: Record<string, string> = {
   "sounds.ts": "@novadeck/protocol/sounds",
   "notices.ts": "@novadeck/protocol/notices",
   "desktop/update.ts": "@novadeck/protocol/release-notes",
+  "tunnel-words.ts": "@novadeck/protocol/tunnel-words",
 }
 
 // The entries above that are schemas, not data, and so are read for their types alone: a value

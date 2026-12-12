@@ -5,11 +5,11 @@ import { windowMenu } from "../support/companions"
 import { openMessagesDemo } from "../support/messages"
 import { pinPointer } from "../support/pointer"
 import {
+  pickSession,
   currentSessionName,
   expectCurrentSession,
   newSessionName,
   pressNewSession,
-  savedSession,
 } from "../support/sessions"
 import {
   detachPanel,
@@ -60,7 +60,7 @@ const openWithSessions = async (extra = 1): Promise<{ home: string; others: stri
     latest = await newSessionName(latest)
     others.push(latest)
   }
-  await savedSession(home).click()
+  await pickSession(home)
   await expectCurrentSession(home)
   await openTerminalsView("Terminals")
   return { home, others }

@@ -48,6 +48,12 @@ import {
   type Door,
   type Listener,
   type ListenerSettings,
+  type TunnelChange,
+  type TunnelInvite,
+  type TunnelSettings,
+  type ServerState,
+  type ServerUpdateAnswer,
+  type TunnelStatus,
   type MurmurSettings,
   type MurmurState,
   type OriginFailing,
@@ -1183,6 +1189,46 @@ export type Runner = {
     set(settings: ListenerSettings | null): Promise<Listener>
   }
   /**
+   * The tunnel, a phone reaching this computer from anywhere through a relay (`tunnel.*`,
+   * revision 46; ask `supports("tunnel.get")` first). The owner's only: a device is FORBIDDEN,
+   * and a runner with no tunnel answers CONFLICT.
+   */
+  readonly tunnel: {
+    /** What the person set: the relay (null for Novadeck's), on or off, whether a secret is kept. */
+    get(): Promise<TunnelSettings>
+    /** Changes what the person set, each field left out staying; answers it as it then is. */
+    set(change: TunnelChange): Promise<TunnelSettings>
+    /** A pairing link for a phone: one use, ten minutes. */
+    invite(): Promise<TunnelInvite>
+    /** "Forget every phone": new keys and slot; answers how many were signed out. */
+    forget(): Promise<{ phones: number }>
+    /** How it stands now. */
+    status(): Promise<TunnelStatus>
+    /**
+     * How it stands, then again on each change, opened again after each reconnection (revision
+     * 47 upstream; on this fork, ask `supports("tunnel.watch")` before calling).
+     */
+    watch(): AsyncIterableIterator<TunnelStatus, undefined>
+  }
+  /**
+   * A headless server's updates (`server.*`, revision 49; ask `supports("server.state")`
+   * first). The owner's and a device's. A runner that isn't a server install answers null, and
+   * refuses `update` as `not-a-server`.
+   */
+  readonly server: {
+    /** What it runs, the newest release on its channel as last checked, and its update. */
+    state(): Promise<ServerState | null>
+    /**
+     * The state, then again on each change, opened again after each reconnection: an update's
+     * restart ends the connection, and the runner after it answers how the update ended (`last`).
+     */
+    watch(): AsyncIterableIterator<ServerState | null, undefined>
+    /** Checks for the newest release now, unless it checked in the last minute. */
+    check(): Promise<ServerState | null>
+    /** Starts `novadeck-server update`; answers once it started, or why it didn't. */
+    update(): Promise<ServerUpdateAnswer>
+  }
+  /**
    * Other runners this one is linked to (`machines.*`, revision 35; ask
    * `supports("machines.list")` first).
    */
@@ -1714,6 +1760,22 @@ export const connectRunner = async (
     listener: {
       get: () => call((client) => client.listener.get()),
       set: (settings) => call((client) => client.listener.set({ settings })),
+    },
+    tunnel: {
+      get: () => call((client) => client.tunnel.get()),
+      set: (change) => call((client) => client.tunnel.set(change)),
+      invite: () => call((client) => client.tunnel.invite()),
+      forget: () => call((client) => client.tunnel.forget()),
+      status: () => call((client) => client.tunnel.status()),
+      watch: () =>
+        followSession(connection, (client, signal) => client.tunnel.watch(undefined, { signal })),
+    },
+    server: {
+      state: () => call((client) => client.server.state()),
+      watch: () =>
+        followSession(connection, (client, signal) => client.server.watch(undefined, { signal })),
+      check: () => call((client) => client.server.check()),
+      update: () => call((client) => client.server.update()),
     },
     machines: {
       list: () => call((client) => client.machines.list()),

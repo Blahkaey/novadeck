@@ -13,6 +13,7 @@ import type {
 import type { NovaFetchState, TourRun } from "@novadeck/core/port"
 import { sameArgv } from "@novadeck/core/roster"
 import { projectFromSeed } from "@novadeck/core/seed"
+import type { ServerUpdate } from "@novadeck/core/server-update"
 import type { TerminalShell, TerminalShells } from "@novadeck/core/shells"
 import { createStore, type Store } from "@novadeck/core/store"
 import { handleText } from "@novadeck/core/terminals/handle"
@@ -76,6 +77,7 @@ import { createRunnerNotes } from "./notes"
 import { runnerPreferences, type StampedPreferences } from "./person"
 import { compositeBackend } from "./runners/composite"
 import { recordOf } from "./runners/projection"
+import { createRunnerServerUpdates } from "./server-updates"
 import { listProject } from "./sessions/listing"
 import { followProjects, type ProjectArrangement } from "./sessions/projects-feed"
 import { createSessionSaves } from "./sessions/saves"
@@ -135,7 +137,9 @@ export type RunnerApi = Pick<
   | "works"
 > &
   // Not every runner has them (an older one doesn't): none are offered without.
-  Partial<Pick<Runner, "forges" | "tour" | "preferences" | "machines" | "listener">>
+  Partial<
+    Pick<Runner, "forges" | "tour" | "preferences" | "machines" | "listener" | "tunnel" | "server">
+  >
 
 // What a terminal says while another window controls it and this one waits its turn.
 const openElsewhere: TerminalStatus = { state: "failed", message: "Open in another window" }
@@ -206,6 +210,8 @@ export type RunnerBackendOptions = {
   readonly updates?: Backend["updates"]
   readonly version?: Backend["version"]
   readonly openLogs?: Backend["openLogs"]
+  // The phone this page runs on, over the tunnel.
+  readonly thisPhone?: Backend["thisPhone"]
   // Where the app sends the person's feedback notes.
   readonly feedback?: Backend["feedback"]
   readonly sandbox?: Backend["sandbox"]
@@ -1878,7 +1884,14 @@ export const runnerSlice = (
   // The runner's settings and the person's preferences as another client changes them, where
   // the runner tells (`settings.watch`, `preferences.watch`).
   const has = (
-    path: "settings.watch" | "preferences.get" | "machines.list" | "listener.get",
+    path:
+      | "settings.watch"
+      | "preferences.get"
+      | "machines.list"
+      | "listener.get"
+      | "tunnel.get"
+      | "tunnel.watch"
+      | "server.state",
   ): boolean =>
     typeof (runner as Partial<typeof runner>).supports === "function" && runner.supports(path)
   let settingsStream: AsyncIterableIterator<unknown> | undefined
@@ -1908,7 +1921,19 @@ export const runnerSlice = (
           runner.machines,
           track,
           runner.listener && has("listener.get") ? runner.listener : undefined,
+          runner.tunnel && has("tunnel.get")
+            ? { calls: runner.tunnel, watches: has("tunnel.watch") }
+            : undefined,
         )
+      : undefined
+  // A server's updates (revision 49): the own runner's where it's a server, and the linked ones
+  // its machines list tells.
+  const serverUpdates =
+    runner.server && has("server.state")
+      ? createRunnerServerUpdates({
+          own: runner.server,
+          linked: machineLinks?.servers ?? createStore<Readonly<Record<string, ServerUpdate>>>({}),
+        })
       : undefined
   const person =
     runner.preferences && has("preferences.get")
@@ -2454,6 +2479,7 @@ export const runnerSlice = (
     followAgents()
     person?.follow()
     machineLinks?.follow()
+    serverUpdates?.follow()
     window.addEventListener("pagehide", flush)
     // The app waits for these saves, removals and closes before a close or quit can end
     // the shells, so they name what still runs.
@@ -2486,6 +2512,7 @@ export const runnerSlice = (
       stopAgents()
       person?.stop()
       machineLinks?.stop()
+      serverUpdates?.stop()
       // The last changes are saved; nothing retries after this.
       flush()
       halted = true
@@ -2664,6 +2691,7 @@ export const runnerSlice = (
     ...switches,
     ...(person && { preferences: person.preferences }),
     ...(machineLinks && { machineLinks: machineLinks.links }),
+    ...(serverUpdates && { serverUpdates: serverUpdates.updates }),
     // Only from a runner with Nova's switch (revision 26), which the tour runs on and is offered
     // with: one before it runs the tour on its own.
     ...(runner.tour &&
@@ -2707,6 +2735,7 @@ export const runnerSlice = (
     ...(options.updates ? { updates: options.updates } : {}),
     ...(options.version ? { version: options.version } : {}),
     ...(options.openLogs ? { openLogs: options.openLogs } : {}),
+    ...(options.thisPhone ? { thisPhone: options.thisPhone } : {}),
     // The app's sender with the runner's routes: asking and the drafts exist only where a
     // draft could then be sent.
     ...(options.feedback

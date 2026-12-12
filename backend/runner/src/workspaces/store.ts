@@ -57,6 +57,7 @@ import type {
 import { sealedShape } from "../terminals/sealing.js"
 import type { Naming } from "../terminals/titles.js"
 import type { Work } from "../terminals/work.js"
+import { TunnelRecords } from "../tunnel/records.js"
 import type { WorktreeRecord, WorktreeRecords } from "../worktrees/records.js"
 import type { ClosedRecord, ClosedRecords, ListedClosed } from "./closed.js"
 import { patched } from "./patch.js"
@@ -138,7 +139,10 @@ const projectOf = ({ pinned, ...project }: ProjectRow): Project => ({
 // one it is admitted from; and the sign-ins to tell the person of (`device_sign_ins`).
 // 31: a device is a credential's hash or a phone's key (`devices.public_key`, proved over the
 // tunnel only), one kind or the other.
-const schemaVersion = 31
+// 32: the tunnel keeps its host keys and relay (`tunnel`).
+// 33: the tunnel keeps the relay its secret was set for (`tunnel.secret_relay`), so a secret
+// never goes to another.
+const schemaVersion = 33
 const schema = `
   CREATE TABLE projects (
     position INTEGER PRIMARY KEY,
@@ -520,6 +524,27 @@ const schema = `
     CHECK ((secret_hash IS NULL) <> (public_key IS NULL))
   ) STRICT;
   CREATE UNIQUE INDEX devices_via ON devices(via_runner, via_device);
+  -- The tunnel (tunnel/): one row once it was first turned on. Its slot key (an Ed25519 seed,
+  -- which names the slot) and host key (an X25519 private key, what a phone's channel checks),
+  -- made again by "Forget every phone"; the relay it uses (null for Novadeck's), whether it is
+  -- on, and an owner-mode relay's admission secret. A relay that serves one computer at a time
+  -- is moved to this one by a rebind (rebinding), kept until the relay admits it: from the slot
+  -- in rebind_from (this computer's earlier one, after a Forget), or, where that is null, from
+  -- whichever the relay says it serves.
+  CREATE TABLE tunnel (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    slot_key BLOB NOT NULL CHECK(length(slot_key) = 32),
+    host_key BLOB NOT NULL CHECK(length(host_key) = 32),
+    relay TEXT CHECK(relay IS NULL OR length(relay) BETWEEN 1 AND 2048),
+    secret TEXT CHECK(secret IS NULL OR length(secret) BETWEEN 1 AND 512),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    rebinding INTEGER NOT NULL DEFAULT 0 CHECK (rebinding IN (0, 1)),
+    rebind_from TEXT CHECK(rebind_from IS NULL OR length(rebind_from) = 26),
+    created_at REAL NOT NULL,
+    -- The relay's address that its secret was set for, the only one it's sent to; null with no
+    -- secret.
+    secret_relay TEXT CHECK(secret_relay IS NULL OR length(secret_relay) BETWEEN 1 AND 2048)
+  ) STRICT;
   -- The phones and browsers signed in here, to tell the person of once (devices.signIns):
   -- the newest only, as many as maxDeviceSignIns; read once a frontend marks it so or its device
   -- is signed out.
@@ -1614,6 +1639,29 @@ const migrations: Readonly<Record<number, Step>> = {
     DROP TABLE devices_30;
     CREATE UNIQUE INDEX devices_via ON devices(via_runner, via_device);
   `,
+  // The tunnel's host keys and relay, kept once it is first turned on.
+  31: `
+    CREATE TABLE tunnel (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      slot_key BLOB NOT NULL CHECK(length(slot_key) = 32),
+      host_key BLOB NOT NULL CHECK(length(host_key) = 32),
+      relay TEXT CHECK(relay IS NULL OR length(relay) BETWEEN 1 AND 2048),
+      secret TEXT CHECK(secret IS NULL OR length(secret) BETWEEN 1 AND 512),
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+      rebinding INTEGER NOT NULL DEFAULT 0 CHECK (rebinding IN (0, 1)),
+      rebind_from TEXT CHECK(rebind_from IS NULL OR length(rebind_from) = 26),
+      created_at REAL NOT NULL
+    ) STRICT;
+  `,
+  // A secret kept from before is bound to the relay the row names. One for the default relay (a
+  // server's NOVADECK_TUNNEL_URL, which may have changed since) can't be told apart, so it goes,
+  // and the relay asks for it again.
+  32: `
+    ALTER TABLE tunnel ADD COLUMN secret_relay TEXT
+      CHECK(secret_relay IS NULL OR length(secret_relay) BETWEEN 1 AND 2048);
+    UPDATE tunnel SET secret_relay = relay WHERE secret IS NOT NULL AND relay IS NOT NULL;
+    UPDATE tunnel SET secret = NULL WHERE relay IS NULL;
+  `,
 }
 // SQLite's primary result codes that say a step doesn't fit the database it met, or that
 // it is damaged, as against a full disk, an I/O error or a lock, after which a later start
@@ -2357,6 +2405,8 @@ export class WorkspaceStore
   readonly devices: DeviceRecords
   /** The runners this one is linked to (`links`). */
   readonly links: LinkRecords
+  /** The tunnel's host keys and relay (`tunnel`). */
+  readonly tunnel: TunnelRecords
   private lastSave = 0
   // The checkpoint that empties the write-ahead log after something was forgotten.
   private scrubbing: NodeJS.Timeout | undefined
@@ -2390,6 +2440,7 @@ export class WorkspaceStore
     this.settings = new Settings(this.queries)
     this.devices = new DeviceRecords(this.queries)
     this.links = new LinkRecords(this.queries)
+    this.tunnel = new TunnelRecords(this.queries)
   }
 
   projects(): Project[] {

@@ -101,7 +101,8 @@ export const HeaderSection = memo((): React.JSX.Element => {
     () => (windowsOn ? { elsewhere: new Set(elsewhere), open: commands.openInNewWindow } : null),
     [windowsOn, elsewhere, commands.openInNewWindow],
   )
-  // The switcher's dot leaves out the pins the bar shows.
+  // The switcher's dot leaves out the pins the bar shows. A phone has no bar: its header's room
+  // is the switcher's, which reaches every project, pinned or not.
   const [shownPins, setShownPins] = useState<readonly string[]>(noIds)
   const project = projects.find((item) => item.id === activeProjectId)!
   const away = useAwayProjects()
@@ -115,6 +116,7 @@ export const HeaderSection = memo((): React.JSX.Element => {
       <WorkspaceHeader
         hidden={zen}
         onZen={enterZen}
+        zenable={desktop}
         view={view}
         enabledViews={shownViews(enabledViews, desktop)}
         projects={projects}
@@ -127,7 +129,7 @@ export const HeaderSection = memo((): React.JSX.Element => {
         onProjectStep={stepProject}
         onProjectTogglePin={toggleProjectPin}
         onProjectSelect={select}
-        dotIgnores={shownPins}
+        dotIgnores={desktop ? shownPins : noIds}
         onOpenFolder={backend.pickDirectory ? () => void openFolder() : undefined}
         openOn={openOn}
         onOpenOn={(machine, directory) => openFolder({ machine, directory })}
@@ -151,7 +153,7 @@ export const HeaderSection = memo((): React.JSX.Element => {
         pins={pins}
         current={project.id}
         statuses={statuses}
-        hidden={zen}
+        hidden={zen || !desktop}
         onSelect={select}
         onMove={moveProject}
         onStep={stepProject}

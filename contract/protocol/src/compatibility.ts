@@ -140,17 +140,21 @@ export const compatibility: Compatibility = {
   // 46: the tunnel, a phone reaching this computer through a blind relay (`tunnel.*`, the owner's
   // only). A UI offers it only of a runner at 46 whose `tunnel.get` doesn't answer CONFLICT, as
   // one with no tunnel does.
-  // The fork's 28: upstream's 27 with the fork's own: notes and the Todo board (`notes.*`), the
-  // Files panel's edits and imports, hiding files (`filesExclude`), browsing a runner's folders,
-  // editing a project window's file, and clearing the Inbox. The fork numbered those 12 before it
-  // took upstream's 12–27, so neither side's 12 is the other's: a UI here needs both sides', so no
-  // runner before 28, and a note's author may now be pi, which a fork UI at 12 can't read, so no UI
-  // before 28 either.
-  // 47: upstream's 46 with the fork's own, those the fork's 28 above names. The fork's 28 was
-  // upstream's 27 with the fork's own, so a fork runner at 28 lacks upstream's 28, the pictures a
-  // Markdown file shows, which a UI here reads as a runner before 28 does: their alt text.
-  // Upstream's 29 to 46 are additive, so the fork's floor stays 28 both ways.
-  revision: 47,
+  // 47: the tunnel's status follows its changes (`tunnel.watch`), and says whether this build has
+  // the channel library (`library`) and why it isn't connected as a kind (`reason`). A UI reads a
+  // runner at 46's status every few seconds, and its library as unknown.
+  // 48: only the owner marks sign-ins read (`devices.readSignIns`), so a device can't hide its
+  // own sign-in from the person. A UI keeps a refused mark as read where it shows it, and a
+  // runner before it takes any device's.
+  // 49: a headless server's updates (`server.*`, the owner's and a device's): its release, the
+  // newest on its channel, and an update a frontend starts, followed by `server.watch`; a roster
+  // tells a linked runner's (`machine.server`). A UI offers it only of a runner at 49.
+  // The fork's 28 added notes, Files operations and exclusions, remote folder browsing, file
+  // editing, and clearing the Inbox to upstream's 27. The fork keeps its compatibility floor
+  // from then. Its previous revision 47 combined upstream's 46 with these fork features.
+  // 50: combine upstream's 49 with the fork's features. Ask a runner from revision 48
+  // for tunnel.watch, because the fork's 47 lacks the stream. Earlier runners are polled.
+  revision: 50,
   oldestClient: 28,
   oldestRunner: 28,
 }

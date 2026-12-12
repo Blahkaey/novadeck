@@ -50,13 +50,22 @@ export const TabList = ({
 )
 
 // `ref` reaches the tab's button, as for a tab something can be dropped on.
+// `controls` names what the tab controls where it isn't the tab's own panel.
 export const Tab = ({
   className,
+  controls,
   ...props
 }: PartProps & {
   readonly value: string
+  readonly controls?: string
   readonly ref?: Ref<HTMLButtonElement>
-}): React.JSX.Element => <ArkTabs.Trigger {...props} className={cn("tab", className)} />
+}): React.JSX.Element => (
+  <ArkTabs.Trigger
+    {...props}
+    {...(controls ? { "aria-controls": controls } : {})}
+    className={cn("tab", className)}
+  />
+)
 
 export const TabPanel = ({
   value,

@@ -4,7 +4,7 @@ import { watchPerson } from "@novadeck/core/person"
 import type { Backend, BackendSelection, CreateBackend, TerminalKey } from "@novadeck/core/port"
 import { activeProject } from "@novadeck/core/state"
 import { createStore } from "@novadeck/core/store"
-import { panelLabels, railPanelOf, type RailPanel } from "@novadeck/core/types"
+import { railPanelOf, type RailPanel } from "@novadeck/core/types"
 import type { WorksMade } from "@novadeck/core/works"
 import { failViewLoads } from "@novadeck/items/lazy-view"
 import { missViewerFrame } from "@novadeck/items/viewer-frame"
@@ -22,7 +22,6 @@ import {
 } from "react"
 import { HashRouter, MemoryRouter } from "react-router"
 
-import { sidebarToggle } from "../interaction/dom"
 import { dictationKeys } from "../interaction/shortcuts"
 import { cancelTerminalTransition } from "../layouts/transition"
 import { elsewhereSessionsText } from "../projects/session-marks"
@@ -381,9 +380,10 @@ const ZenDockWithBadge = (
 export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX.Element => {
   const services = useWorkspaceServices()
   const { commands, canvas } = services
-  const { hideSidebar, toggleSidebar, toggleRail, exitZen, changeView, add } = commands
+  const { hideSidebar, showPhoneSidebar, toggleSidebar, toggleRail, exitZen, changeView, add } =
+    commands
   const desktop = useDesktop()
-  // Before the page paints, so the phone's drawer and padding come with its layout.
+  // Before the page paints, so the phone's padding comes with its layout.
   useLayoutEffect(() => markLayout(document.documentElement, desktop), [desktop])
   const shell = useUiState((state) => {
     const { zen, sidebar, sidebarCollapsed } = state.shell
@@ -400,6 +400,16 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
     }
   }, shallowEqual)
   const { zen, sidebar, sidebarCollapsed, sidebarPanel, fontSize, fontFamily, enabledViews } = shell
+  // A phone has no Zen: its screen is the terminal already. A window that narrows to the phone's
+  // layout in Zen leaves it.
+  useEffect(() => {
+    if (!desktop && zen) exitZen()
+  }, [desktop, zen, exitZen])
+  // A phone's home is the sidebar: the app opens on it there, and a window that narrows to the
+  // phone's layout shows it in place of what it showed.
+  useLayoutEffect(() => {
+    if (!desktop) showPhoneSidebar()
+  }, [desktop, showPhoneSidebar])
   const view = useShownView()
   // Whether the sidebar's panel is in it, not in a window.
   const sidebarDocked = usePanelPlace(railPanelOf(sidebarPanel)) === "sidebar"
@@ -423,8 +433,7 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
   useEffect(() => {
     backend.setFont({ size: fontSize, ...(fontFamily && { family: fontFamily }) })
   }, [backend, fontSize, fontFamily])
-  // The order the person left the rail's toggles in, kept for their next visit; one order
-  // for both rails, the drawer's on a phone and the window's.
+  // The order the person left the rail's toggles in, kept for their next visit.
   // The person's, so it follows another device's change (core's person.ts).
   const [railOrder, setRailOrder] = useState(readSidebarOrder)
   useEffect(
@@ -434,9 +443,8 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
       }),
     [],
   )
-  const sidebarRail = (mobile = false): React.JSX.Element => (
+  const sidebarRail = (): React.JSX.Element => (
     <RailWithBadge
-      mobile={mobile}
       sidebarVisible={shell.sidebarVisible}
       sidebarPanel={sidebarPanel}
       sidebarBack={shell.sidebarBack}
@@ -481,7 +489,7 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
                       className="workspace-body relative flex min-h-0 flex-1"
                       data-titlebar={besideSidebar || undefined}
                       // Open only where the sidebar sits beside the rail: on a narrow screen it
-                      // is a drawer over the page, and the header keeps clear of the buttons.
+                      // takes the workspace's place, and the header keeps clear of the buttons.
                       data-sidebar={desktop && !zen && !sidebarCollapsed ? "open" : "closed"}
                     >
                       {sidebarRail()}
@@ -523,16 +531,9 @@ export const WorkspaceApp = ({ panel }: Pick<AppProps, "panel"> = {}): React.JSX
                         collapsed={zen || sidebarCollapsed}
                         mobileOpen={!zen && sidebar}
                         onMobileOpenChange={(open) => {
-                          if (!open) hideSidebar()
+                          if (open) showPhoneSidebar()
+                          else hideSidebar()
                         }}
-                        mobileRail={sidebarRail(true)}
-                        mobileLabel={panelLabels[sidebarPanel]}
-                        // The Inbox's list and the Todo board's three columns take the whole width;
-                        // the note on one in a window doesn't.
-                        mobileWide={
-                          sidebarDocked && (sidebarPanel === "inbox" || sidebarPanel === "todo")
-                        }
-                        mobileFinalFocusEl={() => sidebarToggle(sidebarPanel)}
                         sidebar={<SidebarSection />}
                         titlebar={besideSidebar}
                       >

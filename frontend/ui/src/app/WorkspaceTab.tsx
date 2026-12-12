@@ -1,16 +1,20 @@
 import { critterLive, teamText, treeRole } from "@novadeck/core/derivations"
+import { markEntry, type MarkKind } from "@novadeck/core/inbox/marks"
 import { isPanel, isTerminal, isWindow, tileOf } from "@novadeck/core/roster"
 import { activeProject } from "@novadeck/core/state"
 import type { Tile } from "@novadeck/core/types"
 import { barMembers, composeBar } from "@novadeck/items/bar"
 import { useHasMessages, useMessageBadge } from "@novadeck/items/messages"
 import { TabKinds } from "@novadeck/items/TabKinds"
-import { memo, useMemo } from "react"
+import { memo, useCallback, useEffect, useMemo } from "react"
 
+import { useInboxBeside } from "../inbox/InboxProvider"
+import { usePanelView } from "../sidebar/panel-host"
 import { panelIcons } from "../terminals/panel-icons"
 import { terminalProfile, windowProfile } from "../terminals/processes/profiles"
 import { isProjectWindow, projectFolder } from "../terminals/project-window"
 import { renameView } from "../terminals/rename-state"
+import { tabMarkBox } from "../terminals/tab-mark"
 import { TerminalTab } from "../terminals/TerminalTab"
 import { unreadEnd } from "../terminals/unread-state"
 import { useAskFeedback } from "./ask-feedback"
@@ -25,7 +29,7 @@ import { useFoldTeam, useTabFold, useTeamLevel } from "./team-fold"
 import { useTerminalBar } from "./terminal-bar"
 import { agentAvatarsOn } from "./ui-store"
 import { useMachineOf } from "./useMachines"
-import { useTerminalMarks } from "./useTerminalMarks"
+import { useTerminalInbox } from "./useTerminalMarks"
 
 // One terminal's, window's or panel's sidebar tab. It selects only what concerns its own tile,
 // so a rename keystroke re-renders the tab being renamed and no other.
@@ -56,10 +60,23 @@ const TabOfTile = memo(
     )
     const unread = useUiState((state) => unreadEnd(state.unread, context, id))
     // What the landed Inbox says of it: a need, but for an ask the landing rule still holds back.
-    const { need, subject, dialog, snoozed, snoozedRequests } = useTerminalMarks(landing.inbox, {
-      ...target,
-      terminalId: id,
-    })
+    const { marks, opens } = useTerminalInbox(landing.inbox, { ...target, terminalId: id })
+    const { need, subject, dialog, snoozed, snoozedRequests } = marks
+    // A click on its `?`, `!` or done mark opens the entry behind it beside the mark.
+    const beside = useInboxBeside()
+    const page = usePanelView().document
+    const { projectId, workspaceSessionId } = target
+    const openMark = useCallback(
+      (mark: MarkKind) =>
+        beside?.open(
+          (entries) =>
+            markEntry(entries, { projectId, workspaceSessionId, terminalId: id }, mark, Date.now()),
+          { key: `tab:${id}:${mark}`, page, anchor: tabMarkBox(id, mark, page) },
+        ) ?? false,
+      [beside, projectId, workspaceSessionId, id, page],
+    )
+    // Its sheet goes with the tab, as when its terminal closes: nothing is left to point at.
+    useEffect(() => () => beside?.leave(`tab:${id}:`), [beside, id])
     // What a window shows, which its icon says.
     const itemId = isWindow(terminal) ? terminal.itemId : undefined
     const item = useWorkspaceState((workspace) =>
@@ -119,6 +136,8 @@ const TabOfTile = memo(
         needDialog={dialog}
         needSnoozed={snoozed}
         needSnoozedRequests={snoozedRequests}
+        marks={opens}
+        {...(beside && !isPanel(terminal) ? { onOpenMark: openMark } : {})}
         rename={rename}
         messageBadge={badge}
         companion={<TabKinds slots={slots} messagesWait={badge !== null} />}

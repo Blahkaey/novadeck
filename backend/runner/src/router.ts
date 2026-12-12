@@ -36,14 +36,16 @@ import type { Listening } from "./listening/listening.js"
 import { logs } from "./log.js"
 import type { Feedback } from "./messaging/feedback.js"
 import type { Murmur } from "./murmur/service.js"
+import { noServer, type ServerCalls } from "./server-update/calls.js"
+import type { ServerUpdates } from "./server-update/updates.js"
 import type { Shipping } from "./shipping/service.js"
 import type { ActiveTerminals } from "./terminals/active.js"
 import type { ClientWindows } from "./terminals/client-windows.js"
 import type { Terminals } from "./terminals/index.js"
 import type { SeenTerminals } from "./terminals/seen.js"
 import type { Uploads } from "./terminals/uploads.js"
-import type { TunnelCalls } from "./tunnel/calls.js"
 import { noTunnel } from "./tunnel/calls.js"
+import type { Tunnel } from "./tunnel/tunnel.js"
 import type { Voice } from "./voice/service.js"
 import type { Works } from "./works/works.js"
 import { copyEntry, createEntry, moveEntry, removeEntry } from "./workspaces/entries.js"
@@ -326,7 +328,9 @@ export const createRouter = (options: {
    */
   listening?: Listening
   /** The tunnel (`tunnel.*`, revision 46); without it, every call is a CONFLICT (`noTunnel`). */
-  tunnel?: TunnelCalls
+  tunnel?: Tunnel
+  /** A server install's updates (`server.*`, revision 49); without it, none (`noServer`). */
+  server?: ServerUpdates
   /**
    * What the app that started the runner hands it and follows of it (`host.*`); without it,
    * no agent ever works, nothing is found, and neither a key nor an end is taken.
@@ -344,6 +348,7 @@ export const createRouter = (options: {
   const devices: RoutedDevices = options.devices ?? noDevices
   const links = options.links ?? noLinks
   const tunnel = options.tunnel ?? noTunnel
+  const server: ServerCalls = options.server ?? noServer
   const linkMessages = options.linkMessages ?? noLinkMessages
   const host = options.host ?? idleHost()
   const linkDevices = options.linkDevices ?? noLinkDevices
@@ -895,6 +900,21 @@ export const createRouter = (options: {
       invite: api.tunnel.invite.handler(() => tunnel.invite()),
       forget: api.tunnel.forget.handler(async () => ({ phones: await tunnel.forget() })),
       status: api.tunnel.status.handler(() => tunnel.status()),
+      watch: api.tunnel.watch.handler(({ signal }) =>
+        tunnel.watch(signal ?? new AbortController().signal),
+      ),
+    },
+    // A server install's updates (revision 49): the owner's and a device's.
+    server: {
+      state: api.server.state.handler(() => server.state()),
+      watch: api.server.watch.handler(({ signal }) =>
+        server.watch(signal ?? new AbortController().signal),
+      ),
+      check: api.server.check.handler(() => server.check(true)),
+      update: api.server.update.handler(() => {
+        if (options.closing()) throw new DomainError("CLOSING")
+        return server.startUpdate()
+      }),
     },
     machines: {
       list: api.machines.list.handler(() => links.list()),

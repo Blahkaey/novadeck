@@ -3,7 +3,7 @@ import type { TunnelChange, TunnelInvite, TunnelSettings, TunnelStatus } from "@
 import { DomainError } from "../errors.js"
 
 /**
- * What the tunnel answers its owner's calls with (`tunnel.*`, revision 46; the router's
+ * What the tunnel answers its owner's calls with (`tunnel.*`, revisions 46 and 47; the router's
  * `tunnel` option): architecture/tunnel-design.md, §5.
  */
 export type TunnelCalls = {
@@ -11,12 +11,14 @@ export type TunnelCalls = {
   settings(): TunnelSettings
   /** Changes what the person sets; answers the settings as they then are. */
   set(change: TunnelChange): TunnelSettings | Promise<TunnelSettings>
-  /** A pairing link: one use, ten minutes, this slot and relay. */
+  /** A pairing link: one use, ten minutes, this slot and relay; a new one ends the one before it. */
   invite(): TunnelInvite | Promise<TunnelInvite>
   /** "Forget every phone": new keys, a new slot; resolves how many phones were signed out. */
   forget(): number | Promise<number>
   /** How the tunnel stands now. */
   status(): TunnelStatus
+  /** How it stands now, then again on each change, until `signal` aborts (revision 47). */
+  watch(signal: AbortSignal): AsyncGenerator<TunnelStatus>
 }
 
 const none = (): never => {
@@ -38,6 +40,10 @@ export const noTunnel: TunnelCalls = {
     return none()
   },
   status(): TunnelStatus {
+    return none()
+  },
+  // eslint-disable-next-line require-yield -- Refuses before its first status.
+  async *watch(): AsyncGenerator<TunnelStatus> {
     return none()
   },
 }

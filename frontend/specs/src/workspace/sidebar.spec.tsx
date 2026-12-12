@@ -338,7 +338,6 @@ describe("the Terminals panel's views", () => {
 
 // The agents demo keeps the person's notes and the terminals they closed.
 const agents = "/?demo=agents"
-const drawer = (name: string): Locator => page.getByRole("dialog", { name })
 const noteField = (): Locator => page.getByRole("textbox", { name: "Add a note…" })
 const historySearch = (): Locator => page.getByRole("searchbox", { name: "Find a closed terminal" })
 const closedRows = (): Locator =>
@@ -385,7 +384,7 @@ describe("what a panel holds", () => {
     })
   })
 
-  context("when the phone's drawer closes and opens again", () => {
+  context("when the phone's sidebar hides and opens again", () => {
     it("keeps the note being written and the History search", async () => {
       await page.viewport(390, 800)
       await openWorkspace(agents)
@@ -395,12 +394,14 @@ describe("what a panel holds", () => {
       await historySearch().fill("tax")
       await expect.element(page.getByRole("heading", { name: /^History 1\/15$/ })).toBeVisible()
 
-      await page.getByRole("button", { name: "Hide history" }).click()
-      await expect.element(drawer("History")).not.toBeInTheDocument()
+      const heading = sidebar().getByRole("heading", { name: /^History/ })
+      heading.element().focus()
+      await press("{Escape}")
+      await expect.element(sidebar()).not.toBeInTheDocument()
+      await expect.element(sidebarPanel("History")).toHaveFocus()
       await sidebarPanel("History").click()
 
-      await expect.element(drawer("History")).toBeVisible()
-      await expect.element(page.getByRole("button", { name: "Hide history" })).toHaveFocus()
+      await expect.element(sidebar()).toHaveAccessibleName("History")
       await expect.element(historySearch()).toHaveValue("tax")
       await expect.element(page.getByRole("heading", { name: /^History 1\/15$/ })).toBeVisible()
       await sidebarPanel("Notes").click()
@@ -417,11 +418,14 @@ describe("what a panel holds", () => {
       const scrolled = topOf(closedRows().last())
       expect(topOf(closedRows().first())).toBeLessThan(first)
 
-      await page.getByRole("button", { name: "Hide history" }).click()
-      await expect.element(drawer("History")).not.toBeInTheDocument()
+      const heading = sidebar().getByRole("heading", { name: /^History/ })
+      heading.element().focus()
+      await press("{Escape}")
+      await expect.element(sidebar()).not.toBeInTheDocument()
+      await expect.element(sidebarPanel("History")).toHaveFocus()
       await sidebarPanel("History").click()
 
-      await expect.element(drawer("History")).toBeVisible()
+      await expect.element(sidebar()).toHaveAccessibleName("History")
       await expect.poll(() => topOf(closedRows().last())).toBeCloseTo(scrolled, 0)
     })
   })

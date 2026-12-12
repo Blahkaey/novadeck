@@ -339,7 +339,7 @@ export const watchPresentation = (workspace: Store<Workspace>, ui: UiStore): (()
     if (next === context) return
     context = next
     const workspaceSessionId = activeProject(snapshot)!.activeSessionId
-    updateShell(ui, (shell) => resetPresentation(shell, workspaceSessionId))
+    updateShell(ui, (shell) => resetPresentation(shell, workspaceSessionId, true))
   })
 }
 
@@ -507,6 +507,10 @@ export const revealExperimental = (ui: UiStore): void =>
 // Whether tabs and window headers show terminals' critters: the person turned Agent avatars on.
 export const agentAvatarsOn = (state: Pick<UiState, "preferences">): boolean =>
   state.preferences.agentAvatars
+
+// Whether a click on a toast opens its entry beside its terminal's tab (see `toastBeside`).
+export const toastBesideOn = (state: Pick<UiState, "preferences">): boolean =>
+  state.preferences.toastBeside !== false
 
 // Whether the desktop app keeps the computer awake while agents work: Agents > Running's switch.
 export const keepAwakeOn = (state: Pick<UiState, "preferences">): boolean =>

@@ -36,12 +36,17 @@ const copyOf = (failure: ConnectFailure): { label: string; hint: string } =>
         : { label: "Older app", hint: "Quit only; says to update this app" }
 
 // The sign-in screen a runner's page shows a browser before the app (Experimental Machines), by
-// its states: in the previews, the page's gate shows it in place of the demo.
+// its states: in the previews, the page's gate shows it in place of the demo. A phone's page
+// signed in shows the app, over the tunnel.
 const signInStates: readonly {
-  readonly state: Exclude<PageState, "signed-in">
+  readonly state: PageState
   readonly closed?: SignInClosed
   // A phone's page over the tunnel, rather than a browser's on a server.
   readonly tunnel?: boolean
+  // Over the tunnel: signed out while its computer couldn't be told.
+  readonly unheard?: boolean
+  // Over the tunnel, at Can't reach: the last try's connection didn't check out.
+  readonly unchecked?: boolean
   readonly label: string
   readonly hint: string
 }[] = [
@@ -94,6 +99,19 @@ const signInStates: readonly {
     hint: "Over the tunnel: Pair this phone, the code field, and Scan a QR code, which signs in",
   },
   {
+    state: "needs-sign-in",
+    tunnel: true,
+    unheard: true,
+    label: "Phone: signed out, not told",
+    hint: "Over the tunnel, after Sign out this phone while the computer was away: Pair this phone, and that the computer still lists it until it's signed out there",
+  },
+  {
+    state: "signed-in",
+    tunnel: true,
+    label: "Phone: signed in",
+    hint: "Over the tunnel: the app, whose Preferences > About has This phone (Safari on iPhone), with Sign out this phone, which goes to Pair this phone",
+  },
+  {
     state: "signing-in",
     tunnel: true,
     label: "Phone: pairing",
@@ -121,7 +139,14 @@ const signInStates: readonly {
     state: "unreachable",
     tunnel: true,
     label: "Phone: can't reach",
-    hint: "Over the tunnel: Can't reach your computer, with Try now",
+    hint: "Over the tunnel: Can't reach your computer, with Try now and Sign out this phone",
+  },
+  {
+    state: "unreachable",
+    tunnel: true,
+    unchecked: true,
+    label: "Phone: connection unchecked",
+    hint: "Over the tunnel, where the connection didn't check out: says so, with Try now, Scan a new QR code and Sign out this phone",
   },
   {
     state: "sign-in-closed",
@@ -220,11 +245,20 @@ export const shellGroups = ({
     {
       section: "App",
       title: "Sign-in page",
-      actions: signInStates.map(({ state, closed, tunnel = false, label, hint }) => ({
-        label,
-        hint: `${hint}. The debug panel goes with the app: reload to come back`,
-        run: () => demoPage.set(state, closed, tunnel),
-      })),
+      actions: signInStates.map(
+        ({ state, closed, tunnel = false, unheard, unchecked, label, hint }) => ({
+          label,
+          hint:
+            state === "signed-in"
+              ? `${hint}. Reload to leave the tunnel`
+              : `${hint}. The debug panel goes with the app: reload to come back`,
+          run: () => {
+            demoPage.set(state, closed, tunnel, unheard, unchecked)
+            // Signed in afresh, the app starts again, with the backend a phone's page has.
+            if (state === "signed-in") demoPage.session.update((count) => count + 1)
+          },
+        }),
+      ),
     },
     {
       section: "App",

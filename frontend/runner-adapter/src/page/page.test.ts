@@ -7,7 +7,7 @@ import { context, describe, expect, it } from "../test"
 import { CodeRefused, SignInClosed } from "./http"
 import { pageSession, type PageOptions } from "./page"
 import type { PageTabs, TabNews } from "./tabs"
-import { ComputerOutdated, RelayOutdated } from "./tunnel"
+import { ComputerOutdated, ConnectionUnchecked, RelayOutdated } from "./tunnel"
 
 // The page a runner serves to a browser: how it stands before the app shows, signing in by a
 // code or a link for the cookie its runner answers, and being signed out.
@@ -140,6 +140,14 @@ describe("the page", () => {
     expect(await session.connect(new AbortController().signal)).toBe(reached.runner)
     expect(connect).toHaveBeenCalledTimes(1)
     expect(session.current()).toBe(reached.runner)
+  })
+
+  it("names the command its runner says it is run by, once it says it, and none before", async () => {
+    const { session } = page({ command: async () => "novadeck-server" })
+    expect(session.command.getSnapshot()).toBeNull()
+    await vi.waitFor(() => expect(session.command.getSnapshot()).toBe("novadeck-server"))
+    // Told none, it names none.
+    expect(page().session.command.getSnapshot()).toBeNull()
   })
 
   it("learns which device it is from its runner, as after a reload", async () => {
@@ -585,6 +593,47 @@ describe("the page over the tunnel", () => {
     expect(session.state.getSnapshot()).toBe("relay-outdated")
   })
 
+  // A channel handshake that didn't check out, as `tunnelSocket` and `tunnelSignIn` report it.
+  const failedCheck = () =>
+    new WireError("DISCONNECTED", "Novadeck couldn't check the connection to the computer.", {
+      cause: new ConnectionUnchecked("handshake"),
+    })
+
+  it("says a connection didn't check out, keeps trying, and forgets that once it's reached", async () => {
+    const { session, connect } = page({ cookie: true, first: failedCheck(), tunnel: over() })
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("signed-in"))
+    expect(connect).toHaveBeenCalledTimes(2)
+    expect(session.tunnel?.unchecked.getSnapshot()).toBe(false)
+  })
+
+  it("shows a failed check while it tries again, never asking to pair for it", async () => {
+    const { session, connect } = page({
+      cookie: true,
+      first: failedCheck(),
+      tunnel: over(),
+      retryMs: () => 60_000,
+    })
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("unreachable"))
+    expect(session.tunnel?.unchecked.getSnapshot()).toBe(true)
+    expect(connect).toHaveBeenCalledOnce()
+    session.retry()
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("signed-in"))
+    expect(session.tunnel?.unchecked.getSnapshot()).toBe(false)
+  })
+
+  it("doesn't trade again a code whose connection didn't check out: it runs out meanwhile", async () => {
+    const { session, signIn } = page({ tunnel: over(), retryMs: () => 60_000 })
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("needs-sign-in"))
+    signIn.mockRejectedValueOnce(failedCheck())
+    session.signIn("K7QM-2D9X-PR4T-HV8N")
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("unreachable"))
+    expect(session.tunnel?.unchecked.getSnapshot()).toBe(true)
+    session.retry()
+    // Reached, the computer asks for a sign-in: a fresh code, not the old one again.
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("needs-sign-in"))
+    expect(signIn).toHaveBeenCalledOnce()
+  })
+
   it("says the computer needs an update where its Novadeck is too old, and tries no more", async () => {
     const tunnel = over()
     const old = new WireError("CLOSED", "Novadeck on the computer needs an update.", {
@@ -596,5 +645,89 @@ describe("the page over the tunnel", () => {
     expect(connect).toHaveBeenCalledOnce()
     session.retry()
     expect(tunnel.reload).toHaveBeenCalledOnce()
+  })
+
+  it("signs the phone out, and says so where its computer couldn't be told, until it pairs again", async () => {
+    const told = vi.fn<() => Promise<{ told: boolean }>>(async () => ({ told: false }))
+    const { session } = page({ cookie: true, signOut: told, tunnel: over() })
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("signed-in"))
+    await session.signOut()
+    expect(session.state.getSnapshot()).toBe("needs-sign-in")
+    expect(session.tunnel?.unheard.getSnapshot()).toBe(true)
+    // Paired again with a fresh code: nothing left unheard.
+    session.signIn("K7QM-2D9X-PR4T-HV8N")
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("signed-in"))
+    expect(session.tunnel?.unheard.getSnapshot()).toBe(false)
+    told.mockResolvedValueOnce({ told: true })
+    await session.signOut()
+    expect(session.tunnel?.unheard.getSnapshot()).toBe(false)
+  })
+
+  it("signs out from Can't reach, and stops reaching its computer meanwhile", async () => {
+    let answer: (told: { told: boolean }) => void = () => {}
+    const signOut = vi.fn<() => Promise<{ told: boolean }>>(
+      () => new Promise((resolve) => (answer = resolve)),
+    )
+    const { session, connect } = page({
+      cookie: true,
+      first: new WireError("DISCONNECTED", "Gone."),
+      // Not again before the sign-out: what reaches the computer meanwhile is the sign-out's.
+      retryMs: () => 10_000,
+      signOut,
+      tunnel: over(),
+    })
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("unreachable"))
+    const tries = connect.mock.calls.length
+    const out = session.signOut()
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(connect).toHaveBeenCalledTimes(tries)
+    answer({ told: false })
+    await out
+    expect(session.state.getSnapshot()).toBe("needs-sign-in")
+    expect(session.tunnel?.unheard.getSnapshot()).toBe(true)
+  })
+
+  it("goes on reaching its computer where Can't reach's sign-out failed", async () => {
+    const failed = new Error("Storage is blocked.")
+    let wait = 10_000
+    const { session } = page({
+      cookie: true,
+      first: new WireError("DISCONNECTED", "Gone."),
+      retryMs: () => wait,
+      signOut: async () => Promise.reject(failed),
+      tunnel: over(),
+    })
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("unreachable"))
+    wait = 10
+    await expect(session.signOut()).rejects.toBe(failed)
+    expect(session.state.getSnapshot()).toBe("unreachable")
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("signed-in"))
+  })
+
+  it("stays signed in where the phone couldn't sign out", async () => {
+    const failed = new Error("Storage is blocked.")
+    const { session } = page({
+      cookie: true,
+      signOut: async () => Promise.reject(failed),
+      tunnel: over(),
+    })
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("signed-in"))
+    await expect(session.signOut()).rejects.toBe(failed)
+    expect(session.state.getSnapshot()).toBe("signed-in")
+    expect(session.tunnel?.unheard.getSnapshot()).toBe(false)
+  })
+
+  it("forgets an unheard sign-out once another tab pairs the phone again", async () => {
+    const { session, tabs: other } = page({
+      cookie: true,
+      signOut: async () => ({ told: false }),
+      tunnel: over(),
+    })
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("signed-in"))
+    await session.signOut()
+    expect(session.tunnel?.unheard.getSnapshot()).toBe(true)
+    other.hear("signed-in")
+    await vi.waitFor(() => expect(session.state.getSnapshot()).toBe("signed-in"))
+    expect(session.tunnel?.unheard.getSnapshot()).toBe(false)
   })
 })

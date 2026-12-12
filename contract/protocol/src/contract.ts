@@ -105,6 +105,7 @@ import {
   sessionPatch,
   workspaceSession,
 } from "./projects.js"
+import { serverState, serverUpdateAnswer, serverUpdateSince } from "./server.js"
 import { runnerSettingsChange, runnerSettingsState } from "./settings.js"
 import { sliceChange } from "./slices.js"
 import {
@@ -1402,7 +1403,10 @@ export const contract = {
       .meta({ since: 39 })
       .input(z.void())
       .output(eventIterator(z.array(deviceSignIn).max(maxDeviceSignIns))),
-    // Marks sign-ins read, for every frontend; ids it doesn't keep are skipped.
+    // Marks sign-ins read, for every frontend; ids it doesn't keep are skipped. The owner's alone
+    // (from revision 48; before, any device's): a device that signed in by a link someone else
+    // saw would read its own note, and the person would never hear of it. FORBIDDEN to a device
+    // (the runner's gate, as `mint`).
     readSignIns: procedure
       .meta({ since: 39 })
       .input(z.strictObject({ ids: z.array(z.string().min(1).max(64)).max(maxDeviceSignIns) }))
@@ -1435,9 +1439,9 @@ export const contract = {
     // address that isn't one is a CONFLICT, and so is `rebind` while the tunnel is off. Answers
     // the settings as they then are.
     set: procedure.meta({ since: 46, scope: "owner" }).input(tunnelChange).output(tunnelSettings),
-    // A pairing link for a phone: one use, ten minutes, this slot and relay. A CONFLICT while the
-    // tunnel is off, the relay is paused or unreached, or shares no channel version with this
-    // runner.
+    // A pairing link for a phone: one use, ten minutes, this slot and relay; a new one ends the one
+    // before it. A CONFLICT while the tunnel is off, the relay is paused or unreached, or shares no
+    // channel version with this runner.
     invite: procedure.meta({ since: 46, scope: "owner" }).input(z.void()).output(tunnelInvite),
     // "Forget every phone": new host keys and so a new slot; every phone of the old slot is
     // signed out and its connections end, and unspent links stop working. Answers how many
@@ -1448,6 +1452,38 @@ export const contract = {
       .output(z.strictObject({ phones: z.number().int().min(0) })),
     // How it stands now.
     status: procedure.meta({ since: 46, scope: "owner" }).input(z.void()).output(tunnelStatus),
+    // How it stands now, then again on each change (on or off, connected, the relay's state, a
+    // problem, the binding, the phones, the slot), at most one each 100 ms. Ends with the
+    // connection. This fork checks for 48 because its own runner at 47 predates this stream.
+    watch: procedure
+      .meta({ since: 48, scope: "owner" })
+      .input(z.void())
+      .output(eventIterator(tunnelStatus)),
+  },
+  // A headless server's updates (revision 49; dev-docs/server.md, "Updating from a frontend").
+  // The owner's and a device's: a device may already run `novadeck-server update` in a terminal
+  // here. Null where the runner isn't a server install, as a desktop app's or a dev run's.
+  server: {
+    // What it runs, the newest release on its channel as last checked, and its update.
+    state: procedure
+      .meta({ since: serverUpdateSince })
+      .input(z.void())
+      .output(serverState.nullable()),
+    // The state, then again on each change: an update's phase, a check, how the last one ended.
+    // Ends with the connection, which an update's restart ends.
+    watch: procedure
+      .meta({ since: serverUpdateSince })
+      .input(z.void())
+      .output(eventIterator(serverState.nullable())),
+    // Checks for the newest release now, unless it checked in the last minute; answers the state.
+    check: procedure
+      .meta({ since: serverUpdateSince })
+      .input(z.void())
+      .output(serverState.nullable()),
+    // Starts what `novadeck-server update` does: the newest release on its channel, checked
+    // against its SHA256SUMS and attestation, then a restart. It names no release, so nothing
+    // else can be installed. Answers once it has started, or why it didn't; `watch` follows it.
+    update: procedure.meta({ since: serverUpdateSince }).input(z.void()).output(serverUpdateAnswer),
   },
   // Other runners this one is linked to (dev-docs/backend-api.md, "Machines"). The owner's
   // and a device's: a device may already run any command here.

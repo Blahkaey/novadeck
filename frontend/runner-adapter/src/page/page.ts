@@ -8,7 +8,7 @@ import type { Transport } from "@novadeck/wire/client"
 import { CodeRefused, SignInClosed } from "./http"
 import type { PageTabs, TabNews } from "./tabs"
 import { cookieSocket } from "./transport"
-import { outdated } from "./tunnel"
+import { outdated, unchecked } from "./tunnel"
 
 // The page a runner serves to a browser (architecture/multi-runner-3b-ui.md): how it stands
 // before the app shows, and signing in and out. The page is a device of its own runner, signed in
@@ -24,8 +24,13 @@ export type PageOptions = {
   // Trades a code for the cookie (`httpSignIn`), resolving the device it made: rejects with
   // `CodeRefused`, or as unreachable.
   readonly signIn: (code: string, name: string) => Promise<string | undefined>
+  // The command a person runs the runner by in its shell (`httpCommand`), asked once; none
+  // names none.
+  readonly command?: () => Promise<string | null>
   // Revokes this device and clears the cookie (`httpSignOut`).
-  readonly signOut: () => Promise<void>
+  // Resolves once signed out. Over the tunnel it says whether the computer heard it (`told`):
+  // the phone's key goes either way.
+  readonly signOut: () => Promise<void | { readonly told: boolean }>
   // The sign-in code in the page's address (`#sign-in=<code>`), then taken out of it.
   readonly fragment?: {
     readonly read: () => string
@@ -90,7 +95,18 @@ export const pageSession = (options: PageOptions): PageSession => {
   const awayMs = options.awayMs ?? 10_000
   // Until the runner answers, the page checks the sign-in it may hold (a cookie, a phone's key).
   const state = createStore<PageState>("checking")
+  // Over the tunnel: signed out while the computer couldn't be told, until it pairs again.
+  const unheard = createStore(false)
+  // Whether the last try to reach the computer failed its check, rather than found it away.
+  const uncheckedLast = createStore(false)
   const closedWhy = createStore<Closed | null>(null)
+  const command = createStore<string | null>(null)
+  void options.command?.().then(
+    (said) => {
+      if (!closed) command.update(() => said)
+    },
+    () => {},
+  )
   const session = createStore(0)
   const reassigned = createStore(0)
   let closed = false
@@ -111,10 +127,13 @@ export const pageSession = (options: PageOptions): PageSession => {
   const set = (next: PageState, why: Closed | null = null): void => {
     if (closed) return
     closedWhy.update(() => (next === "sign-in-closed" ? why : null))
+    if (next !== "unreachable") uncheckedLast.update(() => false)
     state.update(() => next)
   }
   // A sign-in became current: the app starts again on it.
   const begin = (): void => {
+    // Signed in, here or by another tab: an earlier sign-out's unheard is old news.
+    unheard.update(() => false)
     set("signed-in")
     session.update((count) => count + 1)
   }
@@ -204,6 +223,9 @@ export const pageSession = (options: PageOptions): PageSession => {
       .catch(() => {})
   }
 
+  // While this phone signs itself out (from Can't reach too): the page stops reaching its computer.
+  let signingOut = false
+
   const schedule = (): void => {
     clearTimeout(timer)
     timer = setTimeout(() => void reach(), retryMs(attempt))
@@ -231,6 +253,7 @@ export const pageSession = (options: PageOptions): PageSession => {
       else if (unauthorized(error)) refused(refusalOf(error), as)
       else {
         set("unreachable")
+        uncheckedLast.update(() => unchecked(error))
         schedule()
       }
     }
@@ -241,7 +264,7 @@ export const pageSession = (options: PageOptions): PageSession => {
   const reach = async (): Promise<void> => {
     clearTimeout(timer)
     const now = state.getSnapshot()
-    if (closed || (now !== "unreachable" && now !== "sign-in-closed")) return
+    if (closed || signingOut || (now !== "unreachable" && now !== "sign-in-closed")) return
     if (pending !== undefined) await trade(pending)
     else {
       set("checking")
@@ -254,6 +277,7 @@ export const pageSession = (options: PageOptions): PageSession => {
     set("signing-in")
     try {
       device = await options.signIn(code, name)
+      unheard.update(() => false)
     } catch (error) {
       if (closed) return
       const part = outdated(error)
@@ -272,7 +296,11 @@ export const pageSession = (options: PageOptions): PageSession => {
         pending = undefined
         await probe("code-refused")
       } else {
+        // A connection that failed its check never reached the code, which runs out meanwhile:
+        // it isn't traded again, and a fresh one is asked for once the computer is reached.
+        if (unchecked(error)) pending = undefined
         set("unreachable")
+        uncheckedLast.update(() => unchecked(error))
         schedule()
       }
       return
@@ -333,6 +361,7 @@ export const pageSession = (options: PageOptions): PageSession => {
   return {
     state,
     closed: closedWhy,
+    command,
     session,
     signIn: (text) => {
       if (asking(state.getSnapshot())) return
@@ -356,13 +385,21 @@ export const pageSession = (options: PageOptions): PageSession => {
       // Its own refusal, as the revoke ends the connection, is this sign-out's, not news.
       stopEnd?.()
       stopEnd = undefined
+      signingOut = true
+      clearTimeout(timer)
+      let answer: Awaited<ReturnType<PageOptions["signOut"]>>
       try {
-        await options.signOut()
+        answer = await options.signOut()
       } catch (error) {
-        // Not signed out: the app runs on as it was, and the person is told.
+        // Not signed out: the app runs on as it was, or the page goes on reaching its computer,
+        // and the person is told.
         if (current) watchEnd(current)
+        if (state.getSnapshot() === "unreachable") schedule()
         throw error
+      } finally {
+        signingOut = false
       }
+      unheard.update(() => answer?.told === false)
       pending = undefined
       signIns += 1
       device = undefined
@@ -394,7 +431,9 @@ export const pageSession = (options: PageOptions): PageSession => {
     },
     current: () => current,
     device: () => device,
-    ...(options.tunnel && { tunnel: { pair: options.tunnel.pair } }),
+    ...(options.tunnel && {
+      tunnel: { pair: options.tunnel.pair, unheard, unchecked: uncheckedLast },
+    }),
     reassigned,
     close: () => {
       closed = true

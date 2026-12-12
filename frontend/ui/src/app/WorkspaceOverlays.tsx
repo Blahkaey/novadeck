@@ -29,6 +29,7 @@ import type { UninstallValue } from "../preferences/UninstallApp"
 import type { VoiceAddon } from "../preferences/VoiceInput"
 import { WelcomeDialog } from "../preferences/WelcomeDialog"
 import { CrashLoopDialog } from "../shell/CrashLoopDialog"
+import { useDesktop } from "../shell/desktop"
 import { FilesExcludeList } from "../sidebar/FilesExcludeList"
 import {
   ApprovalDialog,
@@ -496,6 +497,7 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
   const voice = useVoice(backend.voice)
   const murmur = useMurmur(useShownMurmur(backend))
   const { go, closeDialog } = navigation
+  const desktop = useDesktop()
   const { chooseRecent, updatePreferences, openSearchResult, closeSwitcher } = commands
   const { confirmClose, cancelClose, retryAfterCrashLoop, dismissCrashLoop } = commands
   const { confirmMove, cancelMove, answerLeave } = commands
@@ -813,7 +815,8 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
               />
             ),
           })}
-          onTabChange={(next) => go({ section: next })}
+          onTabChange={(next, replace) => go({ section: next }, replace)}
+          phone={!desktop}
           onChange={updatePreferences}
           onClose={closeDialog}
           {...(transcripts ? { transcripts } : {})}
@@ -840,7 +843,9 @@ export const WorkspaceOverlays = memo((): React.JSX.Element => {
           {...(backend.openLogs ? { logs: backend.openLogs } : {})}
           {...(uninstall ? { uninstall } : {})}
           {...(backend.machineLinks ? { machineLinks: backend.machineLinks } : {})}
+          {...(backend.serverUpdates ? { serverUpdates: backend.serverUpdates } : {})}
           {...(backend.machines ? { machines: backend.machines } : {})}
+          {...(backend.thisPhone ? { thisPhone: backend.thisPhone } : {})}
           {...(backend.forges
             ? {
                 forges: {

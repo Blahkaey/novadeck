@@ -77,6 +77,24 @@ const setUp = () => {
 }
 
 describe("a phone's key on the tunnel", () => {
+  it("is seen only once its proof checked out: a lookup before it notes nothing", () => {
+    const { devices, signIn, later } = setUp()
+    const { id } = signIn()
+    const seen = () => devices.list().find((device) => device.id === id)?.lastSeenAt
+    later(1_000)
+    // A bootstrap `hello`'s lookup, before the signature is checked.
+    expect(devices.admitKey(id, slot, { seen: false })).toEqual({ device: { id, name: "Pixel" } })
+    expect(seen()).toBeNull()
+    // Bound, its proof good.
+    devices.seenKey(id)
+    expect(seen()).toBe(2_000)
+    // A revoked one isn't seen again.
+    later(1_000)
+    devices.revoke(id, { principal: { owner: true } } as never)
+    devices.seenKey(id)
+    expect(seen()).toBeUndefined()
+  })
+
   it("signs in with a tunnel code, bound to the slot, and is admitted from there only", () => {
     const { devices, signIn, store } = setUp()
     const { answer, id, publicKey } = signIn()
@@ -162,12 +180,15 @@ describe("a phone's key on the tunnel", () => {
 
   it("retires the earlier device it replaces, once kept, ending its connections", () => {
     const { devices, signIn, revoked } = setUp()
+    const ended: string[] = []
+    devices.onEnded((device, why) => void ended.push(`${device} ${why}`))
     const first = signIn()
     const second = signIn(newKey(), { replaces: first.id })
     expect(second.answer).toEqual({ device: second.id })
     expect(devices.admitKey(first.id, slot)).toEqual({ refused: "revoked" })
     expect(revoked).toEqual([first.id])
     expect(devices.admitKey(second.id, slot)).toEqual({ device: { id: second.id, name: "Pixel" } })
+    expect(ended).toEqual([`${first.id} replaced`])
   })
 
   it("answers a retried sign-in that replaced a device as known-key, not as bad-proof", () => {
@@ -227,6 +248,55 @@ describe("a phone's key on the tunnel", () => {
     expect(devices.admitKey(one.id, slot)).toEqual({ refused: "revoked" })
     // A proof by it is refused as revoked, not as unknown.
     expect(devices.keyOf(one.id)).toBeDefined()
+  })
+
+  it("signs itself out over its own connection, a key's device only, once", () => {
+    const { devices, signIn, store } = setUp()
+    const one = signIn()
+    expect(devices.signOutKey(one.id)).toBe(true)
+    expect(devices.admitKey(one.id, slot)).toEqual({ refused: "revoked" })
+    expect(devices.signOutKey(one.id)).toBe(false)
+    // A credential's device isn't signed out this way.
+    store.devices.add({
+      id: "c".repeat(22),
+      name: "Laptop",
+      secretHash: new Uint8Array(32),
+      createdAt: 1,
+    })
+    expect(devices.signOutKey("c".repeat(22))).toBe(false)
+    expect(devices.signOutKey("u".repeat(22))).toBe(false)
+  })
+
+  it("tells the tunnel of every device revoked, by any path, until it stops listening", () => {
+    const { devices, signIn } = setUp()
+    const ended: string[] = []
+    const stop = devices.onEnded((device, why) => void ended.push(`${device} ${why}`))
+    const [one, two, three] = [signIn(), signIn(), signIn()]
+    devices.revoke(one.id, owner)
+    devices.signOutKey(two.id)
+    stop()
+    devices.revoke(three.id, owner)
+    expect(ended).toEqual([`${one.id} revoked`, `${two.id} signed-out`])
+  })
+
+  it("signs out every phone's key, or those of any origin but one, never a credential's", () => {
+    const { devices, signIn, store } = setUp()
+    const here = signIn()
+    const elsewhere = signIn(newKey(), { origin: "https://other.novadeck.link" })
+    store.devices.add({
+      id: "c".repeat(22),
+      name: "Laptop",
+      secretHash: new Uint8Array(32),
+      createdAt: 1,
+    })
+    expect(devices.revokeKeys(slot)).toBe(1)
+    expect(devices.admitKey(elsewhere.id, "https://other.novadeck.link")).toEqual({
+      refused: "revoked",
+    })
+    expect(devices.admitKey(here.id, slot)).toMatchObject({ device: { id: here.id } })
+    expect(devices.revokeKeys()).toBe(1)
+    expect(devices.admitKey(here.id, slot)).toEqual({ refused: "revoked" })
+    expect(store.devices.find("c".repeat(22))?.revokedAt).toBeNull()
   })
 
   it("can't invite another device from a phone on the tunnel", () => {

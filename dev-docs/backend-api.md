@@ -131,7 +131,11 @@ only where the transcript key comes from and the desktop's watch on its main pro
   (`/run/secrets/transcript.key`). A lost key loses the saved transcripts, nothing else.
   The desktop app keeps its key behind the system's keychain instead.
 - **Its own page.** `pnpm build:server` builds the runner and the web page it serves at `/`
-  (Experimental, 3b.1), into the runner's `dist/web`; `NOVADECK_WEB` names another folder. The
+  (Experimental, 3b.1), into the runner's `dist/web`; `NOVADECK_WEB` names another folder.
+  Beside that folder go `build.manifest` and `build.statement`, which say what a phone may load
+  of the page over the tunnel, and in it `index.tunnel.html`, the index's tunnel form, which
+  the page's own address never serves. `NOVADECK_WEB_BUILD` names a build made already (CI's
+  Web Build), which is taken as it is in place of building one. The
   page is served only while the person's Experimental Machines switch is on there (the
   `machines` person preference, read at each request; the runner's `sign-in` command turns it
   on), and is 404 otherwise, as it is with no build. The page is the web app built with
@@ -856,6 +860,12 @@ architecture/multi-runner-frontend.md, "Step 3b"; `devices/sign-in.ts`):
   `@novadeck/protocol` reads one as the person types or pastes it (any case, spaces and dashes
   anywhere, O as 0, I and L as 1, or the whole link), into the only form a handshake takes. The
   runner's command prints one: `pnpm --filter @novadeck/runner start sign-in`.
+- **Where the page says to make one.** `GET /api/status` answers `{ status: "ready", command? }`:
+  `command` is what a person runs the runner by in its shell: the file name of
+  `NOVADECK_SERVER_COMMAND`, which `novadeck-server` sets to itself. The sign-in page names
+  `<command> sign-in` as a way to a code only where it is told one: a desktop app's runner, or one
+  run from the repository, says none, and the page then points to Preferences alone rather than
+  guess.
 - **Trading it.** The page posts it to the runner's listener, `POST /sign-in` with
   `{ code, name }` (`account.ts`), from the runner's own page or a `CORS_ORIGINS` one (the
   request's `Origin`; a trusted one elsewhere, as `pnpm dev:web`'s, gets credentialed CORS). It
@@ -900,7 +910,11 @@ architecture/multi-runner-frontend.md, "Step 3b"; `devices/sign-in.ts`):
 - **Sign-ins told.** Each page signed in is a notice (`devices.signIns`, a live list of the
   newest 16, newest first: `{ id, device: { id, name }, at, read }`, kept in the store,
   `device_sign_ins`), told once for the person, not once per frontend: `devices.readSignIns({
-  ids })` marks them read for every frontend, and a device signed out has its notices read too.
+  ids })` marks them read for every frontend, and a device the owner signs out has its notices
+  read too (one signed out by itself or another device keeps them unread, from revision 48).
+  From revision 48 only the owner marks them read: a device is FORBIDDEN, so one that signed in
+  by a link someone else saw can't read its own notice before the person does. A frontend that
+  isn't the owner (a page, another machine's app) keeps its reads to itself.
   The UI turns them into Inbox notes ("Firefox on Android signed in through vps"), naming the
   device as `devices.list` calls it now, and as the notice does once it is signed out.
 - **Its door.** `devices.door()` says where a phone or browser comes in through this runner:
@@ -1238,8 +1252,8 @@ the listener is for phones, browsers and other machines.
 - **What comes in.** The server's listener's parts, on a runner it doesn't own (`openRunner`
   in `server.ts`): `/api/rpc` for devices (a page's cookie, a ticket, a device's credential), the
   link path for linked runners, `POST /sign-in` and `/sign-out`, and the runner's own page, the
-  web build the app ships in `resources/web` (`dist-served` in development, made by the app's
-  `build`). No owner's token comes in over the network: the runner has none. While it listens,
+  web build the app ships in `resources/served/web` (`dist-served/web` in development, made or
+  taken by the app's `build`), with the files that say what the build holds beside that folder. No owner's token comes in over the network: the runner has none. While it listens,
   `devices.door()` is the page at `url`, `devices.invite` and `machines.invite` make links
   there, and a second desktop links to this one as to a server. Off, or failed, the door is
   `desktop` again, sessions that came in through it end, and devices stay signed in for when
@@ -1275,10 +1289,46 @@ start; any other from the first to ask, a watcher or a callback (`RunnerOptions.
 it may make these calls as main does; the first key settles it, and main hands it over as its
 connection comes up, before the window's.
 
+### Server updates
+
+A headless server updates itself for a frontend (dev-docs/server.md, "Updating from a
+frontend"). The calls are `server.*` (revision 49), for the owner and any device: a device can
+already run `novadeck-server update` in a terminal there, so the call gives it no new power. A
+runner that isn't a server install (a desktop app's, a dev run's) answers null, and refuses
+`update` as `not-a-server`.
+
+- `server.state` answers `{ version, channel, blocked, newest, available, update, last? }`:
+  - `version`, the release it runs, and `channel`, `stable` or `prerelease`;
+  - `blocked`: `no-service` where it doesn't run as its systemd service (started by hand, or
+    with no systemd user manager), so it can't restart itself; else null;
+  - `newest`: the newest release on the channel as last checked, `{ version, checkedAt,
+    failed? }`, or null before the first check. It checks when the runner starts and hourly.
+    `failed` is `{ reason, words }`, with `reason` one of `unreachable` (GitHub can't be
+    reached), `no-server` (the channel's newest shipped without the server) or `other`, and
+    the installer's own words;
+  - `available`: `newest.version` is newer than `version`;
+  - `update`: `{ phase, since, to?, words? }`. `phase` is `idle`, `starting`, `downloading`,
+    `verifying`, `installing`, `restarting` or `failed` (with `words`);
+  - `last`: how the last update that ended ended, `{ at, from, to, ok, words? }`, kept across
+    the restart. `from` is the release the server ran when it started. One that found nothing
+    newer is ok, to its own release.
+- `server.watch` answers the state, then again on each change. The update's restart ends the
+  connection; the runner after it answers how the update ended in `last`.
+- `server.check` checks now, unless it checked in the last minute, and answers the state.
+- `server.update` starts `novadeck-server update` and answers `{ ok: true }` once it has
+  started, or `{ ok: false, refused, words }`. `refused` is `not-a-server`, `no-service`,
+  `updating`, `up-to-date`, `unreachable`, `no-server` or `other`. It looks again first where
+  its last look is over five minutes old. It names no release: it installs the newest on the
+  server's channel, checked as `novadeck-server update` checks it, and nothing else.
+
+A linked runner tells its state on `link.roster` (a `server` change, from 49), and
+`machines.list` shows it as `machine.server`: null for a runner that isn't a server install,
+absent for one before 49, and as last told while its link is down.
+
 ### Tunnel
 
 A phone reaches this computer from anywhere through a blind relay, end to end encrypted
-(`architecture/tunnel-design.md`). The calls are `tunnel.*` (revision 46), scoped to the owner:
+(`architecture/tunnel-design.md`). The calls are `tunnel.*` (revisions 46 and 47), scoped to the owner:
 a device is FORBIDDEN, and a linked runner or an invite may not call them. A runner with no
 tunnel answers each with CONFLICT ("This runner has no tunnel."), so a UI offers the tunnel only
 to a runner at 46 whose `tunnel.get` answers.
@@ -1289,11 +1339,16 @@ to a runner at 46 whose `tunnel.get` answers.
 - `tunnel.set` changes it: each field left out stays, and a secret of null forgets it.
   - Turning the tunnel on the first time makes its host keys.
   - A relay address that isn't one is a CONFLICT.
+  - A secret is kept with the relay it was set for, and sent to that relay only. A change of
+    relay forgets it, unless the same call sets the new relay's; so does a start on another
+    relay, such as a server's after its `NOVADECK_TUNNEL_URL` changed. (A secret kept before
+    schema 33 stays only where the tunnel named its relay.)
   - `rebind: true` is "Use this relay for this computer": it takes an owner-mode relay that
     serves one computer at a time over from the one it serves.
   - It answers the settings as they then are.
 - `tunnel.invite` makes a pairing link, `{ url, expiresAt }`: one use, ten minutes, this slot
-  and relay. It is a CONFLICT while the tunnel is off, the relay is paused or unreached, or the
+  and relay. Only the newest is good: a new one ends the one before it, spent or not, so a link
+  someone else saw stops working once the person makes another. It is a CONFLICT while the tunnel is off, the relay is paused or unreached, or the
   relay shares no channel version with this runner.
 - `tunnel.forget` is "Forget every phone". It makes new host keys, and so a new slot. Every
   phone of the old slot is signed out and its connections end, and unspent links stop working.
@@ -1304,8 +1359,84 @@ to a runner at 46 whose `tunnel.get` answers.
   - `connected`;
   - `relayState`: `ok`, `paused`, `unconfigured` or `unknown`;
   - `binding`: for a relay that serves one computer at a time, `this`, `other` or `none`;
-  - `problem`, in words, where something is wrong;
-  - `phones`, the phones paired on this slot.
+  - `problem`, in words, where something is wrong: only while it's on, except Machines off and
+    a build with no channel library, which it says while off too;
+  - `phones`, the phones paired on this slot: the number a relay change signs out;
+  - from revision 47, `library`: `present` or `missing`, whether this build has the channel
+    library at all, known with the tunnel off. Older releases have none; releases whose runner
+    depends on `@novadeck/link-client` carry it, so from them `missing` is a build that couldn't
+    load it (the runner's log says why, `tunnel.library`);
+  - from revision 47, `reason`: `problem`'s kind, for a UI's own words. The kinds are
+    `machines-off`, `no-library`, `bad-address`, `unreachable`, `reconnecting`, `clock`,
+    `unconfigured`, `secret`, `paused`, `full`, `other-computer`, `replaced`, `update-novadeck`,
+    `update-relay`, `limits`, and `refused` (which a UI also reads a kind it doesn't know as).
+- `tunnel.watch` (revision 47) answers the status now, then again on each change, gathered for
+  100 ms, and never the same twice in a row. It ends with the connection. A UI follows it while
+  the setting shows. This fork polls `tunnel.status` every few seconds below revision 48,
+  because its previous runner at revision 47 lacks the stream.
+
+A phone loads the runner's own page through the relay, over a bootstrap connection of the
+channel library (the workspace's `architecture/signed-builds-rfc.md`, §3). The runner answers
+it two ways:
+
+- `page.signed` (the library from 0.2.0): the page's build as its release made it. The answer
+  is the exact bytes of the `build.statement` and `build.manifest` beside the web folder, and
+  of `build.sig` where a release signed it; nothing is parsed and written again on the way. The
+  connection's `page.file` calls are then answered by that build's id (the SHA-256 of the
+  statement): each path with the file the manifest names for it, `index.html` with
+  `index.tunnel.html`, from the bytes that were hashed. A phone that began with one build ends
+  with its files, though the folder holds the next by then.
+- `page.manifest`: the older form, made by the runner for its slot's origin, and its files. It
+  is still answered, for a loader or a relay from before signed builds.
+
+The runner ships a library that asks for the signed build (0.2.0, which names `page.signed`
+among its `bootstrapOps`; a test holds it to that). A library from before it (0.1.0, which names
+no bootstrap operations) is given no handler, and for that runner nothing below is done or
+said: its phones load the older form, made from the folder as it is.
+
+Before the runner answers `page.signed` it holds the folder to the manifest: every file there,
+at its size and hash (the folder check, `tunnel/signed.ts`).
+
+- **When the tunnel is turned on**, the folder is read afresh.
+- **When a phone asks**, a folder found right before is read again only once it has changed:
+  the statement, the signature, the manifest, or any file the manifest lists (which file, how
+  long, when last written). A folder found wrong is read again each time, so one put right is
+  seen at once.
+- **When the runner starts with the tunnel on**, it only looks: the files beside the folder, and
+  each listed file there at its size, with none of the page read. That sees what an update that
+  broke off leaves behind; a file changed at the same length waits for the next of the two above.
+
+A folder that isn't its build is an install whose files have changed. `tunnel.status` says so
+in `problem` while connected (`reason: refused`: to install Novadeck again or build its page
+again, and which file), and the log has `tunnel.damaged`. The phone's `page.signed` fails, and it
+is offered no older form in its place: a folder with no `build.statement` is said the same way.
+Files are always answered from the bytes that were hashed, so a phone is never handed one its
+manifest doesn't name. A check that read the folder while it changed still answers its phone,
+and neither says nor takes back anything about the folder: the next one reads it again.
+
+The runner takes nothing from a relay on trust, as one can be broken or hostile; whatever it
+answers ends at the tunnel, never the runner, which runs the person's terminals too:
+
+- `/version` and `/r1/state` are read up to 16 KiB and checked against their schema; anything
+  else is a relay that didn't answer (`unreachable`), tried again on the backoff;
+- the relay's clock is taken only within 5 minutes of the computer's. Past that the admission
+  goes on the computer's own clock, and a refusal says `clock`, so a relay that once answered far
+  ahead can't have the computer sign admissions to replay later;
+- a relay's message is at most 4 KiB on the control socket and 64 KiB on a data socket;
+- `open` takes only a pair token (43 characters of base64url), at the host's own rate of 8 a
+  second with a burst of 16, twice the relay's. Past it, and where the library can't dial, it
+  answers `busy`;
+- the reads follow no redirect, and a control socket closed soon after its admission (under a
+  minute) waits on the backoff before the next, whatever the close; a 4006's `retry=` is taken
+  between 1 s and 5 minutes;
+- a step that throws is logged (`tunnel.failed`) and tried again on the backoff.
+
+A slot the relay's operator turned away (`DENY_SLOTS`, contract 1, §1.12) answers `403 denied` on
+`/version`, `/r1/state` and admission, and closes its sockets `4003 denied`. The runner then says so
+(`refused`: the operator turned this computer away; another relay, or Forget's new address, works
+now) and parks, as for a pause, reading `/r1/state` once an hour, not every 10 minutes, and
+admitting again once it reads the relay lets it in. `tunnel.invite` is a CONFLICT that says the
+same.
 
 ### Wire contract
 

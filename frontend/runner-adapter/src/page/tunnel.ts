@@ -70,6 +70,18 @@ export class RelayOutdated extends Error {
  */
 export const relayOutdated = (error: unknown): boolean => outdated(error) === "relay"
 
+/** The cause where a channel handshake with the key this phone pinned didn't check out. */
+export class ConnectionUnchecked extends Error {
+  override readonly name = "ConnectionUnchecked"
+}
+
+/** Whether `error`, or an error it was caused by, is a handshake that didn't check out. */
+export const unchecked = (error: unknown): boolean => {
+  for (let each = error; each instanceof Error; each = each.cause)
+    if (each instanceof ConnectionUnchecked) return true
+  return false
+}
+
 /** Raised where the computer says its Novadeck is too old for this page (4005 `update-host`). */
 export class ComputerOutdated extends Error {
   override readonly name = "ComputerOutdated"
@@ -317,9 +329,16 @@ const failure = (error: unknown): WireError<RunnerErrorCode> => {
       "This link is for another computer than the one this phone paired with.",
       { cause: error },
     )
-  // The computer behind the relay doesn't hold the key this phone pinned: no retry mends that.
+  // The handshake with the key this phone pinned didn't check out: a relay changed a byte, or the
+  // computer couldn't read it. Never a reason to pair again: a computer with a new key has a new
+  // slot, so this one's key never changes, and a new QR code for it carries the same key. The
+  // page tries again as for any lost connection, and its screen says what failed (`unchecked`).
   if (kindOf(error) === "handshake")
-    return new WireError("UNAUTHORIZED", "This phone needs to pair again.", { cause: error })
+    return new WireError(
+      "DISCONNECTED",
+      "Novadeck couldn't check the connection to the computer.",
+      { cause: new ConnectionUnchecked("handshake", { cause: error }) },
+    )
   return new WireError("DISCONNECTED", "Novadeck can't reach the computer.", { cause: error })
 }
 
@@ -349,6 +368,26 @@ export const tunnelSignIn =
   }
 
 /** Signs this phone out of its computer, and forgets its key here even where it can't tell it. */
-export const tunnelSignOut = (guest: () => Promise<TunnelGuest>) => async (): Promise<void> => {
-  await (await guest()).signOut()
-}
+/**
+ * Signs this phone out: the computer is told where it can be, and the phone's key goes either way
+ * (client/API.md's `signOut`). `told` says whether the computer heard it.
+ *
+ * The computer is waited for `waitMs` (15 s): away, the relay would hold the sign-out until its
+ * own 10-minute deadline, and signOut takes the abort as not told, the key going all the same.
+ * signOut can reject after the key went (its pending device's delete failing, or after the
+ * computer heard it): with no active device left here this phone is signed out, and its computer,
+ * maybe not told, may still list it. A pending one left over goes with the next sign-in.
+ */
+export const tunnelSignOut =
+  (guest: () => Promise<TunnelGuest>, waitMs = 15_000) =>
+  async (): Promise<{ readonly told: boolean }> => {
+    const link = await guest()
+    try {
+      const { told } = await link.signOut({ signal: AbortSignal.timeout(waitMs) })
+      return { told }
+    } catch (error) {
+      const left = await link.device().catch(() => undefined)
+      if (left === null || left?.state === "pending") return { told: false }
+      throw error
+    }
+  }

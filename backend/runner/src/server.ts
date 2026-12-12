@@ -16,12 +16,18 @@ export type ServerOptions = HttpOptions &
     name?: string
     /** Where other runners reach this one to link; see `RunnerOptions.publicUrl`. */
     publicUrl?: string
+    /** The tunnel's relay where the person names none (NOVADECK_TUNNEL_URL). */
+    tunnelUrl?: string
+    /** Another built copy of the channel library, in place of the package (NOVADECK_LINK_CLIENT). */
+    linkClient?: string
     /** How this runner dials linked ones, for tests; see `RunnerOptions.linkSocket`. */
     linkSocket?: RunnerOptions["linkSocket"]
     /** Where agents are looked for and their login environment read; see `RunnerOptions.agents`. */
     agents?: RunnerOptions["agents"]
     /** The build's version; see `RunnerOptions.version`. */
     version?: string
+    /** A packaged server install; see `RunnerOptions.server`. */
+    server?: RunnerOptions["server"]
     /** Where the shell integration goes; see `RunnerOptions.shell`. */
     shell?: string
     /** Where pasted files go; see `RunnerOptions.uploads`. */
@@ -88,6 +94,13 @@ export const startServer = async (options: ServerOptions = {}): Promise<Server> 
     ...(options.database !== undefined && { database: options.database }),
     ...(options.name !== undefined && { name: options.name }),
     ...(options.publicUrl !== undefined && { publicUrl: options.publicUrl }),
+    // The tunnel: its relay and channel library where set, and phones anywhere load the same
+    // build this listener serves.
+    tunnel: {
+      ...(options.tunnelUrl !== undefined && { relay: options.tunnelUrl }),
+      ...(options.web !== undefined && { web: options.web }),
+      ...(options.linkClient !== undefined && { link: options.linkClient }),
+    },
     ...(options.linkSocket !== undefined && { linkSocket: options.linkSocket }),
     ...(options.agents !== undefined && { agents: options.agents }),
     // Phones and browsers come in on this listener, at its page, while there is a build of it.
@@ -95,6 +108,7 @@ export const startServer = async (options: ServerOptions = {}): Promise<Server> 
       pageBuilt: () => pageIn(options.web),
     },
     ...(options.version !== undefined && { version: options.version }),
+    ...(options.server !== undefined && { server: options.server }),
     ...(options.shell !== undefined && { shell: options.shell }),
     ...(options.uploads !== undefined && { uploads: options.uploads }),
     ...(options.dialogs !== undefined && { dialogs: options.dialogs }),

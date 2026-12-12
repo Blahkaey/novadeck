@@ -21,6 +21,12 @@ import { keyId, keyShaped, keyTokenPrefix } from "./key.js"
 import type { DeviceRecord, DeviceRecords, Via } from "./records.js"
 import { pageOf, SignIns, Tickets } from "./sign-in.js"
 
+/**
+ * Why a device ended: revoked (by the owner, a device, Forget, a relay change), replaced by the
+ * key that signed in in its place, or signed out by itself.
+ */
+export type DeviceEnd = "revoked" | "replaced" | "signed-out"
+
 /** What a device that calls `devices.mint` is told: only the owner may add a device. */
 export const mintForbidden = "Only the owner's connection can add a device."
 
@@ -133,6 +139,7 @@ export class Devices {
   private readonly listener: () => Listener | undefined
   private readonly noAddress: string
   private readonly told = new Set<(signIns: DeviceSignIn[]) => void>()
+  private readonly ends = new Set<(device: string, why: DeviceEnd) => void>()
 
   constructor(
     private readonly records: DeviceRecords,
@@ -406,9 +413,11 @@ export class Devices {
   /**
    * What a key device that proved itself over the tunnel is admitted as, from the slot's origin
    * `origin`: refused as every device is (revoked, expired); `false` from another origin, or for
-   * no key device at all. Never the owner.
+   * no key device at all. Never the owner. It notes the device seen now, unless `seen` is false:
+   * a lookup before the device's proof checked out (a bootstrap `hello`'s) changes nothing, and
+   * `seenKey` notes it once the proof did.
    */
-  admitKey(device: string, origin: string): Verdict {
+  admitKey(device: string, origin: string, options: { readonly seen?: boolean } = {}): Verdict {
     const record = this.records.find(device)
     if (record?.publicKey == null) return false
     if (record.revokedAt !== null) return { refused: "revoked" }
@@ -419,7 +428,45 @@ export class Devices {
       })
       return false
     }
+    if (options.seen === false) return { device: { id: record.id, name: record.name } }
     return this.admit(record)
+  }
+
+  /** Notes the key device `device` seen now, its proof checked out; none for one revoked. */
+  seenKey(device: string): void {
+    const record = this.records.find(device)
+    if (record?.publicKey != null && record.revokedAt === null) this.admit(record)
+  }
+
+  /**
+   * Signs out the key device `device` itself, over its own bootstrap connection; whether it was
+   * one not revoked.
+   */
+  signOutKey(device: string): boolean {
+    const record = this.records.find(device)
+    if (record?.publicKey == null || record.revokedAt !== null) return false
+    return this.revoked(record.id, record.id, "signed-out")
+  }
+
+  /**
+   * Revokes the phones' keys on the tunnel, ending their connections: every one ("Forget every
+   * phone"), or those bound to any origin but `keep` (the relay changed, and the new one admitted
+   * this computer). How many.
+   */
+  revokeKeys(keep?: string): number {
+    let revoked = 0
+    for (const { id, origin } of this.records.keys())
+      if (origin !== keep && this.revoked(id, null)) revoked += 1
+    return revoked
+  }
+
+  /**
+   * Calls `listener` with every device revoked, by any path, and why, until it is undone: the
+   * tunnel ends its connections, with the close the phone reads.
+   */
+  onEnded(listener: (device: string, why: DeviceEnd) => void): () => void {
+    this.ends.add(listener)
+    return () => this.ends.delete(listener)
   }
 
   /**
@@ -508,7 +555,7 @@ export class Devices {
       { data: { device: id, name, code, origin, replaced: replaced?.id ?? null } },
     )
     // The earlier device goes, here and on every linked machine: nothing would prove it again.
-    if (replaced !== undefined) this.revoked(replaced.id, id)
+    if (replaced !== undefined) this.revoked(replaced.id, id, "replaced")
     this.noteSignIn({ id, name }, createdAt)
     return token === undefined ? { id, name, createdAt } : { id, name, createdAt, token }
   }
@@ -700,16 +747,27 @@ export class Devices {
   }
 
   // Revokes the device `id` as `by` asked (a device, or null for the owner): its sessions and
-  // tickets end, its sign-ins are read, and one of this runner's own is revoked on every linked
-  // runner too. Whether it was one not revoked yet.
-  private revoked(id: string, by: string | null): boolean {
+  // tickets end, and one of this runner's own is revoked on every linked runner too. Its sign-ins
+  // are read where the owner signed it out, or a new key replaced it (which tells a sign-in of its
+  // own): never where a device did, so one that signed in by a link someone else saw can't sign
+  // itself out, or out of another device, to hide a sign-in from the person (revision 48). Whether
+  // it was one not revoked yet.
+  private revoked(id: string, by: string | null, why: DeviceEnd = "revoked"): boolean {
     if (!this.records.revoke(id, this.now())) return false
     this.log.info("device.revoked", "A device's credential was revoked.", {
       data: { device: id, by },
     })
     this.sessions?.revoke(id)
     this.tickets.drop(id)
-    if (this.records.readSignIns({ device: id }) > 0) this.tellSignIns()
+    // A listener that throws leaves the rest of the revocation to run.
+    for (const listener of this.ends)
+      try {
+        listener(id, why)
+      } catch (error) {
+        this.log.warn("device.ended", "A listener of revoked devices failed.", { err: error })
+      }
+    if ((by === null || why === "replaced") && this.records.readSignIns({ device: id }) > 0)
+      this.tellSignIns()
     const record = this.records.find(id)
     if (record !== undefined && record.via === null)
       for (const listener of this.revokes) listener({ id: record.id, name: record.name })

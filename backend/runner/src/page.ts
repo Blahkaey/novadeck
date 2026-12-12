@@ -20,7 +20,7 @@ export type PageOptions = {
 }
 
 // The files a web build holds, by extension; anything else is sent as bytes.
-const types: Readonly<Record<string, string>> = {
+export const types: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
@@ -44,6 +44,12 @@ const types: Readonly<Record<string, string>> = {
   ".ogg": "audio/ogg",
   ".txt": "text/plain; charset=utf-8",
 }
+
+/**
+ * The index a phone loads over the tunnel, written beside `index.html` when the page is built
+ * (tunnel/build.ts). Only the tunnel serves it, as `index.html`: the page itself never does.
+ */
+export const tunnelIndexFile = "index.tunnel.html"
 
 // A meta tag that sets a policy, its attributes in either order; an attribute's name stands
 // after a space, so `data-content` is no `content`.
@@ -92,8 +98,9 @@ export const pageIn = (folder: string | undefined): boolean => {
 }
 
 // The file under `folder` a request's path names, or none for one that leaves it, names a
-// hidden file or folder (the build's `.vite/` manifest), or can't be read as a path.
-const fileOf = (folder: string, path: string): string | undefined => {
+// hidden file or folder (the build's `.vite/` manifest) or the tunnel's index, or can't be read
+// as a path.
+export const fileOf = (folder: string, path: string): string | undefined => {
   let text: string
   try {
     text = decodeURIComponent(path)
@@ -103,14 +110,56 @@ const fileOf = (folder: string, path: string): string | undefined => {
   if (text.includes("\0") || text.includes("\\")) return undefined
   const parts = text.split("/").filter(Boolean)
   if (parts.some((part) => part.startsWith("."))) return undefined
+  // The tunnel's index is no page of this address, under whatever name the disk reads it by:
+  // in another case, or, on Windows, with dots or spaces after it or as its unnamed stream.
+  if (parts.length === 1 && diskName(parts[0]!) === tunnelIndexFile) return undefined
   const file = resolve(folder, ...(parts.length === 0 ? ["index.html"] : parts))
   return outside(folder, file) ? undefined : file
 }
 
+// A file's name as the least exact disk reads it: without a stream's name (`name::$DATA`) or
+// the dots and spaces Windows drops from a name's end, in lower case.
+const diskName = (name: string): string =>
+  name
+    .split(":")[0]!
+    .replace(/[. ]+$/, "")
+    .toLowerCase()
+
 // Whether `file` is anywhere but under `folder`.
-const outside = (folder: string, file: string): boolean => {
+export const outside = (folder: string, file: string): boolean => {
   const inside = relative(folder, file)
   return inside === "" || inside.startsWith(`..${sep}`) || inside === ".." || isAbsolute(inside)
+}
+
+/**
+ * The headers a file of the page under `folder` is served with: its type, and an HTML page's own
+ * policy as a header too; none for an HTML page that says no policy, which isn't served.
+ */
+export const pageHeaders = (
+  folder: string,
+  file: string,
+  body: Uint8Array,
+): Record<string, string> | undefined => {
+  const type = types[extname(file).toLowerCase()] ?? "application/octet-stream"
+  const html = type.startsWith("text/html")
+  const headers: Record<string, string> = {
+    "Content-Type": type,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    // A page is the newest build at each load; its assets are named by their contents.
+    "Cache-Control":
+      html || relative(folder, file).split(sep)[0] !== "assets"
+        ? "no-store"
+        : "public, max-age=31536000, immutable",
+  }
+  if (html) {
+    const policy = pagePolicy(Buffer.from(body).toString("utf8"))
+    if (policy === undefined) return undefined
+    headers["Content-Security-Policy"] = policy
+    // Its viewers' frames are its own; no other site frames it.
+    headers["X-Frame-Options"] = "SAMEORIGIN"
+  }
+  return headers
 }
 
 /** Serves the page at `/` on `app`, after its API routes, as `options` say. */
@@ -130,25 +179,8 @@ export const servePage = (app: Hono, options: PageOptions): void => {
     } catch {
       return context.notFound()
     }
-    const type = types[extname(file).toLowerCase()] ?? "application/octet-stream"
-    const html = type.startsWith("text/html")
-    const headers: Record<string, string> = {
-      "Content-Type": type,
-      "X-Content-Type-Options": "nosniff",
-      "Referrer-Policy": "no-referrer",
-      // A page is the newest build at each load; its assets are named by their contents.
-      "Cache-Control":
-        html || relative(folder, file).split(sep)[0] !== "assets"
-          ? "no-store"
-          : "public, max-age=31536000, immutable",
-    }
-    if (html) {
-      const policy = pagePolicy(body.toString("utf8"))
-      if (policy === undefined) return context.notFound()
-      headers["Content-Security-Policy"] = policy
-      // Its viewers' frames are its own; no other site frames it.
-      headers["X-Frame-Options"] = "SAMEORIGIN"
-    }
+    const headers = pageHeaders(folder, file, body)
+    if (headers === undefined) return context.notFound()
     // Hono answers a HEAD without the body, as Node's server does.
     return context.body(new Uint8Array(body), 200, headers)
   }

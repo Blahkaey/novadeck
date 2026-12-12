@@ -443,16 +443,15 @@ describe("a sidebar panel in a window", () => {
   })
 
   context("on a phone", () => {
-    it("closes the drawer as the panel opens in a window, which shows", async () => {
+    it("hides the sidebar as the panel opens in a window", async () => {
       await page.viewport(390, 800)
       await openWorkspace(agents)
       await sidebarPanel("Notes").click()
-      const drawer = page.getByRole("dialog", { name: "Notes" })
-      await expect.element(drawer).toBeVisible()
+      await expect.element(sidebar()).toHaveAccessibleName("Notes")
 
       await detachButton("Notes").click()
 
-      await expect.element(drawer).not.toBeInTheDocument()
+      await expect.element(sidebar()).not.toBeInTheDocument()
       await expect.element(panelWindow("Notes")).toBeVisible()
       await expect.element(notes(panelWindow("Notes"))).toBeVisible()
     })

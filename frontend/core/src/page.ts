@@ -42,6 +42,10 @@ export type Page = {
   readonly state: Store<PageState>
   // Why sign-in is closed, while `state` is `sign-in-closed`; null otherwise.
   readonly closed: Store<SignInClosed | null>
+  // The command a person runs the page's runner by in its own shell, as the runner says it
+  // (`novadeck-server`), for a sign-in code made there; null where it says none (a desktop app's
+  // runner, one run from the repository, the tunnel's computer) or hasn't yet.
+  readonly command: Store<string | null>
   // Trades a sign-in code (or a whole sign-in link) for this browser's sign-in on its own runner,
   // shared by all its tabs. The page also signs in by itself from a link's `#sign-in=<code>`,
   // then strips it.
@@ -57,7 +61,18 @@ export type Page = {
   // A phone's page over the tunnel (architecture/tunnel-design.md, §6), absent elsewhere: it
   // reaches one computer, and pairs again at the relay's loader (`pair`, which leaves the page),
   // from a new QR code or link, or with a fresh code typed here.
-  readonly tunnel?: { readonly pair: () => void } | undefined
+  readonly tunnel?:
+    | {
+        readonly pair: () => void
+        // Whether this phone signed out while its computer couldn't be told: its key is gone
+        // here, but the computer lists it until it's signed out there. Until it pairs again.
+        readonly unheard: Store<boolean>
+        // Whether the last try to reach the computer failed its check (a channel handshake that
+        // didn't hold, as where a relay changes what it passes along), while `state` is
+        // `unreachable`: the computer may well be awake, so the page doesn't say to wake it.
+        readonly unchecked: Store<boolean>
+      }
+    | undefined
 }
 
 // A sign-in link a machine made: one use, good for ten minutes. `url` is the machine's own
@@ -91,6 +106,9 @@ export type SignedInBrowser = {
   readonly connected: boolean
   // Whether it is this browser.
   readonly thisOne: boolean
+  // The page it signed in from (`https://host`), as its machine lists it; null or absent where
+  // that isn't told. A phone paired over the tunnel signed in from the tunnel's origin.
+  readonly origin?: string | null
   readonly rename: (name: string) => Promise<void>
   // Signs it out on the machine it came through, which ends it everywhere. On `thisOne` it is the
   // page's own sign-out (`Page.signOut`): the cookie is cleared too, and every tab asks for a link.

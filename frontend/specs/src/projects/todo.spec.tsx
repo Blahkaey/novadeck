@@ -304,13 +304,13 @@ describe("The Todo board", () => {
     })
   })
 
-  context("on a narrow window, where the sidebar opens over the whole width", () => {
+  context("on a narrow window, where the sidebar fills the workspace", () => {
     const narrow = async () => {
       await page.viewport(640, 800)
       onTestFinished(() => page.viewport(1440, 900))
       await openWorkspace(agents)
       await sidebarPanel("Todo").click()
-      await expect.element(page.getByRole("dialog", { name: "Todo" })).toBeVisible()
+      await expect.element(sidebar()).toHaveAccessibleName("Todo")
     }
     const columnHeading = (name: string) =>
       page.getByRole("heading", { name: new RegExp(`^${name}\\s*\\d+$`) })

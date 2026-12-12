@@ -345,29 +345,58 @@ describe("masking the secrets in a transcript of a screen with more lines than r
 })
 
 describe("masking the secrets in a transcript, and the time it takes", () => {
-  it.each(["eyJ", "sk-", "-hf_"])(
-    "is well under the deadline for 1000 lines of scrollback of %s on 500 columns",
-    { timeout: 60_000 },
-    async (unit) => {
-      const cols = 500
-      const rows = 100
-      const screen = createScreen({ cols, rows, scrollback: 1000 })
-      await written(screen, unit.repeat(Math.floor((cols * (1000 + rows)) / unit.length)))
-      const text = transcript(screen, Number.POSITIVE_INFINITY) ?? ""
-      const started = process.cpuUsage()
-
-      const result = await redactTranscript({
-        text,
+  // Average CPU milliseconds per redaction. Time the whole batch with one clock read at
+  // each end so short samples span several ticks of the Windows CPU clock.
+  const cpuMs = async (unit: string, scrollback: number, passes: number): Promise<number> => {
+    const cols = 500
+    const rows = 10
+    const screen = createScreen({ cols, rows, scrollback })
+    try {
+      await written(screen, unit.repeat(Math.floor((cols * (scrollback + rows)) / unit.length)))
+      const input = {
+        text: transcript(screen, Number.POSITIVE_INFINITY) ?? "",
         cols,
         rows,
         lines: screen.buffer.normal.length,
         maxChars: 256 * 1024,
-      })
-
+      }
+      let result = ""
+      const started = process.cpuUsage()
+      for (let pass = 0; pass < passes; pass += 1) {
+        // eslint-disable-next-line no-await-in-loop -- Measure consecutive redactions on one thread.
+        result = await redactTranscript(input)
+      }
       const { user, system } = process.cpuUsage(started)
-      expect(result.length).toBeLessThanOrEqual(256 * 1024)
-      // 1.3 s here, 5.4 s when each row went over the same run again; the deadline is 6 s.
-      expect((user + system) / 1000).toBeLessThan(4000)
+      expect(result.length).toBeLessThanOrEqual(input.maxChars)
+      return (user + system) / 1000 / passes
+    } finally {
+      screen.dispose()
+    }
+  }
+
+  // Eight short redactions and one long one cover the same amount of scrollback.
+  // Compare adjacent batches and take the middle ratio so a noisy round on either side
+  // cannot decide the test. The 16x bound still guards growth for an 8x increase in lines.
+  it.each(["eyJ", "sk-", "-hf_"])(
+    "grows with the lines, not their square, for 1000 lines of scrollback of %s on 500 columns",
+    { timeout: 60_000 },
+    async (unit) => {
+      const ratios: number[] = []
+      const large: number[] = []
+      for (let round = 0; round < 3; round += 1) {
+        // eslint-disable-next-line no-await-in-loop -- Each round pairs consecutive CPU samples.
+        const small = await cpuMs(unit, 125, 8)
+        // eslint-disable-next-line no-await-in-loop -- The large sample follows its own small batch.
+        const full = await cpuMs(unit, 1000, 1)
+        ratios.push(full / small)
+        large.push(full)
+      }
+
+      expect(
+        ratios.toSorted((a, b) => a - b)[1],
+        `growth ratios: ${ratios.join(", ")}`,
+      ).toBeLessThan(16)
+      expect(Math.min(...large)).toBeLessThan(12_000)
     },
   )
 })

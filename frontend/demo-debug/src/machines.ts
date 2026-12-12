@@ -5,11 +5,15 @@ import {
   demoDoors,
   demoGpuBox,
   demoLaptop,
+  demoPhone,
+  demoTunnelOff,
+  demoTunnelOn,
   demoVps,
   demoVpsMachine,
   isDemoMachineLinks,
   isDemoMachines,
 } from "@novadeck/demo/machines"
+import { demoServerBehind, isDemoServerUpdates } from "@novadeck/demo/server-update"
 
 import { sessionTarget } from "./terminals"
 import type { DemoActionContext, DemoActionGroup } from "./types"
@@ -21,8 +25,295 @@ const shown = "With Experimental and Machines on, "
 
 // The panel's groups for other machines: those a terminal can run on, and the linked runners.
 export const machinesGroups = (
+  backend: Partial<Pick<Backend, "machines" | "machineLinks" | "serverUpdates">>,
+): readonly DemoActionGroup[] => [
+  ...otherMachinesGroups(backend),
+  ...linkedMachinesGroups(backend),
+  ...serverGroups(backend),
+  ...tunnelGroups(backend),
+]
+
+// The panel's Servers group: a Novadeck server's update (architecture/server-update.md), on the
+// server's own page ("This server", as if this app were served by one) and on a linked server's
+// row, in each state the server tells. Update now walks the steps, then restarts it.
+const serverGroups = (
+  backend: Partial<Pick<Backend, "machineLinks" | "serverUpdates">>,
+): readonly DemoActionGroup[] => {
+  const links = isDemoMachineLinks(backend.machineLinks) ? backend.machineLinks : undefined
+  const servers = isDemoServerUpdates(backend.serverUpdates) ? backend.serverUpdates : undefined
+  if (!links || !servers) return []
+  const here = (label: string, hint: string, update: typeof demoServerBehind | null) => ({
+    label: `This server: ${label}`,
+    hint: `${shown}Preferences > Machines > This server ${hint}`,
+    run: () => {
+      servers.setOutcome({ kind: "ok" })
+      servers.setHere(update)
+    },
+  })
+  const vpsServer = (
+    label: string,
+    hint: string,
+    update: typeof demoServerBehind,
+    state: (typeof demoVps)["state"] = "connected",
+  ) => ({
+    label: `vps: ${label}`,
+    hint: `${shown}vps's row in Preferences > Machines ${hint}`,
+    run: () => {
+      servers.setOutcome({ kind: "ok" })
+      links.set([{ ...demoVps, state }])
+      servers.setLinked({ [demoVps.id]: update })
+    },
+  })
+  const outcome = (
+    label: string,
+    hint: string,
+    next: Parameters<typeof servers.setOutcome>[0],
+  ) => ({
+    label,
+    hint,
+    run: () => servers.setOutcome(next),
+  })
+  return [
+    {
+      section: "App",
+      title: "Servers",
+      actions: [
+        here(
+          "update available",
+          'says "Update available" (1.21.4 is out on stable, This server runs 1.21.2) with Update now, which walks Downloading, Checking the download, Installing and Restarting, then "Updated to 1.21.4"',
+          demoServerBehind,
+        ),
+        here("up to date", 'says "Runs 1.21.4, the newest on stable."', {
+          ...demoServerBehind,
+          version: "1.21.4",
+          newest: "1.21.4",
+          available: false,
+        }),
+        here(
+          "check failed",
+          "says \"Runs 1.21.2. Couldn't check for a newer one. Couldn't reach github.com.\"",
+          {
+            ...demoServerBehind,
+            newest: null,
+            available: false,
+            checkFailed: "couldn't reach github.com",
+          },
+        ),
+        here(
+          "started by hand",
+          'says "1.21.4 is out on stable. This server runs 1.21.2 outside its service. Update it there with novadeck-server update." with no Update now',
+          { ...demoServerBehind, blocked: true },
+        ),
+        here(
+          "downloading",
+          'shows "Updating to 1.21.4" over "Downloading." with a spinner, as when another device started it',
+          { ...demoServerBehind, running: { step: "downloading", to: "1.21.4" } },
+        ),
+        here("not a server", "is gone, as on a desktop app's own runner", null),
+        vpsServer(
+          "update available",
+          'adds "Update available" and Update now; while it restarts the row says "Connecting" and "Restarting", then "Updated to 1.21.4"',
+          demoServerBehind,
+        ),
+        vpsServer(
+          "prerelease, up to date",
+          'adds "Runs 1.22.0-beta.3, the newest on the prerelease channel."',
+          {
+            ...demoServerBehind,
+            channel: "prerelease",
+            version: "1.22.0-beta.3",
+            newest: "1.22.0-beta.3",
+            available: false,
+          },
+        ),
+        vpsServer(
+          "prerelease available",
+          'adds "Update available" over "1.22.0-beta.4 is out on the prerelease channel. vps runs 1.22.0-beta.3." with Update now',
+          {
+            ...demoServerBehind,
+            channel: "prerelease",
+            version: "1.22.0-beta.3",
+            newest: "1.22.0-beta.4",
+          },
+        ),
+        vpsServer(
+          "updating from another device",
+          'shows "Updating to 1.21.4" over "Checking the download." with a spinner, nothing pressed here',
+          { ...demoServerBehind, running: { step: "verifying", to: "1.21.4" } },
+        ),
+        vpsServer(
+          "away, update available",
+          'says "Update now works once vps is connected." with Update now greyed',
+          demoServerBehind,
+          "unreachable",
+        ),
+        vpsServer(
+          "away while restarting",
+          'shows "Restarting" with a spinner, as last heard; after 3 minutes away it says "Not back yet" with the journalctl command',
+          { ...demoServerBehind, running: { step: "restarting", to: "1.21.4" } },
+          "unreachable",
+        ),
+        outcome(
+          "Next update: fails its check",
+          'The next Update now stops at "Checking the download." and says "Couldn\'t update to 1.21.4" over "The download\'s checksum didn\'t match. vps still runs 1.21.2." with Try again',
+          { kind: "fails", words: "the download's checksum didn't match" },
+        ),
+        outcome(
+          "Next update: refused",
+          'The next Update now says "No release of 1.21.4 ships the server yet. Try again later." under the row, and nothing starts',
+          { kind: "refused", words: "No release of 1.21.4 ships the server yet. Try again later." },
+        ),
+        outcome(
+          "Next update: fails before its version",
+          'The next Update now shows "Updating" over "Starting.", then "Couldn\'t update" over "GitHub answered 403. vps still runs 1.21.2." with Try again',
+          { kind: "fails-early", words: "GitHub answered 403" },
+        ),
+        outcome(
+          "Next update: nothing newer after all",
+          'The next Update now shows "Updating" over "Starting.", then "Nothing newer after all" over "vps runs 1.21.2, the newest on stable."',
+          { kind: "nothing-newer" },
+        ),
+        outcome(
+          "Next update: never back",
+          'The next Update now restarts vps and it stays away: after 3 minutes its row says "Not back yet" with the journalctl command',
+          { kind: "stays-away" },
+        ),
+      ],
+    },
+  ]
+}
+
+// Where the hints point: the tunnel's section, behind Experimental Machines.
+const anywhere = "Preferences > Machines > From anywhere"
+const ownRelay = "https://relay.example.com"
+
+// The panel's From anywhere group: this computer's tunnel, a phone reaching it through a relay
+// (architecture/tunnel-phase4.md), in each state the runner tells.
+const tunnelGroups = (
   backend: Partial<Pick<Backend, "machines" | "machineLinks">>,
-): readonly DemoActionGroup[] => [...otherMachinesGroups(backend), ...linkedMachinesGroups(backend)]
+): readonly DemoActionGroup[] => {
+  const links = isDemoMachineLinks(backend.machineLinks) ? backend.machineLinks : undefined
+  const machines = isDemoMachines(backend.machines) ? backend.machines : undefined
+  if (!links) return []
+  const { tunnel } = links
+  const off = { ...demoTunnelOn, connected: false, relayState: "unknown" as const }
+  const own = {
+    ...demoTunnelOn,
+    relay: ownRelay,
+    relayAddress: ownRelay,
+    mode: "owner" as const,
+    binding: "this" as const,
+    secret: true,
+    origin: ownRelay,
+  }
+  return [
+    {
+      section: "App",
+      title: "From anywhere",
+      actions: [
+        {
+          label: "Tunnel: off",
+          hint: `${anywhere}: the switch is off, Relay offers Novadeck's ("at novadeck.link") or My own; no Forget every phone until it was first on`,
+          run: () => tunnel.setTunnel(demoTunnelOff),
+        },
+        {
+          label: "Tunnel: connected, 2 phones",
+          hint: `${anywhere}: "Connected. Your phones reach this computer through Novadeck's relay.", Pair a phone, and Forget every phone (its confirm counts 2 phones)`,
+          run: () => {
+            tunnel.setTunnelFailure(null)
+            tunnel.setTunnel(demoTunnelOn)
+          },
+        },
+        {
+          label: "Tunnel: library missing",
+          hint: `${anywhere}: the switch is greyed, and the line under it says this build can't open the tunnel; no relay choice`,
+          run: () =>
+            tunnel.setTunnel({ ...demoTunnelOff, library: "missing", reason: "no-library" }),
+        },
+        {
+          label: "Tunnel: reconnecting",
+          hint: `${anywhere}: "Reconnecting to the relay.", no Pair a phone`,
+          run: () => tunnel.setTunnel({ ...off, reason: "reconnecting" }),
+        },
+        {
+          label: "Tunnel: can't reach the relay",
+          hint: `${anywhere}: "Can't reach the relay. Novadeck keeps trying."`,
+          run: () => tunnel.setTunnel({ ...off, reason: "unreachable" }),
+        },
+        {
+          label: "Tunnel: relay paused",
+          hint: `${anywhere}: connected, but "The relay is paused: phones can't reach this computer through it for now." in the warning ink, and no Pair a phone`,
+          run: () => tunnel.setTunnel({ ...demoTunnelOn, relayState: "paused", reason: "paused" }),
+        },
+        {
+          label: "Tunnel: relay needs an update",
+          hint: `${anywhere}: "Novadeck's relay needs an update. Phones pair again once it has one."`,
+          run: () => tunnel.setTunnel({ ...off, reason: "update-relay" }),
+        },
+        {
+          label: "Tunnel: Novadeck needs an update",
+          hint: `${anywhere}: "Update Novadeck to pair phones through this relay."`,
+          run: () => tunnel.setTunnel({ ...off, reason: "update-novadeck" }),
+        },
+        {
+          label: "Tunnel: clock off",
+          hint: `${anywhere}: says this computer's clock is off from the relay's`,
+          run: () => tunnel.setTunnel({ ...off, reason: "clock" }),
+        },
+        {
+          label: "Tunnel: own relay, connected",
+          hint: `${anywhere}: My own is picked, with relay.example.com and "Kept" in the secret field; the promise beside a code says the relay is yours`,
+          run: () => tunnel.setTunnel(own),
+        },
+        {
+          label: "Tunnel: own relay, finish setting up",
+          hint: `${anywhere}: My own with no secret kept: "Your relay isn't set up yet. Set its secret there, then the same one below."`,
+          run: () =>
+            tunnel.setTunnel({
+              ...own,
+              connected: false,
+              secret: false,
+              relayState: "unconfigured",
+              reason: "unconfigured",
+            }),
+        },
+        {
+          label: "Tunnel: own relay serves another computer",
+          hint: `${anywhere}: says the relay serves another computer, with Take over, which asks first and then connects`,
+          run: () =>
+            tunnel.setTunnel({
+              ...own,
+              connected: false,
+              binding: "other",
+              reason: "other-computer",
+            }),
+        },
+        {
+          label: "Tunnel: a phone pairs",
+          hint: `With a code shown (Pair a phone), the code goes away and the section says "Paired. It's with your browsers below."; Forget every phone's confirm counts one more`,
+          run: () => tunnel.pairPhone(),
+        },
+        {
+          label: "Tunnel: next call fails",
+          hint: `The next switch, code, relay change or forget fails, saying "Novadeck can't reach the relay." under the section`,
+          run: () => tunnel.setTunnelFailure("Novadeck can't reach the relay."),
+        },
+        ...(machines
+          ? [
+              {
+                label: "Browsers: a phone paired over the relay",
+                hint: 'Browsers lists "Safari on iPhone" with a phone icon, "paired with … over the relay", beside the browsers signed in elsewhere',
+                run: () => {
+                  tunnel.setTunnel(demoTunnelOn)
+                  machines.setBrowsers([...demoBrowsers, demoPhone])
+                },
+              },
+            ]
+          : []),
+      ],
+    },
+  ]
+}
 
 // The panel's Linked machines group: the runners this one is linked to, as Preferences >
 // Machines lists them once Experimental and its Machines switch are on.

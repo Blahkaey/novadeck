@@ -38,6 +38,22 @@ policy, so it needs no library fences.
   module `demoModule` names loads (named for it, or, where it lends code to chunks it loads
   later, the one holding it), with what it loads and the first chunk does not. The visitor
   build sets them in `apps/try/vite.config.ts`; the others have none.
+- `thirdPartyNotices()` (`/third-party-notices`) writes `THIRD_PARTY_NOTICES.txt` beside a
+  build's code: every package it took code from (its chunks' modules and the files it watched,
+  such as a viewer's frame bundle), with its licence and the texts of its licence files, at
+  its root and in the folders of the files the build took (pdfjs-dist keeps its fonts' and
+  decoders' there), as most packages keep their licence in a file a bundle leaves behind. A
+  package that ships no licence text has it held in `licences/` (`held`, by package name);
+  one with neither fails the build. The desktop app's builds use it (its window's page, the
+  served page, its main process and preload) and the visitor build's, and the server's tarball
+  reads its runner bundle with the same functions (`bundledPackages`, `noticesText`).
+- `/cargo-notices`, the same for a Rust binary, which the relay's build writes beside it:
+  `linkedCrates(metadata)`, the crates `cargo metadata` (filtered for a target) says it links,
+  by normal dependencies, without procedural macros or what only they use; `readCrate`, each
+  one's licence and licence files (and the file its `license-file` names); and
+  `toolchainPackages`, what the toolchain links in: the standard library, pointed to its own
+  notices (`RUST_LIBRARY_NOTICES.html`, the toolchain's `COPYRIGHT-library.html`), and musl
+  where a target links it statically (its text held in `licences/musl.txt`).
 - `unit()` (`/vitest`), the jsdom `unit` project of the UI's packages' tests and of each app
   with unit tests (its `vitest.config.ts` lists it), written as `.test.ts` or `.test.tsx`
   (`frontend/specs` runs projects of its own, and `frontend/test-kit` has no tests).

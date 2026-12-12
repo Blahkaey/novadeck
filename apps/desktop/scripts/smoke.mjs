@@ -243,6 +243,81 @@ worker.once("message", (reply) => {
   }
 }
 
+// Whether licence notices name a package: a line of its name, then its version (none for musl,
+// built into Rust's).
+const namesPackage = (text, name) =>
+  text
+    .split("\n")
+    .some(
+      (line) =>
+        line === name ||
+        (line.startsWith(`${name} `) && /^\d\S*$/.test(line.slice(name.length + 1))),
+    )
+
+// Each bundle ships the licences of the packages it carries (build-kit's thirdPartyNotices): the
+// main process and runner's inside app.asar, read through the app's open copy as Node, and the
+// window's page and the served page's beside them. Each names packages it must carry.
+{
+  const script = join(mkdtempSync(join(tmpdir(), "novadeck-smoke-notices-")), "read.mjs")
+  writeFileSync(
+    script,
+    `import { readFileSync } from "node:fs"
+process.stdout.write(readFileSync(process.argv[2], "utf8"))
+`,
+  )
+  const read = (file) => {
+    if (!file.includes("app.asar")) return existsSync(file) ? readFileSync(file, "utf8") : ""
+    try {
+      return execFileSync(opened.executable, [script, file], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        timeout: 30_000,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+    } catch (error) {
+      return fail(`The app couldn't read ${file}: ${error.stderr?.toString().trim() || error}`)
+    }
+  }
+  for (const [label, file, carried] of [
+    [
+      "main process and runner",
+      join(resources, "app.asar", "out", "main", "THIRD_PARTY_NOTICES.txt"),
+      ["ws", "zod", "@noble/hashes", "@novadeck/link-client"],
+    ],
+    [
+      "window's page",
+      join(resources, "ui", "THIRD_PARTY_NOTICES.txt"),
+      ["react", "@xterm/xterm", "three"],
+    ],
+    [
+      "served page",
+      join(resources, "served", "web", "THIRD_PARTY_NOTICES.txt"),
+      ["react", "@xterm/xterm"],
+    ],
+    [
+      "relay",
+      join(resources, "relay", "THIRD_PARTY_NOTICES.txt"),
+      // Linux's relay links musl statically.
+      [
+        "serde_json",
+        "tokio",
+        "Rust standard library",
+        ...(process.platform === "linux" ? ["musl libc"] : []),
+      ],
+    ],
+  ]) {
+    const text = read(file)
+    if (!text.startsWith("Third-party software"))
+      fail(`The ${label}'s licence notices are missing: ${file}`)
+    const missing = carried.filter((name) => !namesPackage(text, name))
+    if (missing.length > 0) fail(`The ${label}'s licence notices leave out ${missing.join(", ")}.`)
+    console.log(`The packaged ${label}: its licence notices are in place.`)
+  }
+  if (!existsSync(join(resources, "relay", "RUST_LIBRARY_NOTICES.html")))
+    fail("The Rust standard library's notices are missing beside the relay.")
+}
+
 // The client as the app depends on it: its built code, which plain node resolves to, so the
 // package can move without this changing.
 const bundle = await esbuild.build({
@@ -269,9 +344,15 @@ const child = spawn(
     // Hosted Linux runners forbid the unprivileged namespaces Chromium's sandbox needs.
     ...(process.platform === "linux" ? ["--no-sandbox"] : []),
   ],
-  // A release's version would otherwise let the packaged app look for updates.
+  // A release's version would otherwise let the packaged app look for updates. No other copy of
+  // the channel library (NOVADECK_LINK_CLIENT): the smoke checks the one the app carries.
   {
-    env: { ...process.env, NOVADECK_UPDATES: "off" },
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([name]) => name !== "NOVADECK_LINK_CLIENT"),
+      ),
+      NOVADECK_UPDATES: "off",
+    },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   },
@@ -394,6 +475,19 @@ try {
     )
   if (!result.answered) fail(`The packaged shell did not answer: ${JSON.stringify(result.tail)}`)
   console.log("A shell in the packaged app answered through the runner.")
+
+  // The tunnel's channel library, bundled into the runner: the runner loads it as it starts.
+  const library = await page.evaluate(async () => {
+    const read = async (tries) => {
+      const status = await globalThis.smoke.tunnel.status()
+      if (status.library !== undefined || tries === 0) return status.library
+      await new Promise((settle) => setTimeout(settle, 100))
+      return read(tries - 1)
+    }
+    return read(50)
+  })
+  if (library !== "present") fail(`The tunnel's channel library is ${library ?? "not known"}.`)
+  console.log("The packaged runner finds the tunnel's channel library.")
 
   if (process.platform === "win32") {
     const tasks = execFileSync("tasklist", ["/FI", "IMAGENAME eq OpenConsole.exe", "/NH"], {

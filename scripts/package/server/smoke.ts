@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
@@ -10,8 +10,9 @@ import { pathToFileURL } from "node:url"
 // `node scripts/package/server/smoke.ts <tarball>`: unpacks a server tarball into a scratch
 // HOME and runs it as a person would, with nothing of this repository on its PATH: the page is
 // 404 until `sign-in` turns Machines on, then served with its policy; the link's code signs a
-// browser in for an HttpOnly cookie; and a shell answers through the runner, so node-pty's
-// prebuild loads. Exits 1 with a reason on the first thing that fails.
+// browser in for an HttpOnly cookie; the tunnel finds its channel library, bundled in; and a
+// shell answers through the runner, so node-pty's prebuild loads. Exits 1 with a reason on the
+// first thing that fails.
 
 const [tarball] = process.argv.slice(2)
 if (!tarball) throw new Error("Give the server tarball to smoke test.")
@@ -37,6 +38,7 @@ type Client = {
     }>
     attach(id: string): Promise<Terminal>
   }
+  tunnel: { status(): Promise<{ readonly library?: "present" | "missing" }> }
   close(): Promise<void>
 }
 const runner = createRequire(resolve(import.meta.dirname, "../../../backend/runner/package.json"))
@@ -155,6 +157,53 @@ try {
     websocket(`ws://127.0.0.1:${port}/api/rpc`, { token: environment.NOVADECK_TOKEN }),
   )
   try {
+    // The runner loads the library as it starts, and says so once it's loaded.
+    const read = async (tries: number): Promise<string | undefined> => {
+      const status = await client.tunnel.status()
+      if (status.library !== undefined || tries === 0) return status.library
+      await new Promise((settle) => setTimeout(settle, 100))
+      return read(tries - 1)
+    }
+    const library = await read(50)
+    if (library !== "present") fail(`The tunnel's channel library is ${library ?? "not known"}.`)
+    console.log("The tunnel finds its channel library.")
+
+    // The runner's bundle and the page ship the licences of the packages they carry
+    // (THIRD_PARTY_NOTICES.txt, each beside its code), naming packages each must carry.
+    for (const [label, file, carried] of [
+      [
+        "runner",
+        "lib/THIRD_PARTY_NOTICES.txt",
+        ["ws", "zod", "@noble/hashes", "@novadeck/link-client"],
+      ],
+      ["page", "web/THIRD_PARTY_NOTICES.txt", ["react", "@xterm/xterm"]],
+      [
+        "relay",
+        "relay/THIRD_PARTY_NOTICES.txt",
+        ["serde_json", "tokio", "Rust standard library", "musl libc"],
+      ],
+    ] as const) {
+      const path = join(folder, file)
+      const text = existsSync(path) ? readFileSync(path, "utf8") : ""
+      if (!text.startsWith("Third-party software"))
+        fail(`The ${label}'s licence notices are missing.`)
+      // A package's heading line: its name, then its version (none for musl, built into Rust's).
+      const lines = text.split("\n")
+      const missing = carried.filter(
+        (name) =>
+          !lines.some(
+            (line) =>
+              line === name ||
+              (line.startsWith(`${name} `) && /^\d\S*$/.test(line.slice(name.length + 1))),
+          ),
+      )
+      if (missing.length > 0)
+        fail(`The ${label}'s licence notices leave out ${missing.join(", ")}.`)
+      console.log(`The ${label} carries its licence notices.`)
+    }
+    if (!existsSync(join(folder, "relay/RUST_LIBRARY_NOTICES.html")))
+      fail("The Rust standard library's notices are missing beside the relay.")
+
     const work = join(scratch, "work")
     mkdirSync(work)
     const project = await client.projects.create({
